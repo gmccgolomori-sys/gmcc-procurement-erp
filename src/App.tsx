@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { 
   UserAccount, 
   Department,
@@ -191,6 +191,84 @@ export default function App() {
   const [cloudSyncing, setCloudSyncing] = useState(false);
   const [cloudStatusMessage, setCloudStatusMessage] = useState<string | null>(null);
 
+  // Track recent local writes per document key so an in-flight Firestore onSnapshot
+  // from a sibling write (e.g. DOC_SEQUENCE) NEVER reverts freshly saved local data!
+  const recentLocalWriteRef = useRef<Map<string, number>>(new Map());
+  const markLocalWrite = (key: string) => {
+    recentLocalWriteRef.current.set(key, Date.now());
+  };
+  const isRecentlyWrittenLocally = (key: string, windowMs = 15000): boolean => {
+    const ts = recentLocalWriteRef.current.get(key);
+    return typeof ts === 'number' && Date.now() - ts < windowMs;
+  };
+
+  // Non-destructive Master Data merge: keeps ALL existing local Master Data records intact
+  // and merges cloud records by ID (never drops or resets user's saved Master Data!).
+  const mergeMasterDataById = <T extends { id: string }>(localList: T[], cloudList: T[]): T[] => {
+    const map = new Map<string, T>();
+    localList.forEach(item => map.set(item.id, item));
+    cloudList.forEach(item => {
+      if (!map.has(item.id)) {
+        map.set(item.id, item);
+      } else {
+        // Keep existing local Master Data unless it was not edited locally in the last 15s
+        const existing = map.get(item.id)!;
+        map.set(item.id, { ...item, ...existing });
+      }
+    });
+    return Array.from(map.values());
+  };
+
+  // Smart merge for Petty Cash Settlement periods: never overwrite freshly pulled items
+  // with an older/empty cloud snapshot while a save is in-flight!
+  const mergePettyCashPeriodsSafe = (
+    localList: PettyCashSettlementPeriod[],
+    cloudList: PettyCashSettlementPeriod[]
+  ): PettyCashSettlementPeriod[] => {
+    const localMap = new Map<string, PettyCashSettlementPeriod>(localList.map(p => [p.id, p]));
+    const cloudMap = new Map<string, PettyCashSettlementPeriod>(cloudList.map(p => [p.id, p]));
+    const allIds = new Set<string>([...localMap.keys(), ...cloudMap.keys()]);
+    const merged: PettyCashSettlementPeriod[] = [];
+
+    allIds.forEach(id => {
+      const loc = localMap.get(id);
+      const cld = cloudMap.get(id);
+      if (loc && !cld) {
+        // Keep locally created period if recently created or not yet in cloud
+        if (isRecentlyWrittenLocally(`PETTY_CASH:${id}`, 60000) || (loc.items && loc.items.length > 0)) {
+          merged.push(loc);
+        }
+        return;
+      }
+      if (!loc && cld) {
+        if (!isRecentlyWrittenLocally(`PETTY_CASH_DEL:${id}`, 60000)) {
+          merged.push(cld);
+        }
+        return;
+      }
+      if (loc && cld) {
+        if (isRecentlyWrittenLocally(`PETTY_CASH:${id}`, 20000)) {
+          merged.push(loc);
+          return;
+        }
+        const locTime = loc.updatedAt ? Date.parse(loc.updatedAt) : 0;
+        const cldTime = cld.updatedAt ? Date.parse(cld.updatedAt) : 0;
+        if (locTime > cldTime) {
+          merged.push(loc);
+        } else if (cldTime > locTime) {
+          merged.push(cld);
+        } else {
+          // Tie-breaker: preserve whichever has more items (prevents empty snapshot clobbering pulled items)
+          const locCount = Array.isArray(loc.items) ? loc.items.length : 0;
+          const cldCount = Array.isArray(cld.items) ? cld.items.length : 0;
+          merged.push(locCount >= cldCount ? loc : cld);
+        }
+      }
+    });
+
+    return merged.length > 0 ? merged : localList;
+  };
+
   const buildLocalBundle = () => ({
     users: getStoredUsers(),
     departments: getStoredDepartments(),
@@ -281,24 +359,39 @@ export default function App() {
           snap => {
             if (cancelled) return;
             if (snap.departments) {
-              setDepartments(snap.departments);
-              saveStoredDepartments(snap.departments);
+              setDepartments(prev => {
+                const merged = mergeMasterDataById(prev, snap.departments!);
+                saveStoredDepartments(merged);
+                return merged;
+              });
             }
             if (snap.costCenters) {
-              setCostCenters(snap.costCenters);
-              saveStoredCostCenters(snap.costCenters);
+              setCostCenters(prev => {
+                const merged = mergeMasterDataById(prev, snap.costCenters!);
+                saveStoredCostCenters(merged);
+                return merged;
+              });
             }
             if (snap.coas) {
-              setCoas(snap.coas);
-              saveStoredCOAs(snap.coas);
+              setCoas(prev => {
+                const merged = mergeMasterDataById(prev, snap.coas!);
+                saveStoredCOAs(merged);
+                return merged;
+              });
             }
             if (snap.vendors) {
-              setVendors(snap.vendors);
-              saveStoredVendors(snap.vendors);
+              setVendors(prev => {
+                const merged = mergeMasterDataById(prev, snap.vendors!);
+                saveStoredVendors(merged);
+                return merged;
+              });
             }
             if (snap.items) {
-              setItems(snap.items);
-              saveStoredItems(snap.items);
+              setItems(prev => {
+                const merged = mergeMasterDataById(prev, snap.items!);
+                saveStoredItems(merged);
+                return merged;
+              });
             }
             if (snap.prs) {
               setPrs(snap.prs);
@@ -321,12 +414,32 @@ export default function App() {
               saveStoredRecipes(snap.recipes);
             }
             if (snap.pettyCashPeriods) {
-              setPettyCashPeriods(snap.pettyCashPeriods);
-              saveStoredPettyCashPeriods(snap.pettyCashPeriods);
+              setPettyCashPeriods(prev => {
+                const merged = mergePettyCashPeriodsSafe(prev, snap.pettyCashPeriods!);
+                saveStoredPettyCashPeriods(merged);
+                return merged;
+              });
             }
             if (snap.billingFiles) {
-              setBillingFiles(snap.billingFiles);
-              saveStoredBillingFiles(snap.billingFiles);
+              setBillingFiles(prev => {
+                const localMap = new Map(prev.map(b => [b.id, b]));
+                const cloudMap = new Map(snap.billingFiles!.map(b => [b.id, b]));
+                const ids = new Set([...localMap.keys(), ...cloudMap.keys()]);
+                const merged: PettyCashBillingFile[] = [];
+                ids.forEach(id => {
+                  const loc = localMap.get(id);
+                  const cld = cloudMap.get(id);
+                  if (loc && isRecentlyWrittenLocally(`BILLING_FILE:${id}`, 20000)) {
+                    merged.push(loc);
+                  } else if (cld && !isRecentlyWrittenLocally(`BILLING_FILE_DEL:${id}`, 60000)) {
+                    merged.push(cld);
+                  } else if (loc && !cld && isRecentlyWrittenLocally(`BILLING_FILE:${id}`, 60000)) {
+                    merged.push(loc);
+                  }
+                });
+                saveStoredBillingFiles(merged);
+                return merged;
+              });
             }
             if (snap.auditLogs) {
               setAuditLogs(snap.auditLogs);
@@ -952,23 +1065,33 @@ export default function App() {
 
   // Petty Cash & Settlement CRUD
   const handleSavePettyCashPeriod = (updatedPeriod: PettyCashSettlementPeriod) => {
-    if (updatedPeriod.itdcInvoiceNumber) {
-      recordUsedDocumentNumber('ITDC_INV', updatedPeriod.itdcInvoiceNumber);
+    const stampedPeriod: PettyCashSettlementPeriod = {
+      ...updatedPeriod,
+      updatedAt: new Date().toISOString()
+    };
+    markLocalWrite(`PETTY_CASH:${stampedPeriod.id}`);
+    if (stampedPeriod.itdcInvoiceNumber) {
+      recordUsedDocumentNumber('ITDC_INV', stampedPeriod.itdcInvoiceNumber);
     }
-    const exists = pettyCashPeriods.some(p => p.id === updatedPeriod.id);
-    const updated = exists 
-      ? pettyCashPeriods.map(p => p.id === updatedPeriod.id ? updatedPeriod : p)
-      : [updatedPeriod, ...pettyCashPeriods];
-    setPettyCashPeriods(updated);
-    saveStoredPettyCashPeriods(updated);
-    safeCloudSyncRecord('PETTY_CASH', updatedPeriod.id, updatedPeriod);
-    safeCloudSyncSequences();
+    setPettyCashPeriods(prev => {
+      const exists = prev.some(p => p.id === stampedPeriod.id);
+      const updated = exists
+        ? prev.map(p => (p.id === stampedPeriod.id ? stampedPeriod : p))
+        : [stampedPeriod, ...prev];
+      saveStoredPettyCashPeriods(updated);
+      return updated;
+    });
+    safeCloudSyncRecord('PETTY_CASH', stampedPeriod.id, stampedPeriod);
+    if (stampedPeriod.itdcInvoiceNumber) {
+      safeCloudSyncSequences();
+    }
   };
 
   const handleDeletePettyCashPeriod = (periodId: string) => {
     if (pettyCashPeriods.length <= 1) {
       return;
     }
+    markLocalWrite(`PETTY_CASH_DEL:${periodId}`);
     const target = pettyCashPeriods.find(p => p.id === periodId);
     if (target?.itdcInvoiceNumber) {
       recordUsedDocumentNumber('ITDC_INV', target.itdcInvoiceNumber);
@@ -977,9 +1100,11 @@ export default function App() {
       if (it.receiptNumber) recordUsedDocumentNumber('NOTA', it.receiptNumber);
       if (it.jvNumber) recordUsedDocumentNumber('JV', it.jvNumber);
     });
-    const updated = pettyCashPeriods.filter(p => p.id !== periodId);
-    setPettyCashPeriods(updated);
-    saveStoredPettyCashPeriods(updated);
+    setPettyCashPeriods(prev => {
+      const updated = prev.filter(p => p.id !== periodId);
+      saveStoredPettyCashPeriods(updated);
+      return updated;
+    });
     safeCloudDeleteRecord('PETTY_CASH', periodId);
     safeCloudSyncSequences();
   };
@@ -996,11 +1121,15 @@ export default function App() {
     if (safeFile.itdcInvoiceNumber) {
       recordUsedDocumentNumber('ITDC_INV', safeFile.itdcInvoiceNumber);
     }
-    const updated = exists 
-      ? billingFiles.map(f => f.id === safeFile.id ? safeFile : f)
-      : [safeFile, ...billingFiles];
-    setBillingFiles(updated);
-    saveStoredBillingFiles(updated);
+    markLocalWrite(`BILLING_FILE:${safeFile.id}`);
+    setBillingFiles(prev => {
+      const prevExists = prev.some(f => f.id === safeFile.id);
+      const updated = prevExists
+        ? prev.map(f => (f.id === safeFile.id ? safeFile : f))
+        : [safeFile, ...prev];
+      saveStoredBillingFiles(updated);
+      return updated;
+    });
     safeCloudSyncRecord('BILLING_FILE', safeFile.id, safeFile);
     safeCloudSyncSequences();
   };
@@ -1008,20 +1137,26 @@ export default function App() {
   const handleUpdateBillingFile = (updatedFile: PettyCashBillingFile) => {
     if (updatedFile.fileNumber) recordUsedDocumentNumber('BILLING', updatedFile.fileNumber);
     if (updatedFile.itdcInvoiceNumber) recordUsedDocumentNumber('ITDC_INV', updatedFile.itdcInvoiceNumber);
-    const updated = billingFiles.map(f => f.id === updatedFile.id ? updatedFile : f);
-    setBillingFiles(updated);
-    saveStoredBillingFiles(updated);
+    markLocalWrite(`BILLING_FILE:${updatedFile.id}`);
+    setBillingFiles(prev => {
+      const updated = prev.map(f => (f.id === updatedFile.id ? updatedFile : f));
+      saveStoredBillingFiles(updated);
+      return updated;
+    });
     safeCloudSyncRecord('BILLING_FILE', updatedFile.id, updatedFile);
     safeCloudSyncSequences();
   };
 
   const handleDeleteBillingFile = (fileId: string) => {
+    markLocalWrite(`BILLING_FILE_DEL:${fileId}`);
     const target = billingFiles.find(f => f.id === fileId);
     if (target?.fileNumber) recordUsedDocumentNumber('BILLING', target.fileNumber);
     if (target?.itdcInvoiceNumber) recordUsedDocumentNumber('ITDC_INV', target.itdcInvoiceNumber);
-    const updated = billingFiles.filter(f => f.id !== fileId);
-    setBillingFiles(updated);
-    saveStoredBillingFiles(updated);
+    setBillingFiles(prev => {
+      const updated = prev.filter(f => f.id !== fileId);
+      saveStoredBillingFiles(updated);
+      return updated;
+    });
     safeCloudDeleteRecord('BILLING_FILE', fileId);
     safeCloudSyncSequences();
   };

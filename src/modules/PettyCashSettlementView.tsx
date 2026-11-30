@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import { 
   ExpenseReceiptProof, 
   PettyCashSettlementPeriod, 
@@ -45,9 +45,16 @@ import {
   Calculator,
   Lock,
   AlertTriangle,
-  Smartphone
+  Smartphone,
+  PenTool
 } from 'lucide-react';
 import { getSpecimenSignature } from '../utils/signatureUtils';
+import {
+  optimizeReceiptImage,
+  resolveReceiptImageSrc,
+  deduplicateReceiptProofCopies,
+  sanitizeDateString
+} from '../utils/imageOptimizer';
 
 interface PettyCashSettlementViewProps {
   periods: PettyCashSettlementPeriod[];
@@ -82,6 +89,31 @@ export const PettyCashSettlementView: React.FC<PettyCashSettlementViewProps> = (
   const [selectedPeriodId, setSelectedPeriodId] = useState<string>(periods[0]?.id || 'period-current');
   const activePeriod = periods.find(p => p.id === selectedPeriodId) || periods[0] || INITIAL_PETTY_CASH_PERIOD;
 
+  // Keep selectedPeriodId synchronized when periods list updates (e.g. cloud sync or period delete)
+  useEffect(() => {
+    if (periods.length > 0 && !periods.some(p => p.id === selectedPeriodId)) {
+      setSelectedPeriodId(periods[0].id);
+    }
+  }, [periods, selectedPeriodId]);
+
+  // Inline notification banner (replaces blocking window.alert dialogs)
+  const [statusBanner, setStatusBanner] = useState<{ type: 'success' | 'error' | 'info'; text: string } | null>(null);
+  const showStatusBanner = (type: 'success' | 'error' | 'info', text: string) => {
+    setStatusBanner({ type, text });
+  };
+
+  // Reset active table filters so newly pulled/created transactions are immediately visible
+  const resetTableFilters = () => {
+    setSearchQuery('');
+    setSelectedDepartment('ALL');
+    setSelectedCoaFilter('ALL');
+    setSelectedDateFilterPreset('ALL');
+    setFilterStartDate('');
+    setFilterEndDate('');
+    setSelectedMonthFilter('ALL');
+    setSelectedYearFilter('ALL');
+  };
+
   // Filtering & Sorting states
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedDepartment, setSelectedDepartment] = useState<string>('ALL');
@@ -111,11 +143,25 @@ export const PettyCashSettlementView: React.FC<PettyCashSettlementViewProps> = (
 
   // Generator State (COA, Cost Center, Periode, Maks 50jt & Integritas Tanggal)
   const [showGeneratorModal, setShowGeneratorModal] = useState(false);
-  const [genPeriodPreset, setGenPeriodPreset] = useState<'1-15' | '16-31' | 'CUSTOM'>('1-15');
-  const [genMonth, setGenMonth] = useState<number>(10); // default Oktober
-  const [genYear, setGenYear] = useState<number>(2026);
-  const [genStartDate, setGenStartDate] = useState('2026-10-01');
-  const [genEndDate, setGenEndDate] = useState('2026-10-15');
+  const [genPeriodPreset, setGenPeriodPreset] = useState<'1-15' | '16-31' | 'CUSTOM'>(() =>
+    new Date().getDate() <= 15 ? '1-15' : '16-31'
+  );
+  const [genMonth, setGenMonth] = useState<number>(() => new Date().getMonth() + 1);
+  const [genYear, setGenYear] = useState<number>(() => new Date().getFullYear());
+  const [genStartDate, setGenStartDate] = useState(() => {
+    const now = new Date();
+    const y = now.getFullYear();
+    const mStr = String(now.getMonth() + 1).padStart(2, '0');
+    return now.getDate() <= 15 ? `${y}-${mStr}-01` : `${y}-${mStr}-16`;
+  });
+  const [genEndDate, setGenEndDate] = useState(() => {
+    const now = new Date();
+    const y = now.getFullYear();
+    const m = now.getMonth() + 1;
+    const mStr = String(m).padStart(2, '0');
+    const lastDay = new Date(y, m, 0).getDate();
+    return now.getDate() <= 15 ? `${y}-${mStr}-15` : `${y}-${mStr}-${String(lastDay).padStart(2, '0')}`;
+  });
   const [genCoa, setGenCoa] = useState<string>('ALL');
   const [genCostCenter, setGenCostCenter] = useState<string>('ALL');
   const [genMaxLimit] = useState<number>(50000000); // Plafon 50 Juta
@@ -143,16 +189,20 @@ export const PettyCashSettlementView: React.FC<PettyCashSettlementViewProps> = (
     }
   };
 
-  // Helper date parsers
+  // Helper date parsers (strips stray commas like "30/11/2026," or "2026,-11-30")
   const toStandardIso = (dateStr?: string): string => {
     if (!dateStr) return '';
-    const clean = dateStr.trim().split(' ')[0];
+    const clean = sanitizeDateString(dateStr).split(' ')[0].trim();
+    if (!clean) return '';
     if (clean.includes('-')) {
-      const parts = clean.split('-');
-      if (parts[0].length === 4) return clean;
+      const parts = clean.split('-').map(p => p.replace(/[^0-9]/g, ''));
+      if (parts.length === 3 && parts[0].length === 4) {
+        return `${parts[0]}-${parts[1].padStart(2, '0')}-${parts[2].padStart(2, '0')}`;
+      }
+      return clean;
     } else if (clean.includes('/')) {
-      const parts = clean.split('/');
-      if (parts.length === 3) {
+      const parts = clean.split('/').map(p => p.replace(/[^0-9]/g, ''));
+      if (parts.length === 3 && parts[2].length === 4) {
         return `${parts[2]}-${parts[1].padStart(2, '0')}-${parts[0].padStart(2, '0')}`;
       }
     }
@@ -161,13 +211,14 @@ export const PettyCashSettlementView: React.FC<PettyCashSettlementViewProps> = (
 
   const toDisplayDate = (isoStr?: string): string => {
     if (!isoStr) return '';
-    if (isoStr.includes('-')) {
-      const parts = isoStr.split('-');
+    const clean = sanitizeDateString(isoStr).split(' ')[0].trim();
+    if (clean.includes('-')) {
+      const parts = clean.split('-').map(p => p.replace(/[^0-9]/g, ''));
       if (parts.length === 3 && parts[0].length === 4) {
-        return `${parts[2]}/${parts[1]}/${parts[0]}`;
+        return `${parts[2].padStart(2, '0')}/${parts[1].padStart(2, '0')}/${parts[0]}`;
       }
     }
-    return isoStr;
+    return clean;
   };
 
   // State untuk Modal Konfirmasi & Standarisasi File Penagihan Baku
@@ -292,12 +343,15 @@ export const PettyCashSettlementView: React.FC<PettyCashSettlementViewProps> = (
         : g.notes || 'Penerimaan barang operasional';
 
       const dispDate = toDisplayDate(iso);
-      const proofImg = g.receiptProofImage || generateReceiptSvg(
-        g.vendorName,
-        g.receiptProofNumber || g.deliveryOrderNumber || g.grnNumber,
-        dispDate,
-        amt,
-        desc
+      const proofImg = resolveReceiptImageSrc(
+        g.receiptProofImage,
+        () => generateReceiptSvg(
+          g.vendorName,
+          g.receiptProofNumber || g.deliveryOrderNumber || g.grnNumber,
+          dispDate,
+          amt,
+          desc
+        )
       );
 
       // GL mapping based on COA
@@ -338,11 +392,11 @@ export const PettyCashSettlementView: React.FC<PettyCashSettlementViewProps> = (
         glAccountCode: glCode,
         glAccountName: glName,
         proofImageUrl: proofImg,
-        proofImages: (g.receiptProofImages && g.receiptProofImages.length > 0)
-          ? g.receiptProofImages
-          : (g.receiptProofImage ? [g.receiptProofImage] : [proofImg]),
-        receiptProofItems: (g.receiptProofItems && g.receiptProofItems.length > 0)
-          ? g.receiptProofItems
+        proofImages: (g.receiptProofImages && g.receiptProofImages.length > 1)
+          ? g.receiptProofImages.map(img => resolveReceiptImageSrc(img)).filter(Boolean)
+          : undefined,
+        receiptProofItems: (g.receiptProofItems && g.receiptProofItems.length > 1)
+          ? g.receiptProofItems.map(p => ({ ...p, imageUrl: resolveReceiptImageSrc(p.imageUrl) }))
           : undefined,
         proofType: g.receiptProofType || 'NOTA_KONTAN',
         poNumber: g.poNumber,
@@ -415,36 +469,41 @@ export const PettyCashSettlementView: React.FC<PettyCashSettlementViewProps> = (
     if (!activePeriod) return;
     const normalized = periodItdcInput.trim().toUpperCase();
     if (!normalized) {
-      alert('No. Invoice ITDC (Wajib) tidak boleh kosong. Contoh format: INV/GMCC-ITDC/2026/X-001');
+      showStatusBanner('error', 'No. Invoice ITDC (Wajib) tidak boleh kosong. Contoh format: INV/GMCC-ITDC/2026/X-001');
       return;
     }
-    const updatedItems = (activePeriod.items || []).map(it => ({
-      ...it,
-      itdcInvoiceNumber: normalized
-    }));
+    const updatedItems = deduplicateReceiptProofCopies(
+      (activePeriod.items || []).map(it => ({
+        ...it,
+        date: sanitizeDateString(it.date),
+        itdcInvoiceNumber: normalized
+      }))
+    );
     const updatedPeriod: PettyCashSettlementPeriod = {
       ...activePeriod,
       itdcInvoiceNumber: normalized,
-      items: updatedItems
+      items: updatedItems,
+      createdBy: activePeriod.createdBy || buildCreatorStamp()
     };
     onSavePeriod(updatedPeriod);
     setIsEditingPeriodItdc(false);
+    showStatusBanner('success', `No. Invoice ITDC "${normalized}" berhasil disimpan ke periode ${activePeriod.periodName}.`);
   };
 
   // Handler: Konfirmasi & Standarisasi File Penagihan Baku
   const handleOpenConfirmBillingModal = () => {
     if (!activePeriod?.items || activePeriod.items.length === 0) {
-      alert('Periode kas kecil belum memiliki item transaksi nota. Silakan bangun kas kecil terlebih dahulu.');
+      showStatusBanner('error', 'Periode kas kecil belum memiliki item transaksi nota. Silakan tarik atau bangun data kas kecil terlebih dahulu.');
       return;
     }
 
     if (totalDebit > 50000000) {
-      alert(`Peringatan Pagu: Total pengeluaran periode ini (${formatRupiah(totalDebit)}) melebihi batas pagu Rp 50.000.000. Sesuai regulasi operasional GMCC, berkas penagihan tidak boleh lebih dari 50 juta. Harap gunakan tombol "Bangun Kas Kecil Otomatis" untuk memotong periode sesuai pagu dan menjaga keutuhan tanggal.`);
+      showStatusBanner('error', `Total pengeluaran periode ini (${formatRupiah(totalDebit)}) melebihi batas pagu Rp 50.000.000. Harap gunakan "Bangun Kas Kecil Otomatis" agar pagu & integritas tanggal tetap terjaga.`);
       return;
     }
 
     if (activePeriodLockedDates.length > 0) {
-      alert(`Peringatan Integritas: Periode ini memuat transaksi pada tanggal yang sudah dibakukan ke dalam Berkas Penagihan lain (${activePeriodLockedDates.map(l => `${l.displayDate} di ${l.fileNumber}`).join(', ')}). Tanggal tersebut tidak dapat ditagihkan kembali!`);
+      showStatusBanner('error', `Periode ini memuat transaksi pada tanggal yang sudah dibakukan ke Berkas Penagihan lain (${activePeriodLockedDates.map(l => `${l.displayDate} di ${l.fileNumber}`).join(', ')}).`);
       return;
     }
 
@@ -457,7 +516,7 @@ export const PettyCashSettlementView: React.FC<PettyCashSettlementViewProps> = (
 
     const trimmedItdcInv = confirmItdcInvoiceNumber.trim().toUpperCase();
     if (!trimmedItdcInv) {
-      alert('No. Invoice ITDC (Wajib) harus diisi (contoh: INV/GMCC-ITDC/2026/X-001) agar terdapat sambungan track record di aplikasi lain!');
+      showStatusBanner('error', 'No. Invoice ITDC (Wajib) harus diisi (contoh: INV/GMCC-ITDC/2026/X-001) sebelum membakukan berkas.');
       return;
     }
 
@@ -470,13 +529,18 @@ export const PettyCashSettlementView: React.FC<PettyCashSettlementViewProps> = (
       .map(it => toStandardIso(it.date))
       .filter(Boolean)
       .sort();
-    const stDate = sortedDatesFromItems[0] || genStartDate || '2026-10-01';
-    const enDate = sortedDatesFromItems[sortedDatesFromItems.length - 1] || genEndDate || '2026-10-15';
+    const stDate = sortedDatesFromItems[0] || genStartDate || new Date().toISOString().split('T')[0];
+    const enDate = sortedDatesFromItems[sortedDatesFromItems.length - 1] || genEndDate || stDate;
 
-    const taggedItems = activePeriod.items.map(it => ({
-      ...it,
-      itdcInvoiceNumber: trimmedItdcInv
-    }));
+    const taggedItems = deduplicateReceiptProofCopies(
+      activePeriod.items.map(it => ({
+        ...it,
+        date: sanitizeDateString(it.date),
+        itdcInvoiceNumber: trimmedItdcInv
+      }))
+    );
+
+    const creatorStamp = activePeriod.createdBy || buildCreatorStamp();
 
     const newFile: PettyCashBillingFile = {
       id: `billing-${Date.now()}`,
@@ -496,6 +560,7 @@ export const PettyCashSettlementView: React.FC<PettyCashSettlementViewProps> = (
         role: currentUser.role,
         jobTitle: currentUser.jobTitle || 'Chief Accounting'
       },
+      createdBy: creatorStamp,
       billingStatus: 'SIAP_DITAGIHKAN',
       notes: `Dibakukan resmi dari periode kas kecil ${activePeriod.periodName} | No. Invoice ITDC: ${trimmedItdcInv}. Pagu Rp 50 Jt & integritas tanggal terpenuhi.`
     };
@@ -507,17 +572,18 @@ export const PettyCashSettlementView: React.FC<PettyCashSettlementViewProps> = (
       ...activePeriod,
       itdcInvoiceNumber: trimmedItdcInv,
       items: taggedItems,
+      createdBy: creatorStamp,
       status: 'VERIFIED',
       notes: `${activePeriod.notes || ''} | [DIBUKUKAN KE ${fileNo} | ITDC: ${trimmedItdcInv}]`
     };
     onSavePeriod(updatedPeriod);
     setShowConfirmBillingModal(false);
 
-    alert(`Sukses! Data kas kecil periode ${activePeriodDisplayLabel} (${formatRupiah(totalDebit)}) berhasil DIBAKUKAN menjadi Berkas Penagihan Resmi: ${fileNo} dengan No. Invoice ITDC: ${trimmedItdcInv}.\n\nSeluruh tanggal transaksi di dalamnya telah dikunci secara permanen di modul Berkas Tagihan Kas Kecil.`);
+    showStatusBanner('success', `Data kas kecil periode ${activePeriodDisplayLabel} (${formatRupiah(totalDebit)}) berhasil DIBAKUKAN menjadi Berkas Penagihan Resmi: ${fileNo} (No. Invoice ITDC: ${trimmedItdcInv}).`);
   };
 
   // New Expense Form State
-  const [newDate, setNewDate] = useState(() => new Date().toLocaleDateString('id-ID'));
+  const [newDate, setNewDate] = useState(() => sanitizeDateString(new Date().toLocaleDateString('id-ID')));
   const [newVendor, setNewVendor] = useState('');
   const [newDepartment, setNewDepartment] = useState('Kitchen');
   const [newGlCode, setNewGlCode] = useState('732-001');
@@ -754,7 +820,82 @@ export const PettyCashSettlementView: React.FC<PettyCashSettlementViewProps> = (
     };
   }, [selectedDateFilterPreset, selectedMonthFilter, selectedYearFilter, filterStartDate, filterEndDate, activePeriodDisplayLabel, activePeriod.periodName]);
 
-  // Specimen signatures linked with Admin User Management
+  // Specimen signatures linked with Admin User Management (Creator, Prepared By, Approved By)
+  const buildCreatorStamp = () => {
+    const resolvedSig = getSpecimenSignature(
+      users,
+      {
+        id: currentUser.id,
+        name: currentUser.name,
+        username: currentUser.username,
+        role: currentUser.role
+      },
+      currentUser.signatureUrl
+    );
+    return {
+      name: currentUser.name || currentUser.username || 'Admin Purchasing',
+      title: currentUser.jobTitle || currentUser.department || 'Creator / Admin',
+      date: sanitizeDateString(new Date().toLocaleDateString('id-ID')),
+      signatureUrl: resolvedSig || currentUser.signatureUrl,
+      userId: currentUser.id
+    };
+  };
+
+  const creatorInfo = useMemo(() => {
+    if (activePeriod.createdBy?.name) {
+      return {
+        name: activePeriod.createdBy.name,
+        title: activePeriod.createdBy.title || 'Creator / Admin',
+        date: sanitizeDateString(activePeriod.createdBy.date || new Date().toLocaleDateString('id-ID')),
+        userId: activePeriod.createdBy.userId
+      };
+    }
+    return {
+      name: currentUser.name || currentUser.username || 'Admin Purchasing',
+      title: currentUser.jobTitle || currentUser.department || 'Creator / Admin',
+      date: sanitizeDateString(new Date().toLocaleDateString('id-ID')),
+      userId: currentUser.id
+    };
+  }, [activePeriod.createdBy, currentUser]);
+
+  const creatorSignatureUrl = useMemo(() => {
+    return (
+      activePeriod.createdBy?.signatureUrl ||
+      getSpecimenSignature(
+        users,
+        {
+          id: activePeriod.createdBy?.userId || currentUser.id,
+          name: creatorInfo.name,
+          username: currentUser.username,
+          role: currentUser.role
+        },
+        currentUser.signatureUrl || SAMPLE_SIGNATURES.PURCHASING
+      )
+    );
+  }, [activePeriod.createdBy, creatorInfo.name, currentUser, users]);
+
+  const handleSignAsCreator = () => {
+    if (!activePeriod) return;
+    const stamp = buildCreatorStamp();
+    const updatedPeriod: PettyCashSettlementPeriod = {
+      ...activePeriod,
+      createdBy: stamp
+    };
+    onSavePeriod(updatedPeriod);
+    showStatusBanner('success', `Sign Creator berhasil ditandatangani & disimpan atas nama ${stamp.name} (${stamp.title}).`);
+  };
+
+  const getItemProofSrc = (item: Pick<ExpenseReceiptProof, 'proofImageUrl' | 'vendorName' | 'receiptNumber' | 'date' | 'amount' | 'description'>) =>
+    resolveReceiptImageSrc(item.proofImageUrl, () =>
+      generateReceiptSvg(
+        item.vendorName || 'Vendor GMCC',
+        item.receiptNumber || 'NOTA',
+        sanitizeDateString(item.date),
+        Number(item.amount) || 0,
+        item.description || 'Pengeluaran Kas Kecil GMCC'
+      )
+    );
+
   const preparedBySignatureUrl = useMemo(() => {
     return activePeriod.preparedBy?.signatureUrl || getSpecimenSignature(
       users,
@@ -873,9 +1014,9 @@ export const PettyCashSettlementView: React.FC<PettyCashSettlementViewProps> = (
                 page-break-inside: avoid !important;
               }
               .sig-table td {
-                width: 50% !important;
+                width: 33.33% !important;
                 border: none !important;
-                padding: 12px 24px !important;
+                padding: 12px 14px !important;
                 vertical-align: top !important;
                 text-align: center !important;
               }
@@ -997,7 +1138,7 @@ export const PettyCashSettlementView: React.FC<PettyCashSettlementViewProps> = (
     });
 
     if (unpulledEligibleGrns.length === 0) {
-      alert('Semua data Penerimaan Barang (GRN) berbukti nota telah berhasil ditarik ke dalam kas kecil. Tidak ada data baru yang belum ditarik.');
+      showStatusBanner('info', 'Semua data Penerimaan Barang (GRN) berbukti nota telah berhasil ditarik ke dalam kas kecil. Tidak ada data baru yang belum ditarik.');
       return;
     }
 
@@ -1046,23 +1187,35 @@ export const PettyCashSettlementView: React.FC<PettyCashSettlementViewProps> = (
     if (!activePeriod) return;
     const selectedGrns = grns.filter(g => selectedGrnIdsToPull.includes(g.id));
     if (selectedGrns.length === 0) {
-      alert('Pilih minimal 1 data penerimaan barang (GRN) untuk ditarik ke kas kecil.');
+      showStatusBanner('error', 'Pilih minimal 1 data penerimaan barang (GRN) untuk ditarik ke kas kecil.');
       return;
     }
 
-    const newItems: ExpenseReceiptProof[] = [...activePeriod.items];
+    const newItems: ExpenseReceiptProof[] = [...(activePeriod.items || [])];
     let pulledCount = 0;
 
     selectedGrns.forEach((grn, idx) => {
       const alreadyPulled = newItems.some(it => it.grnNumber === grn.grnNumber);
       if (!alreadyPulled) {
-        const itemDate = grn.receiptDate.split(' ')[0] || '15/04/2026';
+        const rawPullDate = grn.receiptProofDate || grn.receiptDate.split(' ')[0] || new Date().toLocaleDateString('id-ID');
+        const itemDate = toDisplayDate(toStandardIso(rawPullDate)) || sanitizeDateString(rawPullDate);
         const glInfo = pullGlAssignments[grn.id] || {
           glCode: '732-001',
           glName: 'Kitchen Operating Expense',
           department: 'Kitchen',
           paidBy: grn.receivedBy.split('(')[0].trim() || 'Staf Receiving'
         };
+        const descText = `Penerimaan Barang PO ${grn.poNumber}: ${grn.items.map(i => i.itemName).slice(0, 2).join(', ')}`;
+        const primaryProof = resolveReceiptImageSrc(
+          grn.receiptProofImage,
+          () => generateReceiptSvg(
+            grn.vendorName,
+            grn.receiptProofNumber || grn.deliveryOrderNumber || grn.grnNumber,
+            itemDate,
+            grn.totalInvoiceAudited,
+            grn.items.map(i => `${i.qtyReceived} ${i.unit} ${i.itemName}`).join(', ')
+          )
+        );
 
         const proofItem: ExpenseReceiptProof = {
           id: `pulled-grn-${Date.now()}-${idx}`,
@@ -1071,9 +1224,11 @@ export const PettyCashSettlementView: React.FC<PettyCashSettlementViewProps> = (
           date: itemDate,
           vendorName: grn.vendorName,
           department: glInfo.department,
+          coaName: grn.coaName,
+          costCenterName: grn.costCenterName,
           glAccountCode: glInfo.glCode,
           glAccountName: glInfo.glName,
-          description: `Penerimaan Barang PO ${grn.poNumber}: ${grn.items.map(i => i.itemName).slice(0, 2).join(', ')}`,
+          description: descText,
           amount: grn.totalInvoiceAudited,
           debit: grn.totalInvoiceAudited,
           kredit: grn.totalInvoiceAudited,
@@ -1084,18 +1239,12 @@ export const PettyCashSettlementView: React.FC<PettyCashSettlementViewProps> = (
           grnNumber: grn.grnNumber,
           paidBy: glInfo.paidBy,
           status: 'VERIFIED',
-          proofImageUrl: grn.receiptProofImage || generateReceiptSvg(
-            grn.vendorName, 
-            grn.deliveryOrderNumber, 
-            itemDate, 
-            grn.totalInvoiceAudited, 
-            grn.items.map(i => `${i.qtyReceived} ${i.unit} ${i.itemName}`).join(', ')
-          ),
-          proofImages: (grn.receiptProofImages && grn.receiptProofImages.length > 0)
-            ? grn.receiptProofImages
-            : (grn.receiptProofImage ? [grn.receiptProofImage] : undefined),
-          receiptProofItems: (grn.receiptProofItems && grn.receiptProofItems.length > 0)
-            ? grn.receiptProofItems
+          proofImageUrl: primaryProof,
+          proofImages: (grn.receiptProofImages && grn.receiptProofImages.length > 1)
+            ? grn.receiptProofImages.map(img => resolveReceiptImageSrc(img)).filter(Boolean)
+            : undefined,
+          receiptProofItems: (grn.receiptProofItems && grn.receiptProofItems.length > 1)
+            ? grn.receiptProofItems.map(p => ({ ...p, imageUrl: resolveReceiptImageSrc(p.imageUrl) }))
             : undefined
         };
 
@@ -1105,58 +1254,66 @@ export const PettyCashSettlementView: React.FC<PettyCashSettlementViewProps> = (
     });
 
     if (pulledCount === 0) {
-      alert('Semua data yang dipilih sudah ada dalam rekapitulasi kas kecil periode ini.');
+      showStatusBanner('info', 'Semua data yang dipilih sudah ada dalam rekapitulasi kas kecil periode ini.');
       setShowPullModal(false);
       return;
     }
 
+    const cleanItems = deduplicateReceiptProofCopies(newItems);
     const updatedPeriod: PettyCashSettlementPeriod = {
       ...activePeriod,
-      items: newItems,
-      totalDebit: newItems.reduce((acc, curr) => acc + curr.debit, 0),
-      totalKredit: newItems.reduce((acc, curr) => acc + curr.kredit, 0)
+      items: cleanItems,
+      totalDebit: cleanItems.reduce((acc, curr) => acc + (Number(curr.debit) || 0), 0),
+      totalKredit: cleanItems.reduce((acc, curr) => acc + (Number(curr.kredit) || 0), 0),
+      createdBy: activePeriod.createdBy || buildCreatorStamp()
     };
 
     onSavePeriod(updatedPeriod);
+    resetTableFilters();
     setShowPullModal(false);
-    alert(`Berhasil menarik ${pulledCount} data transaksi belanja barang dari PO & Receiving lengkap dengan bukti nota fisik ke periode ${activePeriod.periodName}!`);
+    showStatusBanner('success', `Berhasil menarik & menyimpan ${pulledCount} data transaksi dari PO & Receiving ke periode ${activePeriod.periodName}.`);
   };
 
   // Handler: Apply Generator Items to Active Period
   const handleApplyGeneratorToActivePeriod = () => {
     if (!activePeriod) return;
     if (generatorResult.acceptedCandidates.length === 0) {
-      alert('Tidak ada transaksi yang memenuhi kriteria periode dan COA yang dipilih.');
+      showStatusBanner('error', 'Tidak ada transaksi yang memenuhi kriteria periode dan COA yang dipilih.');
       return;
     }
 
     const appliedItdcNo = genItdcInvoiceNumber.trim().toUpperCase() || activePeriod.itdcInvoiceNumber || undefined;
 
-    const convertedItems: ExpenseReceiptProof[] = generatorResult.acceptedCandidates.map((c, idx) => ({
-      id: `pc-${c.grnId}-${Date.now()}-${idx}`,
-      receiptNumber: c.receiptNumber,
-      itdcInvoiceNumber: appliedItdcNo,
-      date: c.displayDate,
-      vendorName: c.vendorName,
-      amount: c.amount,
-      debit: c.amount,
-      kredit: c.amount,
-      department: c.department,
-      costCenterName: c.costCenterName,
-      coaName: c.coaName,
-      glAccountCode: c.glAccountCode,
-      glAccountName: c.glAccountName,
-      description: c.description,
-      proofImageUrl: c.proofImageUrl,
-      proofType: c.proofType,
-      jvNumber: `JV/${c.receiptNumber.replace(/[^a-zA-Z0-9]/g, '')}`,
-      sourceType: 'PO_RECEIVING',
-      poNumber: c.poNumber,
-      grnNumber: c.grnNumber,
-      paidBy: c.paidBy,
-      status: 'VERIFIED'
-    }));
+    const convertedItems: ExpenseReceiptProof[] = deduplicateReceiptProofCopies(
+      generatorResult.acceptedCandidates.map((c, idx) => ({
+        id: `pc-${c.grnId}-${Date.now()}-${idx}`,
+        receiptNumber: c.receiptNumber,
+        itdcInvoiceNumber: appliedItdcNo,
+        date: sanitizeDateString(c.displayDate),
+        vendorName: c.vendorName,
+        amount: c.amount,
+        debit: c.amount,
+        kredit: c.amount,
+        department: c.department,
+        costCenterName: c.costCenterName,
+        coaName: c.coaName,
+        glAccountCode: c.glAccountCode,
+        glAccountName: c.glAccountName,
+        description: c.description,
+        proofImageUrl: c.proofImageUrl,
+        proofImages: c.proofImages,
+        receiptProofItems: c.receiptProofItems,
+        proofType: c.proofType,
+        jvNumber: `JV/${c.receiptNumber.replace(/[^a-zA-Z0-9]/g, '')}`,
+        sourceType: 'PO_RECEIVING',
+        poNumber: c.poNumber,
+        grnNumber: c.grnNumber,
+        paidBy: c.paidBy,
+        status: 'VERIFIED'
+      }))
+    );
 
+    const todayStr = sanitizeDateString(new Date().toLocaleDateString('id-ID'));
     const updatedPeriod: PettyCashSettlementPeriod = {
       ...activePeriod,
       itdcInvoiceNumber: appliedItdcNo,
@@ -1169,28 +1326,32 @@ export const PettyCashSettlementView: React.FC<PettyCashSettlementViewProps> = (
       skippedDatesNote: generatorResult.skippedDateBlocks.length > 0 
         ? `${generatorResult.skippedDateBlocks.length} tanggal dilewati demi menjaga keutuhan data & batas Rp 50 jt`
         : undefined,
+      createdBy: activePeriod.createdBy || buildCreatorStamp(),
       preparedBy: {
         name: activePeriod.preparedBy?.name || 'Agus Setiabudi',
         title: activePeriod.preparedBy?.title || 'Chief Accounting',
-        date: new Date().toLocaleDateString('id-ID')
+        date: todayStr,
+        signatureUrl: activePeriod.preparedBy?.signatureUrl || preparedBySignatureUrl
       },
       approvedBy: {
         name: activePeriod.approvedBy?.name || 'Ari Soplanit',
         title: activePeriod.approvedBy?.title || 'General Manager',
-        date: new Date().toLocaleDateString('id-ID')
+        date: todayStr,
+        signatureUrl: activePeriod.approvedBy?.signatureUrl || approvedBySignatureUrl
       },
-      checkedBy: undefined // Dihapus sesuai instruksi user
+      checkedBy: undefined
     };
 
     onSavePeriod(updatedPeriod);
+    resetTableFilters();
     setShowGeneratorModal(false);
-    alert(`Berhasil membangun kas kecil periode ${activePeriod.periodName}! ${convertedItems.length} transaksi senilai ${formatRupiah(generatorResult.acceptedTotal)} telah terpasang rapi dengan bukti kwitansi penerimaan barang.`);
+    showStatusBanner('success', `Berhasil membangun & menyimpan kas kecil periode ${activePeriod.periodName}: ${convertedItems.length} transaksi senilai ${formatRupiah(generatorResult.acceptedTotal)}.`);
   };
 
   // Handler: Create New Settlement Period from Generator
   const handleCreateNewPeriodFromGenerator = () => {
     if (generatorResult.acceptedCandidates.length === 0) {
-      alert('Tidak ada transaksi yang memenuhi kriteria.');
+      showStatusBanner('error', 'Tidak ada transaksi yang memenuhi kriteria.');
       return;
     }
 
@@ -1200,33 +1361,36 @@ export const PettyCashSettlementView: React.FC<PettyCashSettlementViewProps> = (
     const autoPeriodName = newPeriodNameInput.trim() || `${startDisp.split('/')[0]} - ${endDisp} (${coaLabel})`;
     const createdItdcNo = genItdcInvoiceNumber.trim().toUpperCase() || undefined;
 
-    const convertedItems: ExpenseReceiptProof[] = generatorResult.acceptedCandidates.map((c, idx) => ({
-      id: `pc-${c.grnId}-${Date.now()}-${idx}`,
-      receiptNumber: c.receiptNumber,
-      itdcInvoiceNumber: createdItdcNo,
-      date: c.displayDate,
-      vendorName: c.vendorName,
-      amount: c.amount,
-      debit: c.amount,
-      kredit: c.amount,
-      department: c.department,
-      costCenterName: c.costCenterName,
-      coaName: c.coaName,
-      glAccountCode: c.glAccountCode,
-      glAccountName: c.glAccountName,
-      description: c.description,
-      proofImageUrl: c.proofImageUrl,
-      proofImages: c.proofImages,
-      receiptProofItems: c.receiptProofItems,
-      proofType: c.proofType,
-      jvNumber: `JV/${c.receiptNumber.replace(/[^a-zA-Z0-9]/g, '')}`,
-      sourceType: 'PO_RECEIVING',
-      poNumber: c.poNumber,
-      grnNumber: c.grnNumber,
-      paidBy: c.paidBy,
-      status: 'VERIFIED'
-    }));
+    const convertedItems: ExpenseReceiptProof[] = deduplicateReceiptProofCopies(
+      generatorResult.acceptedCandidates.map((c, idx) => ({
+        id: `pc-${c.grnId}-${Date.now()}-${idx}`,
+        receiptNumber: c.receiptNumber,
+        itdcInvoiceNumber: createdItdcNo,
+        date: sanitizeDateString(c.displayDate),
+        vendorName: c.vendorName,
+        amount: c.amount,
+        debit: c.amount,
+        kredit: c.amount,
+        department: c.department,
+        costCenterName: c.costCenterName,
+        coaName: c.coaName,
+        glAccountCode: c.glAccountCode,
+        glAccountName: c.glAccountName,
+        description: c.description,
+        proofImageUrl: c.proofImageUrl,
+        proofImages: c.proofImages,
+        receiptProofItems: c.receiptProofItems,
+        proofType: c.proofType,
+        jvNumber: `JV/${c.receiptNumber.replace(/[^a-zA-Z0-9]/g, '')}`,
+        sourceType: 'PO_RECEIVING',
+        poNumber: c.poNumber,
+        grnNumber: c.grnNumber,
+        paidBy: c.paidBy,
+        status: 'VERIFIED'
+      }))
+    );
 
+    const todayStr = sanitizeDateString(new Date().toLocaleDateString('id-ID'));
     const newPeriod: PettyCashSettlementPeriod = {
       id: `period-${Date.now()}`,
       periodName: autoPeriodName,
@@ -1242,54 +1406,60 @@ export const PettyCashSettlementView: React.FC<PettyCashSettlementViewProps> = (
       coaFilter: genCoa,
       costCenterFilter: genCostCenter,
       maxLimit: genMaxLimit,
+      createdBy: buildCreatorStamp(),
       preparedBy: {
         name: 'Agus Setiabudi',
         title: 'Chief Accounting',
-        date: new Date().toLocaleDateString('id-ID'),
-        signatureUrl: SAMPLE_SIGNATURES.AGUS_ACCOUNTING
+        date: todayStr,
+        signatureUrl: preparedBySignatureUrl
       },
       approvedBy: {
         name: 'Ari Soplanit',
         title: 'General Manager',
-        date: new Date().toLocaleDateString('id-ID'),
-        signatureUrl: SAMPLE_SIGNATURES.ARI_GM
+        date: todayStr,
+        signatureUrl: approvedBySignatureUrl
       },
-      checkedBy: undefined, // Dihapus sesuai instruksi user
+      checkedBy: undefined,
       notes: `File kas kecil otomatis berdasarkan COA ${coaLabel} (Periode ${startDisp} - ${endDisp}). Pagu maksimal Rp 50.000.000 terjaga utuh per tanggal.`
     };
 
     onSavePeriod(newPeriod);
     setSelectedPeriodId(newPeriod.id);
+    resetTableFilters();
     setShowGeneratorModal(false);
-    alert(`File kas kecil baru "${autoPeriodName}" berhasil dibuat dan diisi ${convertedItems.length} transaksi (${formatRupiah(generatorResult.acceptedTotal)}) beserta bukti kwitansi penerimaan barang!`);
+    showStatusBanner('success', `File kas kecil baru "${autoPeriodName}" berhasil dibuat & disimpan dengan ${convertedItems.length} transaksi (${formatRupiah(generatorResult.acceptedTotal)}).`);
   };
 
   // Add Manual Expense
   const handleSaveNewExpense = (e: React.FormEvent) => {
     e.preventDefault();
     if (!newDescription.trim() || newAmount <= 0) {
-      alert('Deskripsi dan nominal pengeluaran wajib diisi.');
+      showStatusBanner('error', 'Deskripsi dan nominal pengeluaran wajib diisi.');
       return;
     }
 
+    const cleanDate = sanitizeDateString(newDate) || sanitizeDateString(new Date().toLocaleDateString('id-ID'));
     const allExistingNotas = periods.flatMap(p => (p.items || []).map(it => it.receiptNumber));
     const allExistingJvs = periods.flatMap(p => (p.items || []).map(it => it.jvNumber));
     const notaNo = newReceiptNumber.trim() || allocateDocumentNumber('NOTA', allExistingNotas);
     recordUsedDocumentNumber('NOTA', notaNo);
     const jvNo = allocateDocumentNumber('JV', allExistingJvs);
-    const proofSvg = newProofImage || generateReceiptSvg(
-      newVendor || 'Vendor Mitra GMCC Labuan Bajo',
-      notaNo,
-      newDate,
-      newAmount,
-      newDescription
+    const proofSvg = resolveReceiptImageSrc(
+      newProofImage,
+      () => generateReceiptSvg(
+        newVendor || 'Vendor Mitra GMCC Labuan Bajo',
+        notaNo,
+        cleanDate,
+        newAmount,
+        newDescription
+      )
     );
 
     const newItem: ExpenseReceiptProof = {
       id: `exp-${Date.now()}`,
       receiptNumber: notaNo,
       itdcInvoiceNumber: activePeriod.itdcInvoiceNumber,
-      date: newDate,
+      date: cleanDate,
       vendorName: newVendor.trim() || 'Vendor Toko Labuan Bajo',
       department: newDepartment,
       glAccountCode: newGlCode,
@@ -1306,15 +1476,17 @@ export const PettyCashSettlementView: React.FC<PettyCashSettlementViewProps> = (
       proofImageUrl: proofSvg
     };
 
-    const updatedItems = [newItem, ...activePeriod.items];
+    const updatedItems = deduplicateReceiptProofCopies([newItem, ...(activePeriod.items || [])]);
     const updatedPeriod: PettyCashSettlementPeriod = {
       ...activePeriod,
       items: updatedItems,
-      totalDebit: updatedItems.reduce((acc, curr) => acc + curr.debit, 0),
-      totalKredit: updatedItems.reduce((acc, curr) => acc + curr.kredit, 0)
+      totalDebit: updatedItems.reduce((acc, curr) => acc + (Number(curr.debit) || 0), 0),
+      totalKredit: updatedItems.reduce((acc, curr) => acc + (Number(curr.kredit) || 0), 0),
+      createdBy: activePeriod.createdBy || buildCreatorStamp()
     };
 
     onSavePeriod(updatedPeriod);
+    resetTableFilters();
     setShowAddExpenseModal(false);
     // Reset
     setNewDescription('');
@@ -1322,32 +1494,41 @@ export const PettyCashSettlementView: React.FC<PettyCashSettlementViewProps> = (
     setNewVendor('');
     setNewReceiptNumber('');
     setNewProofImage('');
-    alert(`Pengeluaran baru ${newItem.receiptNumber} senilai ${formatRupiah(newItem.amount)} berhasil ditambahkan ke periode tarikan!`);
+    showStatusBanner('success', `Pengeluaran baru ${newItem.receiptNumber} senilai ${formatRupiah(newItem.amount)} berhasil ditambahkan.`);
   };
 
   // Delete Item
   const handleDeleteItem = (itemId: string) => {
-    if (confirm('Apakah Anda yakin ingin menghapus item pengeluaran ini dari daftar tarikan?')) {
-      const updatedItems = activePeriod.items.filter(it => it.id !== itemId);
-      const updatedPeriod: PettyCashSettlementPeriod = {
-        ...activePeriod,
-        items: updatedItems,
-        totalDebit: updatedItems.reduce((acc, curr) => acc + curr.debit, 0),
-        totalKredit: updatedItems.reduce((acc, curr) => acc + curr.kredit, 0)
-      };
-      onSavePeriod(updatedPeriod);
-    }
+    const updatedItems = (activePeriod.items || []).filter(it => it.id !== itemId);
+    const updatedPeriod: PettyCashSettlementPeriod = {
+      ...activePeriod,
+      items: updatedItems,
+      totalDebit: updatedItems.reduce((acc, curr) => acc + (Number(curr.debit) || 0), 0),
+      totalKredit: updatedItems.reduce((acc, curr) => acc + (Number(curr.kredit) || 0), 0)
+    };
+    onSavePeriod(updatedPeriod);
+    showStatusBanner('info', 'Baris transaksi pengeluaran berhasil dihapus dari periode aktif.');
   };
 
-  // Handle image upload from computer
-  const handleUploadReceiptImage = (e: React.ChangeEvent<HTMLInputElement>) => {
+  // Handle image upload from computer with sharp high-clarity pixel & size optimization
+  const handleUploadReceiptImage = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
-    if (file) {
+    if (!file) return;
+    try {
+      const optimized = await optimizeReceiptImage(file, {
+        maxDimension: 1400,
+        targetMaxBytes: 185_000,
+        initialQuality: 0.88
+      });
+      setNewProofImage(optimized);
+    } catch {
       const reader = new FileReader();
       reader.onloadend = () => {
-        setNewProofImage(reader.result as string);
+        setNewProofImage(String(reader.result || ''));
       };
       reader.readAsDataURL(file);
+    } finally {
+      e.target.value = '';
     }
   };
 
@@ -1455,6 +1636,38 @@ export const PettyCashSettlementView: React.FC<PettyCashSettlementViewProps> = (
         </div>
       </div>
 
+      {/* INLINE STATUS BANNER */}
+      {statusBanner && (
+        <div
+          className={`p-3.5 rounded-2xl border text-xs flex items-center justify-between gap-3 shadow-lg ${
+            statusBanner.type === 'success'
+              ? 'bg-emerald-950/50 border-emerald-500/50 text-emerald-200'
+              : statusBanner.type === 'error'
+              ? 'bg-rose-950/50 border-rose-500/50 text-rose-200'
+              : 'bg-cyan-950/50 border-cyan-500/50 text-cyan-200'
+          }`}
+        >
+          <div className="flex items-center gap-2.5 font-semibold">
+            {statusBanner.type === 'success' ? (
+              <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+            ) : statusBanner.type === 'error' ? (
+              <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0" />
+            ) : (
+              <AlertCircle className="w-4 h-4 text-cyan-400 shrink-0" />
+            )}
+            <span>{statusBanner.text}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setStatusBanner(null)}
+            className="p-1 rounded-lg hover:bg-white/10 text-current shrink-0"
+            title="Tutup pesan"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
+
       {/* WARNING ALERT: TANGGAL SUDAH DIBAKUKAN KE BERKAS PENAGIHAN LAIN */}
       {activePeriodLockedDates.length > 0 && (
         <div className="p-4 rounded-2xl bg-rose-950/40 border border-rose-500/50 text-rose-200 text-xs flex items-start gap-3 shadow-xl animate-in fade-in">
@@ -1520,7 +1733,7 @@ export const PettyCashSettlementView: React.FC<PettyCashSettlementViewProps> = (
             <span>Otorisasi Resmi GMCC</span>
           </div>
           <div className="text-[10px] text-slate-400 mt-0.5">
-            Chief Accounting &amp; General Manager
+            Creator, Chief Accounting &amp; General Manager
           </div>
         </div>
       </div>
@@ -1916,7 +2129,7 @@ export const PettyCashSettlementView: React.FC<PettyCashSettlementViewProps> = (
 
                     {/* DATE */}
                     <td className="px-3 py-2.5 font-mono text-slate-300 whitespace-nowrap">
-                      {item.date}
+                      {sanitizeDateString(item.date)}
                     </td>
 
                     {/* NO AKUN */}
@@ -1957,7 +2170,10 @@ export const PettyCashSettlementView: React.FC<PettyCashSettlementViewProps> = (
                     {/* BUKTI NOTA */}
                     <td className="px-3 py-2.5 text-center">
                       <button
-                        onClick={() => setSelectedProofModal(item)}
+                        onClick={() => {
+                          setProofModalActiveIndex(0);
+                          setSelectedProofModal(item);
+                        }}
                         className="px-2.5 py-1 rounded-lg bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-400 border border-emerald-500/30 font-semibold text-[10px] inline-flex items-center gap-1.5 transition-all shadow-sm group"
                         title="Klik untuk melihat bukti fisik nota / struk / kwitansi"
                       >
@@ -2010,14 +2226,57 @@ export const PettyCashSettlementView: React.FC<PettyCashSettlementViewProps> = (
           </table>
         </div>
 
-        {/* LEMBAR PENGESAHAN & OTORISASI (CHIEF ACCOUNTING & GENERAL MANAGER DENGAN TANDA TANGAN DIGITAL TERLAMPIR) */}
+        {/* LEMBAR PENGESAHAN & OTORISASI (CREATOR, CHIEF ACCOUNTING & GENERAL MANAGER DENGAN TANDA TANGAN DIGITAL) */}
         <div className="p-6 bg-slate-950/70 border-t border-slate-800">
           <div className="text-center text-[11px] font-bold text-slate-400 uppercase tracking-widest mb-4">
             Lembar Pengesahan &amp; Otorisasi Pertanggungjawaban Kas Kecil GMCC (Tanda Tangan Digital Resmi)
           </div>
 
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-6 max-w-3xl mx-auto">
-            {/* 1. DIPERSIAPKAN OLEH */}
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-5 max-w-5xl mx-auto">
+            {/* 1. DIBUAT OLEH (CREATOR) */}
+            <div className="p-5 rounded-2xl bg-slate-900/90 border border-emerald-500/30 text-center flex flex-col justify-between shadow-lg">
+              <div>
+                <div className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">Dibuat Oleh (Creator):</div>
+                <div className="text-sm font-bold text-emerald-400 mt-0.5">{creatorInfo.title}</div>
+              </div>
+
+              <div className="py-2.5 my-2 flex flex-col items-center justify-center border-y border-dashed border-slate-800/80">
+                <div className="h-14 flex items-center justify-center">
+                  {creatorSignatureUrl ? (
+                    <img
+                      src={creatorSignatureUrl}
+                      alt={`Tanda Tangan Creator ${creatorInfo.name}`}
+                      className="max-h-12 w-auto object-contain filter invert contrast-125"
+                    />
+                  ) : (
+                    <span className="font-serif italic text-emerald-300 text-sm">{creatorInfo.name}</span>
+                  )}
+                </div>
+                <span className="px-3 py-1 rounded-full text-[9px] font-black uppercase tracking-wider bg-emerald-500/10 text-emerald-300 border border-emerald-500/20 flex items-center gap-1.5 mt-1">
+                  <PenTool className="w-3 h-3 text-emerald-400" />
+                  <span>{activePeriod.createdBy ? 'Ditandatangani Creator' : 'Siap Sign Creator'}</span>
+                </span>
+                <button
+                  type="button"
+                  onClick={handleSignAsCreator}
+                  className="mt-2 px-3 py-1 rounded-lg bg-emerald-600/20 hover:bg-emerald-600/35 text-emerald-300 border border-emerald-500/40 text-[10px] font-bold transition-colors"
+                  title="Tanda tangani / perbarui Sign Creator dengan akun login saat ini"
+                >
+                  {activePeriod.createdBy ? 'Perbarui Sign Creator' : 'Tanda Tangani (Sign Creator)'}
+                </button>
+              </div>
+
+              <div>
+                <div className="font-extrabold text-white text-xs underline underline-offset-4 tracking-wide">
+                  {creatorInfo.name}
+                </div>
+                <div className="text-[10px] text-slate-400 mt-1 font-mono">
+                  Tanggal Pembuatan: {creatorInfo.date}
+                </div>
+              </div>
+            </div>
+
+            {/* 2. DIPERSIAPKAN OLEH */}
             <div className="p-5 rounded-2xl bg-slate-900/90 border border-slate-800 text-center flex flex-col justify-between shadow-lg">
               <div>
                 <div className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">Dipersiapkan Oleh:</div>
@@ -2044,12 +2303,12 @@ export const PettyCashSettlementView: React.FC<PettyCashSettlementViewProps> = (
                   {activePeriod.preparedBy?.name || 'Agus Setiabudi'}
                 </div>
                 <div className="text-[10px] text-slate-400 mt-1 font-mono">
-                  Tanggal Otorisasi: {activePeriod.preparedBy?.date || '31/10/2026'}
+                  Tanggal Otorisasi: {sanitizeDateString(activePeriod.preparedBy?.date || '31/10/2026')}
                 </div>
               </div>
             </div>
 
-            {/* 2. DISETUJUI OLEH */}
+            {/* 3. DISETUJUI OLEH */}
             <div className="p-5 rounded-2xl bg-slate-900/90 border border-slate-800 text-center flex flex-col justify-between shadow-lg">
               <div>
                 <div className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">Disetujui Oleh:</div>
@@ -2076,7 +2335,7 @@ export const PettyCashSettlementView: React.FC<PettyCashSettlementViewProps> = (
                   {activePeriod.approvedBy?.name || 'Ari Soplanit'}
                 </div>
                 <div className="text-[10px] text-slate-400 mt-1 font-mono">
-                  Tanggal Otorisasi: {activePeriod.approvedBy?.date || '01/11/2026'}
+                  Tanggal Otorisasi: {sanitizeDateString(activePeriod.approvedBy?.date || '01/11/2026')}
                 </div>
               </div>
             </div>
@@ -2163,34 +2422,58 @@ export const PettyCashSettlementView: React.FC<PettyCashSettlementViewProps> = (
 
                   {/* Receipt Preview Image */}
                   <div className="border border-slate-800 rounded-xl overflow-hidden bg-slate-950 flex flex-col items-center justify-center p-2 shadow-inner relative">
-                    {currentPhoto?.imageUrl ? (
-                      <>
-                        <img 
-                          src={currentPhoto.imageUrl} 
-                          alt={`Bukti ${currentPhoto.proofNumber}`}
-                          className="max-h-[380px] w-auto object-contain rounded-lg shadow-lg"
-                        />
-                        {currentPhoto.caption && (
-                          <div className="mt-2 text-center text-xs text-slate-400 italic">
-                            {currentPhoto.caption}
-                          </div>
-                        )}
-                        <span className="absolute top-3 left-3 px-2 py-0.5 rounded bg-slate-950/85 text-cyan-300 font-mono text-[11px] font-bold border border-cyan-500/30">
-                          {currentPhoto.proofNumber}
-                        </span>
-                      </>
-                    ) : (
-                      <div className="p-8 text-center text-slate-500 italic">
-                        Scan bukti nota fisik tidak tersedia.
-                      </div>
-                    )}
+                    {(() => {
+                      const resolvedPhotoSrc = resolveReceiptImageSrc(
+                        currentPhoto?.imageUrl,
+                        () => generateReceiptSvg(
+                          selectedProofModal.vendorName,
+                          selectedProofModal.receiptNumber,
+                          sanitizeDateString(selectedProofModal.date),
+                          selectedProofModal.amount,
+                          selectedProofModal.description
+                        )
+                      );
+                      return resolvedPhotoSrc ? (
+                        <>
+                          <img 
+                            src={resolvedPhotoSrc} 
+                            alt={`Bukti ${currentPhoto?.proofNumber || selectedProofModal.receiptNumber}`}
+                            className="max-h-[380px] w-auto object-contain rounded-lg shadow-lg"
+                            onError={(e) => {
+                              const img = e.currentTarget;
+                              if (img.dataset.fallbackApplied) return;
+                              img.dataset.fallbackApplied = '1';
+                              img.src = generateReceiptSvg(
+                                selectedProofModal.vendorName,
+                                selectedProofModal.receiptNumber,
+                                sanitizeDateString(selectedProofModal.date),
+                                selectedProofModal.amount,
+                                selectedProofModal.description
+                              );
+                            }}
+                          />
+                          {currentPhoto?.caption && (
+                            <div className="mt-2 text-center text-xs text-slate-400 italic">
+                              {currentPhoto.caption}
+                            </div>
+                          )}
+                          <span className="absolute top-3 left-3 px-2 py-0.5 rounded bg-slate-950/85 text-cyan-300 font-mono text-[11px] font-bold border border-cyan-500/30">
+                            {currentPhoto?.proofNumber || selectedProofModal.receiptNumber}
+                          </span>
+                        </>
+                      ) : (
+                        <div className="p-8 text-center text-slate-500 italic">
+                          Scan bukti nota fisik tidak tersedia.
+                        </div>
+                      );
+                    })()}
                   </div>
 
               {/* Transaction Metadata */}
               <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 p-3 rounded-xl bg-slate-800/60 border border-slate-700 text-xs">
                 <div>
                   <span className="text-slate-400 block text-[10px] uppercase">Tanggal Transaksi</span>
-                  <span className="font-mono font-bold text-white">{selectedProofModal.date}</span>
+                  <span className="font-mono font-bold text-white">{sanitizeDateString(selectedProofModal.date)}</span>
                 </div>
                 <div>
                   <span className="text-slate-400 block text-[10px] uppercase">Total Nilai Nota</span>
@@ -2353,20 +2636,34 @@ export const PettyCashSettlementView: React.FC<PettyCashSettlementViewProps> = (
               </div>
 
               {/* Signatures on Voucher */}
-              <div className="grid grid-cols-2 gap-6 pt-4 border-t border-slate-200">
+              <div className="grid grid-cols-3 gap-4 pt-4 border-t border-slate-200">
+                <div className="text-center">
+                  <div className="text-[10px] font-bold text-slate-500 uppercase">Created By:</div>
+                  <div className="h-12 flex items-center justify-center">
+                    {creatorSignatureUrl ? (
+                      <img src={creatorSignatureUrl} alt="Sign Creator" className="max-h-10 w-auto object-contain" />
+                    ) : (
+                      <span className="font-serif text-sm italic text-slate-700">{creatorInfo.name}</span>
+                    )}
+                  </div>
+                  <div className="border-t border-slate-300 pt-1 font-bold text-slate-800 text-[11px]">{creatorInfo.name}</div>
+                  <div className="text-[10px] text-slate-500">{creatorInfo.title}</div>
+                </div>
                 <div className="text-center">
                   <div className="text-[10px] font-bold text-slate-500 uppercase">Prepared By:</div>
-                  <div className="h-12 flex items-center justify-center font-serif text-sm italic text-slate-700">
-                    Agus Setiabudi
+                  <div className="h-12 flex items-center justify-center">
+                    <img src={preparedBySignatureUrl} alt="Sign Prepared" className="max-h-10 w-auto object-contain" />
                   </div>
-                  <div className="border-t border-slate-300 pt-1 font-bold text-slate-800">Chief Accounting</div>
+                  <div className="border-t border-slate-300 pt-1 font-bold text-slate-800 text-[11px]">{activePeriod.preparedBy?.name || 'Agus Setiabudi'}</div>
+                  <div className="text-[10px] text-slate-500">{activePeriod.preparedBy?.title || 'Chief Accounting'}</div>
                 </div>
                 <div className="text-center">
                   <div className="text-[10px] font-bold text-slate-500 uppercase">Approved By:</div>
-                  <div className="h-12 flex items-center justify-center font-serif text-sm italic text-slate-700">
-                    Ari Soplanit
+                  <div className="h-12 flex items-center justify-center">
+                    <img src={approvedBySignatureUrl} alt="Sign Approved" className="max-h-10 w-auto object-contain" />
                   </div>
-                  <div className="border-t border-slate-300 pt-1 font-bold text-slate-800">General Manager</div>
+                  <div className="border-t border-slate-300 pt-1 font-bold text-slate-800 text-[11px]">{activePeriod.approvedBy?.name || 'Ari Soplanit'}</div>
+                  <div className="text-[10px] text-slate-500">{activePeriod.approvedBy?.title || 'General Manager'}</div>
                 </div>
               </div>
             </div>
@@ -2731,7 +3028,7 @@ export const PettyCashSettlementView: React.FC<PettyCashSettlementViewProps> = (
                     {activePeriod.items.map((it, idx) => (
                       <tr key={it.id} className={idx % 2 === 1 ? 'bg-slate-50' : 'bg-white'}>
                         <td className="px-2 py-1.5 text-center font-mono border-r border-slate-200">{idx + 1}</td>
-                        <td className="px-2 py-1.5 text-center font-mono border-r border-slate-200">{it.date}</td>
+                        <td className="px-2 py-1.5 text-center font-mono border-r border-slate-200">{sanitizeDateString(it.date)}</td>
                         <td className="px-2 py-1.5 font-mono font-bold text-slate-800 border-r border-slate-200">{it.glAccountCode}</td>
                         <td className="px-3 py-1.5 border-r border-slate-200">
                           <span className="font-semibold text-slate-900">{it.description}</span>
@@ -2753,12 +3050,45 @@ export const PettyCashSettlementView: React.FC<PettyCashSettlementViewProps> = (
                   </tfoot>
                 </table>
 
-                {/* Printable Signatures (Otorisasi Resmi GMCC: 2 Kolom Horizontal Kiri ke Kanan dengan TTD Asli) */}
-                <table className="w-full mt-6 border-t-2 border-slate-800 border-collapse table-fixed avoid-page-break" style={{ width: '100%', borderCollapse: 'collapse', borderTop: '2px solid #0f172a' }}>
+                {/* Printable Signatures (Otorisasi Resmi GMCC: 3 Kolom Horizontal: Creator, Chief Accounting & GM) */}
+                <table className="sig-table w-full mt-6 border-t-2 border-slate-800 border-collapse table-fixed avoid-page-break" style={{ width: '100%', borderCollapse: 'collapse', borderTop: '2px solid #0f172a' }}>
                   <tbody>
                     <tr>
-                      {/* Kolom Kiri: Dipersiapkan Oleh Agus Setiabudi */}
-                      <td className="w-1/2 text-center align-top p-4" style={{ width: '50%', textAlign: 'center', verticalAlign: 'top', padding: '16px 24px', border: 'none' }}>
+                      {/* Kolom 1: Dibuat Oleh (Creator) */}
+                      <td className="w-1/3 text-center align-top p-4" style={{ width: '33.33%', textAlign: 'center', verticalAlign: 'top', padding: '14px 12px', border: 'none' }}>
+                        <div className="font-black text-slate-900 uppercase text-xs tracking-wider" style={{ fontSize: '11px', fontWeight: 900, textTransform: 'uppercase', color: '#0f172a' }}>
+                          Dibuat Oleh (Creator):
+                        </div>
+                        <div className="text-[10px] text-slate-500 font-medium mt-0.5" style={{ fontSize: '10px', color: '#64748b' }}>
+                          {creatorInfo.title}
+                        </div>
+                        <div className="h-14 flex items-center justify-center my-1" style={{ height: '56px', display: 'flex', alignItems: 'center', justifyContent: 'center', margin: '4px 0' }}>
+                          {creatorSignatureUrl ? (
+                            <img 
+                              src={creatorSignatureUrl} 
+                              alt={`TTD ${creatorInfo.name}`} 
+                              className="max-h-12 w-auto object-contain mx-auto"
+                              style={{ maxHeight: '48px', width: 'auto', objectFit: 'contain', margin: '0 auto' }} 
+                            />
+                          ) : (
+                            <span style={{ fontStyle: 'italic', fontSize: '12px', color: '#334155' }}>{creatorInfo.name}</span>
+                          )}
+                        </div>
+                        <div>
+                          <div className="font-black text-slate-900 underline text-sm tracking-wide" style={{ fontSize: '12px', fontWeight: 900, textDecoration: 'underline', color: '#0f172a' }}>
+                            {creatorInfo.name}
+                          </div>
+                          <div className="text-xs font-bold text-slate-700" style={{ fontSize: '11px', fontWeight: 'bold', color: '#334155' }}>
+                            {creatorInfo.title}
+                          </div>
+                          <div className="text-[9.5px] text-slate-500 font-mono mt-0.5" style={{ fontSize: '9.5px', color: '#64748b', fontFamily: 'monospace' }}>
+                            Tgl: {creatorInfo.date}
+                          </div>
+                        </div>
+                      </td>
+
+                      {/* Kolom 2: Dipersiapkan Oleh Agus Setiabudi */}
+                      <td className="w-1/3 text-center align-top p-4" style={{ width: '33.33%', textAlign: 'center', verticalAlign: 'top', padding: '14px 12px', border: 'none' }}>
                         <div className="font-black text-slate-900 uppercase text-xs tracking-wider" style={{ fontSize: '11px', fontWeight: 900, textTransform: 'uppercase', color: '#0f172a' }}>
                           Dipersiapkan Oleh:
                         </div>
@@ -2781,13 +3111,13 @@ export const PettyCashSettlementView: React.FC<PettyCashSettlementViewProps> = (
                             {activePeriod.preparedBy?.title || 'Chief Accounting'}
                           </div>
                           <div className="text-[9.5px] text-slate-500 font-mono mt-0.5" style={{ fontSize: '9.5px', color: '#64748b', fontFamily: 'monospace' }}>
-                            Tgl: {activePeriod.preparedBy?.date || '31/10/2026'}
+                            Tgl: {sanitizeDateString(activePeriod.preparedBy?.date || '31/10/2026')}
                           </div>
                         </div>
                       </td>
 
-                      {/* Kolom Kanan: Disetujui Oleh Ari Soplanit */}
-                      <td className="w-1/2 text-center align-top p-4" style={{ width: '50%', textAlign: 'center', verticalAlign: 'top', padding: '16px 24px', border: 'none' }}>
+                      {/* Kolom 3: Disetujui Oleh Ari Soplanit */}
+                      <td className="w-1/3 text-center align-top p-4" style={{ width: '33.33%', textAlign: 'center', verticalAlign: 'top', padding: '14px 12px', border: 'none' }}>
                         <div className="font-black text-slate-900 uppercase text-xs tracking-wider" style={{ fontSize: '11px', fontWeight: 900, textTransform: 'uppercase', color: '#0f172a' }}>
                           Disetujui Oleh:
                         </div>
@@ -2810,7 +3140,7 @@ export const PettyCashSettlementView: React.FC<PettyCashSettlementViewProps> = (
                             {activePeriod.approvedBy?.title || 'General Manager'}
                           </div>
                           <div className="text-[9.5px] text-slate-500 font-mono mt-0.5" style={{ fontSize: '9.5px', color: '#64748b', fontFamily: 'monospace' }}>
-                            Tgl: {activePeriod.approvedBy?.date || '01/11/2026'}
+                            Tgl: {sanitizeDateString(activePeriod.approvedBy?.date || '01/11/2026')}
                           </div>
                         </div>
                       </td>
@@ -2871,13 +3201,7 @@ export const PettyCashSettlementView: React.FC<PettyCashSettlementViewProps> = (
                     }}
                   >
                     {itemsToPrint.map((item, idx) => {
-                      const proofSrc = item.proofImageUrl || generateReceiptSvg(
-                        item.vendorName,
-                        item.receiptNumber,
-                        item.date,
-                        item.amount,
-                        item.description
-                      );
+                      const proofSrc = getItemProofSrc(item);
 
                       return (
                         <div 
@@ -2903,7 +3227,7 @@ export const PettyCashSettlementView: React.FC<PettyCashSettlementViewProps> = (
                           {/* Secondary Meta Bar */}
                           <div className="receipt-card-sub px-2.5 py-1 bg-slate-100 border-b border-slate-200 text-[9px] flex items-center justify-between text-slate-700">
                             <div className="truncate max-w-[190px]">
-                              <span>Tgl: <b className="font-mono">{item.date}</b></span>
+                              <span>Tgl: <b className="font-mono">{sanitizeDateString(item.date)}</b></span>
                               <span className="mx-1">•</span>
                               <span className="font-semibold">{item.vendorName}</span>
                             </div>
@@ -2923,6 +3247,18 @@ export const PettyCashSettlementView: React.FC<PettyCashSettlementViewProps> = (
                               className="h-full w-full object-contain filter contrast-105"
                               style={{ maxHeight: '140px', maxWidth: '100%', objectFit: 'contain' }}
                               loading="lazy"
+                              onError={(e) => {
+                                const img = e.currentTarget;
+                                if (img.dataset.fallbackApplied) return;
+                                img.dataset.fallbackApplied = '1';
+                                img.src = generateReceiptSvg(
+                                  item.vendorName,
+                                  item.receiptNumber,
+                                  sanitizeDateString(item.date),
+                                  item.amount,
+                                  item.description
+                                );
+                              }}
                             />
                             {/* Verified watermark badge */}
                             <div className="absolute bottom-1.5 right-1.5 px-1.5 py-0.5 rounded bg-emerald-600/90 text-white text-[8px] font-black uppercase tracking-wider shadow">
@@ -3124,7 +3460,7 @@ export const PettyCashSettlementView: React.FC<PettyCashSettlementViewProps> = (
 
                             <td className="px-3 py-2.5">
                               <span className="font-semibold text-white block">{grn.vendorName}</span>
-                              <span className="text-[10px] text-slate-400 font-mono block">{grn.receiptDate.split(' ')[0]}</span>
+                              <span className="text-[10px] text-slate-400 font-mono block">{sanitizeDateString(grn.receiptDate.split(' ')[0])}</span>
                             </td>
 
                             <td className="px-3 py-2.5 max-w-[200px]">
@@ -3198,9 +3534,21 @@ export const PettyCashSettlementView: React.FC<PettyCashSettlementViewProps> = (
                               {grn.receiptProofImage ? (
                                 <div className="h-9 w-12 mx-auto rounded overflow-hidden border border-slate-700 bg-slate-950">
                                   <img 
-                                    src={grn.receiptProofImage} 
+                                    src={resolveReceiptImageSrc(grn.receiptProofImage)} 
                                     alt="Nota" 
                                     className="h-full w-full object-cover" 
+                                    onError={(e) => {
+                                      const img = e.currentTarget;
+                                      if (img.dataset.fallbackApplied) return;
+                                      img.dataset.fallbackApplied = '1';
+                                      img.src = generateReceiptSvg(
+                                        grn.vendorName,
+                                        grn.receiptProofNumber || grn.deliveryOrderNumber || grn.grnNumber,
+                                        sanitizeDateString(grn.receiptDate.split(' ')[0]),
+                                        grn.totalInvoiceAudited,
+                                        grn.items.map(i => i.itemName).join(', ')
+                                      );
+                                    }}
                                   />
                                 </div>
                               ) : (
@@ -3613,9 +3961,21 @@ export const PettyCashSettlementView: React.FC<PettyCashSettlementViewProps> = (
                               >
                                 <div className="h-9 w-12 rounded overflow-hidden border border-slate-700 group-hover:border-cyan-400 transition-colors bg-slate-900 shadow">
                                   <img 
-                                    src={cand.proofImageUrl} 
+                                    src={resolveReceiptImageSrc(cand.proofImageUrl)} 
                                     alt="Nota" 
                                     className="h-full w-full object-cover group-hover:scale-105 transition-transform" 
+                                    onError={(e) => {
+                                      const img = e.currentTarget;
+                                      if (img.dataset.fallbackApplied) return;
+                                      img.dataset.fallbackApplied = '1';
+                                      img.src = generateReceiptSvg(
+                                        cand.vendorName,
+                                        cand.receiptNumber,
+                                        sanitizeDateString(cand.displayDate),
+                                        cand.amount,
+                                        cand.description
+                                      );
+                                    }}
                                   />
                                 </div>
                               </button>

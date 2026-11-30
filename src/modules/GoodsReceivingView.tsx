@@ -3,6 +3,7 @@ import { GoodsReceipt, GoodsReceiptItem, PurchaseOrder, UserAccount, Vendor, isS
 import { OfficialGrnModal } from '../components/OfficialGrnModal';
 import { generateReceiptSvg } from '../data/pettyCashMock';
 import { previewNextDocumentNumber, allocateDocumentNumber } from '../utils/documentNumbering';
+import { optimizeReceiptImage, resolveReceiptImageSrc, sanitizeDateString } from '../utils/imageOptimizer';
 import { 
   Truck, 
   Search, 
@@ -288,55 +289,64 @@ export const GoodsReceivingView: React.FC<GoodsReceivingViewProps> = ({
     setAuditItems(initialItems);
   };
 
-  const handleMultipleProofImagesUpload = (files: FileList | null, isEdit = false) => {
+  const handleMultipleProofImagesUpload = async (files: FileList | null, isEdit = false) => {
     if (!files || files.length === 0) return;
     const baseNo = isEdit
       ? (editProofNumber || editDoNumber || 'NOTA')
       : (receiptProofNumber || deliveryOrderNumber || 'NOTA');
 
-    Array.from(files).forEach((file) => {
-      const reader = new FileReader();
-      reader.onloadend = () => {
-        const dataUrl = reader.result as string;
-        if (isEdit) {
-          setEditProofItems(prev => {
-            const nextIdx = prev.length + 1;
-            const newItem: ReceiptProofItem = {
-              id: `proof-edit-${Date.now()}-${nextIdx}-${Math.random().toString(36).slice(2, 6)}`,
-              orderIndex: nextIdx,
-              proofNumber: `${baseNo}-${String(nextIdx).padStart(2, '0')}`,
-              imageUrl: dataUrl,
-              caption: `Foto Nota #${nextIdx} (${file.name})`,
-              uploadedAt: new Date().toLocaleDateString('id-ID')
-            };
-            const updated = [...prev, newItem];
-            if (updated[0]?.imageUrl) {
-              setEditProofImage(updated[0].imageUrl);
-            }
-            return updated;
-          });
-        } else {
-          setReceiptProofItems(prev => {
-            const isSingleAutoSvg = prev.length === 1 && prev[0].imageUrl.startsWith('data:image/svg+xml');
-            const baseList = isSingleAutoSvg ? [] : prev;
-            const nextIdx = baseList.length + 1;
-            const newItem: ReceiptProofItem = {
-              id: `proof-new-${Date.now()}-${nextIdx}-${Math.random().toString(36).slice(2, 6)}`,
-              orderIndex: nextIdx,
-              proofNumber: `${baseNo}-${String(nextIdx).padStart(2, '0')}`,
-              imageUrl: dataUrl,
-              caption: `Foto Nota #${nextIdx} (${file.name})`,
-              uploadedAt: new Date().toLocaleDateString('id-ID')
-            };
-            const updated = [...baseList, newItem];
-            if (updated[0]?.imageUrl) {
-              setReceiptProofImage(updated[0].imageUrl);
-            }
-            return updated;
-          });
-        }
-      };
-      reader.readAsDataURL(file);
+    const fileArr = Array.from(files);
+    const optimizedResults = await Promise.all(
+      fileArr.map(async (file) => ({
+        name: file.name,
+        dataUrl: await optimizeReceiptImage(file, {
+          maxDimension: 1400,
+          targetMaxBytes: 185_000,
+          initialQuality: 0.88
+        })
+      }))
+    );
+
+    const todayClean = sanitizeDateString(new Date().toLocaleDateString('id-ID'));
+
+    optimizedResults.forEach(({ name, dataUrl }) => {
+      if (isEdit) {
+        setEditProofItems(prev => {
+          const nextIdx = prev.length + 1;
+          const newItem: ReceiptProofItem = {
+            id: `proof-edit-${Date.now()}-${nextIdx}-${Math.random().toString(36).slice(2, 6)}`,
+            orderIndex: nextIdx,
+            proofNumber: `${baseNo}-${String(nextIdx).padStart(2, '0')}`,
+            imageUrl: dataUrl,
+            caption: `Foto Nota #${nextIdx} (${name})`,
+            uploadedAt: todayClean
+          };
+          const updated = [...prev, newItem];
+          if (updated[0]?.imageUrl) {
+            setEditProofImage(updated[0].imageUrl);
+          }
+          return updated;
+        });
+      } else {
+        setReceiptProofItems(prev => {
+          const isSingleAutoSvg = prev.length === 1 && prev[0].imageUrl.startsWith('data:image/svg+xml');
+          const baseList = isSingleAutoSvg ? [] : prev;
+          const nextIdx = baseList.length + 1;
+          const newItem: ReceiptProofItem = {
+            id: `proof-new-${Date.now()}-${nextIdx}-${Math.random().toString(36).slice(2, 6)}`,
+            orderIndex: nextIdx,
+            proofNumber: `${baseNo}-${String(nextIdx).padStart(2, '0')}`,
+            imageUrl: dataUrl,
+            caption: `Foto Nota #${nextIdx} (${name})`,
+            uploadedAt: todayClean
+          };
+          const updated = [...baseList, newItem];
+          if (updated[0]?.imageUrl) {
+            setReceiptProofImage(updated[0].imageUrl);
+          }
+          return updated;
+        });
+      }
     });
   };
 
@@ -420,13 +430,16 @@ export const GoodsReceivingView: React.FC<GoodsReceivingViewProps> = ({
       )
     );
 
-    const nowStr = new Date().toLocaleString('id-ID', { hour12: false });
+    const nowDateObj = new Date();
+    const cleanDatePart = sanitizeDateString(nowDateObj.toLocaleDateString('id-ID'));
+    const cleanTimePart = nowDateObj.toLocaleTimeString('id-ID', { hour12: false });
+    const nowStr = `${cleanDatePart} ${cleanTimePart}`;
     const grnNumber = allocateDocumentNumber('GRN', grns.map(g => g.grnNumber));
 
     const finalProofImage = receiptProofImage || generateReceiptSvg(
       targetPoForReceiving.vendorName,
       receiptProofNumber || deliveryOrderNumber,
-      receiptProofDate || new Date().toLocaleDateString('id-ID'),
+      sanitizeDateString(receiptProofDate) || cleanDatePart,
       totalAuditedNota,
       auditItems.map(i => `${i.qtyReceived} ${i.unit} ${i.itemName}`).slice(0, 3).join(', ')
     );
@@ -439,7 +452,7 @@ export const GoodsReceivingView: React.FC<GoodsReceivingViewProps> = ({
           proofNumber: `${receiptProofNumber || deliveryOrderNumber}-01`,
           imageUrl: finalProofImage,
           caption: `Nota Fisik #1 (${targetPoForReceiving.vendorName})`,
-          uploadedAt: nowStr.split(' ')[0]
+          uploadedAt: cleanDatePart
         }];
 
     const newGRN: GoodsReceipt = {
@@ -456,11 +469,11 @@ export const GoodsReceivingView: React.FC<GoodsReceivingViewProps> = ({
       notes: receivingNotes,
       // Bukti Nota Fisik (Mendukung banyak foto dan penomoran urut)
       receiptProofNumber: receiptProofNumber || deliveryOrderNumber,
-      receiptProofDate: receiptProofDate || nowStr.split(' ')[0],
+      receiptProofDate: sanitizeDateString(receiptProofDate) || cleanDatePart,
       receiptProofVendor: targetPoForReceiving.vendorName,
       receiptProofAmount: totalAuditedNota,
       receiptProofImage: finalProofItems[0]?.imageUrl || finalProofImage,
-      receiptProofImages: finalProofItems.map(it => it.imageUrl),
+      receiptProofImages: finalProofItems.length > 1 ? finalProofItems.map(it => it.imageUrl) : undefined,
       receiptProofItems: finalProofItems,
       receiptProofType: receiptProofType || 'NOTA_KONTAN',
       paymentMethod: isCreditVendor ? (paymentDestination === 'UNPAID_AP' ? 'AP_INVOICE' : 'PETTY_CASH') : 'PETTY_CASH',
@@ -1284,9 +1297,9 @@ export const GoodsReceivingView: React.FC<GoodsReceivingViewProps> = ({
 
                           <div className="h-28 rounded-lg overflow-hidden border border-slate-700 bg-slate-950 flex items-center justify-center">
                             <img 
-                              src={item.imageUrl} 
+                              src={resolveReceiptImageSrc(item.imageUrl)} 
                               alt={`Nota ${item.proofNumber}`} 
-                              className="h-full w-full object-cover" 
+                              className="h-full w-full object-contain" 
                             />
                           </div>
 
@@ -1432,7 +1445,15 @@ export const GoodsReceivingView: React.FC<GoodsReceivingViewProps> = ({
 
                   <div className="border border-slate-800 rounded-xl overflow-hidden bg-slate-950 flex flex-col items-center justify-center p-2 shadow-inner">
                     <img 
-                      src={activeProof.imageUrl} 
+                      src={resolveReceiptImageSrc(activeProof.imageUrl, () =>
+                        generateReceiptSvg(
+                          selectedReceiptProofModal.vendorName,
+                          selectedReceiptProofModal.deliveryOrderNumber,
+                          sanitizeDateString(selectedReceiptProofModal.receiptDate.split(' ')[0]),
+                          selectedReceiptProofModal.totalInvoiceAudited,
+                          selectedReceiptProofModal.items.map(i => `${i.qtyReceived} ${i.unit} ${i.itemName}`).slice(0, 3).join(', ')
+                        )
+                      )} 
                       alt={`Bukti Nota ${activeProof.proofNumber}`}
                       className="max-h-[380px] w-auto object-contain rounded-lg shadow-lg"
                     />

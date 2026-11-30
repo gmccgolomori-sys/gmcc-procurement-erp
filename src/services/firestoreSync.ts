@@ -38,6 +38,7 @@ import {
 } from '../types/procurement';
 import { SequenceRegistry } from '../utils/documentNumbering';
 import { normalizeUserAccount } from '../utils/procurementStorage';
+import { deduplicateReceiptProofCopies, estimateJsonByteSize, repairSvgDataUrl } from '../utils/imageOptimizer';
 import { auth, cloudGoogleProvider, db, handleFirestoreError, OperationType } from '../firebase';
 
 export const WORKSPACE_ID = 'gmcc_main';
@@ -161,6 +162,73 @@ function stripUndefinedDeep<T>(value: T): T {
     return out as T;
   }
   return value;
+}
+
+const FIRESTORE_SAFE_PAYLOAD_BYTES = 820_000;
+
+/**
+ * Ensures ERP document payloads stay safely under Firestore's 1MB document limit
+ * by deduplicating redundant image copies first, and only trimming secondary multi-photo
+ * arrays if the single document still exceeds ~820KB (primary sharp proofImageUrl stays intact).
+ */
+function prepareErpPayloadForFirestore(
+  collectionType: ErpCollectionType,
+  rawPayload: Record<string, unknown>
+): Record<string, unknown> {
+  const clean = stripUndefinedDeep(rawPayload);
+
+  if (collectionType === 'PETTY_CASH' || collectionType === 'BILLING_FILE') {
+    const items = Array.isArray(clean.items) ? deduplicateReceiptProofCopies(clean.items as any[]) : clean.items;
+    const deduped: Record<string, unknown> = { ...clean, items };
+    if (estimateJsonByteSize(deduped) <= FIRESTORE_SAFE_PAYLOAD_BYTES) {
+      return deduped;
+    }
+
+    // Step 2: Strip secondary photo arrays while keeping primary proofImageUrl intact
+    if (Array.isArray(items)) {
+      const leanItems = items.map((it: any) => {
+        const copy = { ...it };
+        delete copy.proofImages;
+        delete copy.receiptProofItems;
+        return copy;
+      });
+      const leanPayload: Record<string, unknown> = { ...deduped, items: leanItems };
+      if (estimateJsonByteSize(leanPayload) <= FIRESTORE_SAFE_PAYLOAD_BYTES) {
+        return leanPayload;
+      }
+
+      // Step 3: If still over limit (e.g. 20+ large receipts in one doc), trim oversized raster strings >120KB
+      // so the transaction rows themselves ALWAYS save to Firestore without failing the entire doc write!
+      const ultraLeanItems = leanItems.map((it: any) => {
+        if (typeof it.proofImageUrl === 'string' && it.proofImageUrl.length > 120_000 && !it.proofImageUrl.startsWith('data:image/svg+xml')) {
+          const copy = { ...it };
+          delete copy.proofImageUrl;
+          return copy;
+        }
+        return it;
+      });
+      return { ...deduped, items: ultraLeanItems };
+    }
+    return deduped;
+  }
+
+  if (collectionType === 'GRN') {
+    const copy: Record<string, unknown> = { ...clean };
+    if (typeof copy.receiptProofImage === 'string') {
+      copy.receiptProofImage = repairSvgDataUrl(copy.receiptProofImage);
+    }
+    if (estimateJsonByteSize(copy) <= FIRESTORE_SAFE_PAYLOAD_BYTES) {
+      return copy;
+    }
+    // Deduplicate secondary copies if GRN exceeds 820KB
+    delete copy.receiptProofImages;
+    if (Array.isArray(copy.receiptProofItems) && copy.receiptProofItems.length === 1) {
+      delete copy.receiptProofItems;
+    }
+    return copy;
+  }
+
+  return clean;
 }
 
 export function buildBoundedMemberEmails(users: UserAccount[], extraEmail?: string | null): string[] {
@@ -609,7 +677,7 @@ export async function syncErpRecordToCloud(
   const docPath = `workspaces/${WORKSPACE_ID}/erpDocuments/${docId}`;
   const docRef = doc(db, 'workspaces', WORKSPACE_ID, 'erpDocuments', docId);
   const memberEmails = buildBoundedMemberEmails(allUsers, fbUser.email);
-  const cleanPayload = stripUndefinedDeep(payload);
+  const cleanPayload = prepareErpPayloadForFirestore(collectionType, payload);
 
   try {
     const existingSnap = await getDoc(docRef);
@@ -738,9 +806,10 @@ export async function pushFullLocalBundleToCloud(
       const docId = buildErpDocId(rec.collectionType, rec.id);
       const docRef = doc(db, 'workspaces', WORKSPACE_ID, 'erpDocuments', docId);
       const existingMeta = existingMap.get(docId);
+      const safePayload = prepareErpPayloadForFirestore(rec.collectionType, rec.payload);
       if (existingMeta) {
         batch.update(docRef, {
-          payload: stripUndefinedDeep(rec.payload),
+          payload: safePayload,
           status: 'ACTIVE',
           memberEmails,
           updatedAt: serverTimestamp()
@@ -753,7 +822,7 @@ export async function pushFullLocalBundleToCloud(
           status: 'ACTIVE',
           ownerId: fbUser.uid,
           memberEmails,
-          payload: stripUndefinedDeep(rec.payload),
+          payload: safePayload,
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp()
         });

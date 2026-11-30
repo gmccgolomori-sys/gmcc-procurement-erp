@@ -9,6 +9,7 @@ import { generateReceiptSvg } from '../data/pettyCashMock';
 import { GMCC_LOGO_DARK } from '../data/gmccLogo';
 import { getSpecimenSignature } from '../utils/signatureUtils';
 import { previewNextDocumentNumber } from '../utils/documentNumbering';
+import { optimizeReceiptImage, resolveReceiptImageSrc, sanitizeDateString } from '../utils/imageOptimizer';
 import { 
   FileCheck2, 
   Calendar, 
@@ -119,13 +120,27 @@ export const PettyCashBillingView: React.FC<PettyCashBillingViewProps> = ({
 
   const toDisplayDate = (isoStr?: string): string => {
     if (!isoStr) return '';
-    if (isoStr.includes('-')) {
-      const parts = isoStr.split('-');
+    const cleaned = sanitizeDateString(isoStr).split(' ')[0];
+    if (cleaned.includes('-')) {
+      const parts = cleaned.split('-');
       if (parts.length === 3 && parts[0].length === 4) {
-        return `${parts[2]}/${parts[1]}/${parts[0]}`;
+        return `${parts[2].padStart(2, '0')}/${parts[1].padStart(2, '0')}/${parts[0]}`;
       }
     }
-    return isoStr;
+    return cleaned;
+  };
+
+  const getReceiptProofSrc = (item: ExpenseReceiptProof): string => {
+    const cleanDate = sanitizeDateString(item.date).split(' ')[0];
+    return resolveReceiptImageSrc(item.proofImageUrl, () =>
+      generateReceiptSvg(
+        item.vendorName,
+        item.receiptNumber,
+        cleanDate,
+        item.amount,
+        item.description
+      )
+    );
   };
 
   const isFilePaid = (f: PettyCashBillingFile): boolean =>
@@ -250,11 +265,11 @@ export const PettyCashBillingView: React.FC<PettyCashBillingViewProps> = ({
     return periodFilteredFiles.filter(f => isFilePaid(f)).length;
   }, [periodFilteredFiles]);
 
-  // Read & compress Bukti TF file (image compressed to max 1200px JPEG, PDF kept as data URL)
-  const handleUploadBuktiTf = (file: File | undefined | null, target: 'MODAL' | 'REPLACE_EXISTING', existingFile?: PettyCashBillingFile) => {
+  // Read & optimize Bukti TF file (high-clarity max 1400px JPEG preserving sharpness, PDF kept as data URL)
+  const handleUploadBuktiTf = async (file: File | undefined | null, target: 'MODAL' | 'REPLACE_EXISTING', existingFile?: PettyCashBillingFile) => {
     if (!file) return;
-    if (file.size > 8 * 1024 * 1024) {
-      const errMsg = 'Ukuran file Bukti TF terlalu besar (maksimal 8 MB).';
+    if (file.size > 12 * 1024 * 1024) {
+      const errMsg = 'Ukuran file Bukti TF terlalu besar (maksimal 12 MB).';
       if (target === 'MODAL') setModalError(errMsg);
       else showBanner('error', errMsg);
       return;
@@ -280,41 +295,18 @@ export const PettyCashBillingView: React.FC<PettyCashBillingViewProps> = ({
       }
     };
 
-    const reader = new FileReader();
-    reader.onload = () => {
-      const rawDataUrl = reader.result as string;
-      if (file.type.startsWith('image/')) {
-        const img = new Image();
-        img.onload = () => {
-          const maxDim = 1200;
-          let { width, height } = img;
-          if (width > maxDim || height > maxDim) {
-            if (width > height) {
-              height = Math.round((height * maxDim) / width);
-              width = maxDim;
-            } else {
-              width = Math.round((width * maxDim) / height);
-              height = maxDim;
-            }
-          }
-          const canvas = document.createElement('canvas');
-          canvas.width = width;
-          canvas.height = height;
-          const ctx = canvas.getContext('2d');
-          if (ctx) {
-            ctx.drawImage(img, 0, 0, width, height);
-            processResult(canvas.toDataURL('image/jpeg', 0.82));
-          } else {
-            processResult(rawDataUrl);
-          }
-        };
-        img.onerror = () => processResult(rawDataUrl);
-        img.src = rawDataUrl;
-      } else {
-        processResult(rawDataUrl);
-      }
-    };
-    reader.readAsDataURL(file);
+    try {
+      const optimizedDataUrl = await optimizeReceiptImage(file, {
+        maxDimension: 1400,
+        targetMaxBytes: 185_000,
+        initialQuality: 0.88
+      });
+      processResult(optimizedDataUrl);
+    } catch {
+      const errMsg = 'Gagal memproses file Bukti TF. Coba pilih ulang gambar atau PDF.';
+      if (target === 'MODAL') setModalError(errMsg);
+      else showBanner('error', errMsg);
+    }
   };
 
   // Handle Mark as Paid & Disbursed with mandatory Bukti TF
@@ -466,9 +458,9 @@ export const PettyCashBillingView: React.FC<PettyCashBillingViewProps> = ({
                 page-break-inside: avoid !important;
               }
               .sig-table td {
-                width: 50% !important;
+                width: 33.33% !important;
                 border: none !important;
-                padding: 12px 24px !important;
+                padding: 12px 16px !important;
                 vertical-align: top !important;
                 text-align: center !important;
               }
@@ -1197,10 +1189,38 @@ export const PettyCashBillingView: React.FC<PettyCashBillingViewProps> = ({
                       </tfoot>
                     </table>
 
-                    {/* Lembar Tanda Tangan Chief Accounting & GM */}
+                    {/* Lembar Tanda Tangan Creator, Chief Accounting & GM */}
                     <table className="sig-table">
                       <tbody>
                         <tr>
+                          <td>
+                            <div className="font-bold text-[10px] uppercase text-slate-500">DIBUAT OLEH (CREATOR):</div>
+                            <div className="text-xs font-bold text-slate-700">Pembuat Berkas Kas Kecil</div>
+                            <div style={{ height: '48px', display: 'flex', alignItems: 'center', justifyContent: 'center', margin: '4px 0' }}>
+                              <img 
+                                src={
+                                  file.createdBy?.signatureUrl ||
+                                  file.confirmedBy?.signatureUrl ||
+                                  getSpecimenSignature(users, {
+                                    id: file.createdBy?.userId,
+                                    name: file.createdBy?.name || file.confirmedBy?.name || currentUser.name,
+                                    role: file.confirmedBy?.role || currentUser.role
+                                  })
+                                } 
+                                alt="TTD Creator" 
+                                style={{ maxHeight: '42px', width: 'auto', objectFit: 'contain' }}
+                              />
+                            </div>
+                            <div className="font-black text-xs uppercase underline">
+                              {file.createdBy?.name || file.confirmedBy?.name || currentUser.name}
+                            </div>
+                            <div className="text-[10px] font-bold text-slate-700">
+                              {file.createdBy?.title || file.confirmedBy?.jobTitle || 'Creator'}
+                            </div>
+                            <div className="text-[9px] text-slate-500 font-mono">
+                              Tgl: {toDisplayDate(file.createdBy?.date || file.endDate) || sanitizeDateString(new Date().toLocaleDateString('id-ID'))}
+                            </div>
+                          </td>
                           <td>
                             <div className="font-bold text-[10px] uppercase text-slate-500">DIPERSIAPKAN OLEH:</div>
                             <div className="text-xs font-bold text-slate-700">Finance &amp; Accounting Department</div>
@@ -1213,7 +1233,7 @@ export const PettyCashBillingView: React.FC<PettyCashBillingViewProps> = ({
                             </div>
                             <div className="font-black text-xs uppercase underline">Agus Setiabudi</div>
                             <div className="text-[10px] font-bold text-slate-700">Chief Accounting</div>
-                            <div className="text-[9px] text-slate-500 font-mono">Tgl: {toDisplayDate(file.endDate) || new Date().toLocaleDateString('id-ID')}</div>
+                            <div className="text-[9px] text-slate-500 font-mono">Tgl: {toDisplayDate(file.endDate) || sanitizeDateString(new Date().toLocaleDateString('id-ID'))}</div>
                           </td>
                           <td>
                             <div className="font-bold text-[10px] uppercase text-slate-500">DISETUJUI OLEH:</div>
@@ -1227,7 +1247,7 @@ export const PettyCashBillingView: React.FC<PettyCashBillingViewProps> = ({
                             </div>
                             <div className="font-black text-xs uppercase underline">Ari Soplanit</div>
                             <div className="text-[10px] font-bold text-slate-700">General Manager</div>
-                            <div className="text-[9px] text-slate-500 font-mono">Tgl: {toDisplayDate(file.endDate) || new Date().toLocaleDateString('id-ID')}</div>
+                            <div className="text-[9px] text-slate-500 font-mono">Tgl: {toDisplayDate(file.endDate) || sanitizeDateString(new Date().toLocaleDateString('id-ID'))}</div>
                           </td>
                         </tr>
                       </tbody>
@@ -1262,13 +1282,8 @@ export const PettyCashBillingView: React.FC<PettyCashBillingViewProps> = ({
                       {/* 1 Baris 2 Nota Grid Container */}
                       <div className="receipt-grid-container">
                         {file.items.map((item, idx) => {
-                          const proofSrc = item.proofImageUrl || generateReceiptSvg(
-                            item.vendorName,
-                            item.receiptNumber,
-                            item.date,
-                            item.amount,
-                            item.description
-                          );
+                          const proofSrc = getReceiptProofSrc(item);
+                          const cleanItemDate = toDisplayDate(item.date);
 
                           return (
                             <div key={item.id || idx} className="receipt-card-item">
@@ -1288,7 +1303,7 @@ export const PettyCashBillingView: React.FC<PettyCashBillingViewProps> = ({
 
                               <div className="receipt-card-sub">
                                 <div>
-                                  <b>{item.date}</b> • {item.vendorName}
+                                  <b>{cleanItemDate}</b> • {item.vendorName}
                                 </div>
                                 <span style={{ fontWeight: 'bold', textTransform: 'uppercase' }}>
                                   {item.department} | {item.glAccountCode}
@@ -1299,7 +1314,6 @@ export const PettyCashBillingView: React.FC<PettyCashBillingViewProps> = ({
                                 <img 
                                   src={proofSrc} 
                                   alt={`Nota #${idx + 1}`}
-                                  loading="lazy"
                                 />
                               </div>
 
@@ -1621,6 +1635,34 @@ export const PettyCashBillingView: React.FC<PettyCashBillingViewProps> = ({
                             <tbody>
                               <tr>
                                 <td>
+                                  <div className="font-bold text-[10px] uppercase text-slate-500">DIBUAT OLEH (CREATOR):</div>
+                                  <div className="text-xs font-bold text-slate-700">Pembuat Berkas Kas Kecil</div>
+                                  <div style={{ height: '48px', display: 'flex', alignItems: 'center', justifyContent: 'center', margin: '4px 0' }}>
+                                    <img
+                                      src={
+                                        file.createdBy?.signatureUrl ||
+                                        file.confirmedBy?.signatureUrl ||
+                                        getSpecimenSignature(users, {
+                                          id: file.createdBy?.userId,
+                                          name: file.createdBy?.name || file.confirmedBy?.name || currentUser.name,
+                                          role: file.confirmedBy?.role || currentUser.role
+                                        })
+                                      }
+                                      alt="TTD Creator"
+                                      style={{ maxHeight: '42px', width: 'auto', objectFit: 'contain' }}
+                                    />
+                                  </div>
+                                  <div className="font-black text-xs uppercase underline">
+                                    {file.createdBy?.name || file.confirmedBy?.name || currentUser.name}
+                                  </div>
+                                  <div className="text-[10px] font-bold text-slate-700">
+                                    {file.createdBy?.title || file.confirmedBy?.jobTitle || 'Creator'}
+                                  </div>
+                                  <div className="text-[9px] text-slate-500 font-mono">
+                                    Tgl: {toDisplayDate(file.createdBy?.date || file.endDate) || sanitizeDateString(new Date().toLocaleDateString('id-ID'))}
+                                  </div>
+                                </td>
+                                <td>
                                   <div className="font-bold text-[10px] uppercase text-slate-500">DIPERSIAPKAN OLEH:</div>
                                   <div className="text-xs font-bold text-slate-700">Finance &amp; Accounting Department</div>
                                   <div style={{ height: '48px', display: 'flex', alignItems: 'center', justifyContent: 'center', margin: '4px 0' }}>
@@ -1628,7 +1670,7 @@ export const PettyCashBillingView: React.FC<PettyCashBillingViewProps> = ({
                                   </div>
                                   <div className="font-black text-xs uppercase underline">Agus Setiabudi</div>
                                   <div className="text-[10px] font-bold text-slate-700">Chief Accounting</div>
-                                  <div className="text-[9px] text-slate-500 font-mono">Tgl: {toDisplayDate(file.endDate) || new Date().toLocaleDateString('id-ID')}</div>
+                                  <div className="text-[9px] text-slate-500 font-mono">Tgl: {toDisplayDate(file.endDate) || sanitizeDateString(new Date().toLocaleDateString('id-ID'))}</div>
                                 </td>
                                 <td>
                                   <div className="font-bold text-[10px] uppercase text-slate-500">DISETUJUI OLEH:</div>
@@ -1638,7 +1680,7 @@ export const PettyCashBillingView: React.FC<PettyCashBillingViewProps> = ({
                                   </div>
                                   <div className="font-black text-xs uppercase underline">Ari Soplanit</div>
                                   <div className="text-[10px] font-bold text-slate-700">General Manager</div>
-                                  <div className="text-[9px] text-slate-500 font-mono">Tgl: {toDisplayDate(file.endDate) || new Date().toLocaleDateString('id-ID')}</div>
+                                  <div className="text-[9px] text-slate-500 font-mono">Tgl: {toDisplayDate(file.endDate) || sanitizeDateString(new Date().toLocaleDateString('id-ID'))}</div>
                                 </td>
                               </tr>
                             </tbody>
@@ -1686,13 +1728,8 @@ export const PettyCashBillingView: React.FC<PettyCashBillingViewProps> = ({
                             {/* 1 Baris 2 Nota Grid Container */}
                             <div className="receipt-grid-container">
                               {file.items.map((item, idx) => {
-                                const proofSrc = item.proofImageUrl || generateReceiptSvg(
-                                  item.vendorName,
-                                  item.receiptNumber,
-                                  item.date,
-                                  item.amount,
-                                  item.description
-                                );
+                                const proofSrc = getReceiptProofSrc(item);
+                                const cleanItemDate = toDisplayDate(item.date);
 
                                 return (
                                   <div key={item.id || idx} className="receipt-card-item">
@@ -1712,7 +1749,7 @@ export const PettyCashBillingView: React.FC<PettyCashBillingViewProps> = ({
 
                                     <div className="receipt-card-sub">
                                       <div>
-                                        <b>{item.date}</b> • {item.vendorName}
+                                        <b>{cleanItemDate}</b> • {item.vendorName}
                                       </div>
                                       <span style={{ fontWeight: 'bold', textTransform: 'uppercase' }}>
                                         {item.department} | {item.glAccountCode}
@@ -1723,7 +1760,6 @@ export const PettyCashBillingView: React.FC<PettyCashBillingViewProps> = ({
                                       <img 
                                         src={proofSrc} 
                                         alt={`Nota #${idx + 1}`}
-                                        loading="lazy"
                                       />
                                     </div>
 
@@ -1859,13 +1895,15 @@ export const PettyCashBillingView: React.FC<PettyCashBillingViewProps> = ({
               {/* Gallery 1 baris 2 nota */}
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                 {selectedFileModal.items.map((item, idx) => {
-                  const proofSrc = item.proofImageUrl || generateReceiptSvg(
+                  const cleanItemDate = toDisplayDate(item.date);
+                  const fallbackSvg = generateReceiptSvg(
                     item.vendorName,
                     item.receiptNumber,
-                    item.date,
+                    cleanItemDate,
                     item.amount,
                     item.description
                   );
+                  const proofSrc = getReceiptProofSrc(item);
 
                   return (
                     <div 
@@ -1890,7 +1928,7 @@ export const PettyCashBillingView: React.FC<PettyCashBillingViewProps> = ({
                       {/* Info Sub-bar */}
                       <div className="px-3 py-1.5 bg-slate-900/60 border-b border-slate-800/80 text-[11px] text-slate-300 flex items-center justify-between">
                         <div>
-                          <span>Tgl: <b className="font-mono text-white">{item.date}</b></span>
+                          <span>Tgl: <b className="font-mono text-white">{cleanItemDate}</b></span>
                           <span className="mx-1.5">•</span>
                           <span className="font-semibold text-slate-200">{item.vendorName}</span>
                         </div>
@@ -1903,7 +1941,12 @@ export const PettyCashBillingView: React.FC<PettyCashBillingViewProps> = ({
                       <div className="h-48 p-2.5 bg-slate-900/30 flex items-center justify-center relative overflow-hidden group">
                         <img 
                           src={proofSrc} 
-                          alt="Bukti Nota"
+                          alt={`Bukti Nota ${item.receiptNumber}`}
+                          onError={(e) => {
+                            if (e.currentTarget.src !== fallbackSvg) {
+                              e.currentTarget.src = fallbackSvg;
+                            }
+                          }}
                           className="max-h-full max-w-full object-contain rounded-lg group-hover:scale-105 transition-transform" 
                         />
                         <button
@@ -1971,14 +2014,20 @@ export const PettyCashBillingView: React.FC<PettyCashBillingViewProps> = ({
 
             <div className="max-h-[60vh] overflow-auto flex items-center justify-center p-3 bg-slate-950 rounded-2xl border border-slate-800">
               <img 
-                src={selectedProofPreview.proofImageUrl || generateReceiptSvg(
-                  selectedProofPreview.vendorName,
-                  selectedProofPreview.receiptNumber,
-                  selectedProofPreview.date,
-                  selectedProofPreview.amount,
-                  selectedProofPreview.description
-                )} 
-                alt="Nota Fisik" 
+                src={getReceiptProofSrc(selectedProofPreview)} 
+                alt={`Nota Fisik ${selectedProofPreview.receiptNumber}`}
+                onError={(e) => {
+                  const fallback = generateReceiptSvg(
+                    selectedProofPreview.vendorName,
+                    selectedProofPreview.receiptNumber,
+                    toDisplayDate(selectedProofPreview.date),
+                    selectedProofPreview.amount,
+                    selectedProofPreview.description
+                  );
+                  if (e.currentTarget.src !== fallback) {
+                    e.currentTarget.src = fallback;
+                  }
+                }}
                 className="max-h-[500px] w-auto object-contain rounded-lg"
               />
             </div>
@@ -1987,7 +2036,7 @@ export const PettyCashBillingView: React.FC<PettyCashBillingViewProps> = ({
               <div>
                 <span>Nominal: <b className="text-amber-300 font-mono">{formatRupiah(selectedProofPreview.amount)}</b></span>
                 <span className="mx-2">•</span>
-                <span>Tgl: <b className="font-mono">{selectedProofPreview.date}</b></span>
+                <span>Tgl: <b className="font-mono">{toDisplayDate(selectedProofPreview.date)}</b></span>
               </div>
               <button
                 type="button"

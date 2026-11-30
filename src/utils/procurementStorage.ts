@@ -32,6 +32,7 @@ import {
 } from '../data/procurementMock';
 import { INITIAL_PETTY_CASH_PERIOD } from '../data/pettyCashMock';
 import { RecipeCostRecord } from '../types/procurement';
+import { deduplicateReceiptProofCopies, repairSvgDataUrl, sanitizeDateString } from './imageOptimizer';
 
 export const STORAGE_KEYS = {
   USERS: 'gmcc_erp_users_v2', // Data user & admin tetap terlindungi 100% secara permanen
@@ -226,8 +227,44 @@ export const saveStoredPRs = (data: PurchaseRequisition[]) => safeSet(KEYS.PRS, 
 export const getStoredPOs = (): PurchaseOrder[] => getOrInit(KEYS.POS, INITIAL_PURCHASE_ORDERS);
 export const saveStoredPOs = (data: PurchaseOrder[]) => safeSet(KEYS.POS, JSON.stringify(data));
 
-export const getStoredGRNs = (): GoodsReceipt[] => getOrInit(KEYS.GRNS, INITIAL_GOODS_RECEIPTS);
-export const saveStoredGRNs = (data: GoodsReceipt[]) => safeSet(KEYS.GRNS, JSON.stringify(data));
+export const getStoredGRNs = (): GoodsReceipt[] => {
+  const list = getOrInit(KEYS.GRNS, INITIAL_GOODS_RECEIPTS);
+  if (!Array.isArray(list)) return INITIAL_GOODS_RECEIPTS;
+  return list.map(g => ({
+    ...g,
+    receiptProofImage: g.receiptProofImage ? repairSvgDataUrl(g.receiptProofImage) : g.receiptProofImage,
+    receiptProofImages: Array.isArray(g.receiptProofImages)
+      ? g.receiptProofImages.map(img => repairSvgDataUrl(img))
+      : g.receiptProofImages,
+    receiptProofItems: Array.isArray(g.receiptProofItems)
+      ? g.receiptProofItems.map(it => ({ ...it, imageUrl: repairSvgDataUrl(it.imageUrl) }))
+      : g.receiptProofItems
+  }));
+};
+export const saveStoredGRNs = (data: GoodsReceipt[]) => {
+  if (safeSet(KEYS.GRNS, JSON.stringify(data))) return true;
+  // Quota fallback: deduplicate redundant image copies so GRN save never silently drops data
+  const compacted = data.map(g => {
+    const primary = g.receiptProofImage ? repairSvgDataUrl(g.receiptProofImage) : undefined;
+    const uniqueImgs = Array.isArray(g.receiptProofImages)
+      ? Array.from(new Set(g.receiptProofImages.map(repairSvgDataUrl).filter(Boolean)))
+      : undefined;
+    const keepImgs = uniqueImgs && uniqueImgs.length > 1 ? uniqueImgs : undefined;
+    const keepItems =
+      Array.isArray(g.receiptProofItems) &&
+      (g.receiptProofItems.length > 1 ||
+        (g.receiptProofItems.length === 1 && repairSvgDataUrl(g.receiptProofItems[0].imageUrl) !== primary))
+        ? g.receiptProofItems
+        : undefined;
+    return {
+      ...g,
+      receiptProofImage: primary,
+      receiptProofImages: keepImgs,
+      receiptProofItems: keepItems
+    };
+  });
+  return safeSet(KEYS.GRNS, JSON.stringify(compacted));
+};
 
 export const getStoredBankAccounts = (): CompanyBankAccount[] => getAndMergeById(KEYS.BANK_ACCOUNTS, INITIAL_COMPANY_BANK_ACCOUNTS);
 export const saveStoredBankAccounts = (data: CompanyBankAccount[]) => safeSet(KEYS.BANK_ACCOUNTS, JSON.stringify(data));
@@ -299,29 +336,110 @@ export const getStoredPettyCashPeriods = (): PettyCashSettlementPeriod[] => {
   } catch {}
 
   const periods = getOrInit(KEYS.PETTY_CASH, [INITIAL_PETTY_CASH_PERIOD]);
-  // Clean signatures and remove checkedBy/Ari Suyoga from all loaded periods
-  const sanitizedPeriods = periods.map(p => ({
+  const safeList = Array.isArray(periods) && periods.length > 0 ? periods : [INITIAL_PETTY_CASH_PERIOD];
+  // Clean signatures, repair legacy broken SVG data URLs, strip stray date commas, preserve createdBy
+  const sanitizedPeriods = safeList.map(p => ({
     ...p,
+    startDate: sanitizeDateString(p.startDate),
+    endDate: sanitizeDateString(p.endDate),
     maxLimit: p.maxLimit || 50000000,
+    items: deduplicateReceiptProofCopies(
+      (Array.isArray(p.items) ? p.items : []).map(it => ({
+        ...it,
+        date: sanitizeDateString(it.date),
+        proofImageUrl: it.proofImageUrl ? repairSvgDataUrl(it.proofImageUrl) : it.proofImageUrl
+      }))
+    ),
+    createdBy: p.createdBy
+      ? {
+          name: p.createdBy.name,
+          title: p.createdBy.title,
+          date: sanitizeDateString(p.createdBy.date),
+          signatureUrl: p.createdBy.signatureUrl,
+          userId: p.createdBy.userId
+        }
+      : undefined,
     preparedBy: {
       name: p.preparedBy?.name || 'Agus Setiabudi',
       title: p.preparedBy?.title || 'Chief Accounting',
-      date: p.preparedBy?.date || '31/10/2026'
+      date: sanitizeDateString(p.preparedBy?.date) || '31/10/2026',
+      signatureUrl: p.preparedBy?.signatureUrl
     },
     approvedBy: {
       name: p.approvedBy?.name || 'Ari Soplanit',
       title: p.approvedBy?.title || 'General Manager',
-      date: p.approvedBy?.date || '01/11/2026'
+      date: sanitizeDateString(p.approvedBy?.date) || '01/11/2026',
+      signatureUrl: p.approvedBy?.signatureUrl
     },
     checkedBy: undefined // Dihapus sesuai instruksi user
   }));
 
   return sanitizedPeriods;
 };
-export const saveStoredPettyCashPeriods = (data: PettyCashSettlementPeriod[]) => safeSet(KEYS.PETTY_CASH, JSON.stringify(data));
+export const saveStoredPettyCashPeriods = (data: PettyCashSettlementPeriod[]) => {
+  const deduplicated = data.map(p => ({
+    ...p,
+    startDate: sanitizeDateString(p.startDate),
+    endDate: sanitizeDateString(p.endDate),
+    items: deduplicateReceiptProofCopies(
+      (Array.isArray(p.items) ? p.items : []).map(it => ({
+        ...it,
+        date: sanitizeDateString(it.date)
+      }))
+    )
+  }));
+  if (safeSet(KEYS.PETTY_CASH, JSON.stringify(deduplicated))) return true;
+  // Secondary quota safeguard: drop secondary multi-photo copies while keeping primary proofImageUrl intact
+  const lean = deduplicated.map(p => ({
+    ...p,
+    items: p.items.map(it => ({
+      ...it,
+      proofImages: undefined,
+      receiptProofItems: undefined
+    }))
+  }));
+  return safeSet(KEYS.PETTY_CASH, JSON.stringify(lean));
+};
 
-export const getStoredBillingFiles = (): PettyCashBillingFile[] => getOrInit(KEYS.BILLING_FILES, []);
-export const saveStoredBillingFiles = (data: PettyCashBillingFile[]) => safeSet(KEYS.BILLING_FILES, JSON.stringify(data));
+export const getStoredBillingFiles = (): PettyCashBillingFile[] => {
+  const list = getOrInit<PettyCashBillingFile[]>(KEYS.BILLING_FILES, []);
+  if (!Array.isArray(list)) return [];
+  return list.map(bf => ({
+    ...bf,
+    startDate: sanitizeDateString(bf.startDate),
+    endDate: sanitizeDateString(bf.endDate),
+    items: deduplicateReceiptProofCopies(
+      (Array.isArray(bf.items) ? bf.items : []).map(it => ({
+        ...it,
+        date: sanitizeDateString(it.date),
+        proofImageUrl: it.proofImageUrl ? repairSvgDataUrl(it.proofImageUrl) : it.proofImageUrl
+      }))
+    )
+  }));
+};
+export const saveStoredBillingFiles = (data: PettyCashBillingFile[]) => {
+  const deduplicated = data.map(bf => ({
+    ...bf,
+    startDate: sanitizeDateString(bf.startDate),
+    endDate: sanitizeDateString(bf.endDate),
+    items: deduplicateReceiptProofCopies(
+      (Array.isArray(bf.items) ? bf.items : []).map(it => ({
+        ...it,
+        date: sanitizeDateString(it.date)
+      }))
+    )
+  }));
+  if (safeSet(KEYS.BILLING_FILES, JSON.stringify(deduplicated))) return true;
+  const lean = deduplicated.map(bf => ({
+    ...bf,
+    items: bf.items.map(it => ({
+      ...it,
+      proofImages: undefined,
+      receiptProofItems: undefined
+    }))
+  }));
+  return safeSet(KEYS.BILLING_FILES, JSON.stringify(lean));
+};
 
 /**
  * Explicitly cleans all dummy transaction data (PR, PO, GRN, Petty Cash, Food Flash, Audit Logs, Billing Files)

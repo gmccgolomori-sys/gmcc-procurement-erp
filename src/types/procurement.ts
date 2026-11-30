@@ -679,6 +679,14 @@ export interface PettyCashSettlementPeriod {
   costCenterFilter?: string;
   maxLimit?: number; // 50000000 (Maks 50 jt)
   skippedDatesNote?: string;
+  updatedAt?: string;
+  createdBy?: {
+    name: string;
+    title: string;
+    date: string;
+    signatureUrl?: string;
+    userId?: string;
+  };
   preparedBy: {
     name: string;
     title: string;
@@ -716,6 +724,13 @@ export interface PettyCashBillingFile {
   totalAmount: number; // Tidak lebih dari 50 Juta
   itemCount: number;
   confirmedAt: string;
+  createdBy?: {
+    name: string;
+    title: string;
+    date: string;
+    signatureUrl?: string;
+    userId?: string;
+  };
   confirmedBy: {
     name: string;
     role: string;

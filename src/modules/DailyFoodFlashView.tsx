@@ -37,8 +37,8 @@ export const DailyFoodFlashView: React.FC<DailyFoodFlashViewProps> = ({
 }) => {
   const [activeSegment, setActiveSegment] = useState<'GABUNGAN' | 'NUKA' | 'MICE'>('GABUNGAN');
   const [editingId, setEditingId] = useState<string | null>(null);
-  const [editMiceRevenue, setEditMiceRevenue] = useState(0);
-  const [editNukaRevenue, setEditNukaRevenue] = useState(0);
+  const [editMiceRevenue, setEditMiceRevenue] = useState<string>('');
+  const [editNukaRevenue, setEditNukaRevenue] = useState<string>('');
   const [showAddModal, setShowAddModal] = useState(false);
 
   // Period Filter States: MTD, YTD, QTD, SEMESTER, MANUAL
@@ -54,16 +54,25 @@ export const DailyFoodFlashView: React.FC<DailyFoodFlashViewProps> = ({
   const [manualStartDate, setManualStartDate] = useState('2026-11-01');
   const [manualEndDate, setManualEndDate] = useState('2026-11-30');
 
-  // New record form
+  // New record form — starts cleanly at 0 (empty string with placeholder "0") to prevent input errors
   const [newDate, setNewDate] = useState(new Date().toISOString().split('T')[0]);
-  const [manualMiceRevenue, setManualMiceRevenue] = useState(35000000);
-  const [manualNukaRevenue, setManualNukaRevenue] = useState(15000000);
+  const [manualMiceRevenue, setManualMiceRevenue] = useState<string>('');
+  const [manualNukaRevenue, setManualNukaRevenue] = useState<string>('');
   const [newNotes, setNewNotes] = useState('');
+
+  // Clean numeric input helper: strips non-digits and redundant leading zeros so typing starts cleanly from 0
+  const sanitizeRevenueInput = (raw: string): string => {
+    const digitsOnly = String(raw || '').replace(/\D/g, '');
+    if (!digitsOnly) return '';
+    return digitsOnly.replace(/^0+(?=\d)/, '');
+  };
 
   // Safeguard number helper to avoid ANY NaN
   const safeNum = (val: any): number => {
     if (val === undefined || val === null || val === '') return 0;
-    const num = Number(val);
+    const cleaned = typeof val === 'string' ? val.replace(/[^\d.-]/g, '') : val;
+    if (cleaned === '') return 0;
+    const num = Number(cleaned);
     return isNaN(num) ? 0 : num;
   };
 
@@ -278,8 +287,10 @@ export const DailyFoodFlashView: React.FC<DailyFoodFlashViewProps> = ({
 
   const startEdit = (rec: FoodFlashRecord) => {
     setEditingId(rec.id);
-    setEditMiceRevenue(safeNum(rec.miceRevenue));
-    setEditNukaRevenue(safeNum(rec.nukaRevenue));
+    const miceVal = safeNum(rec.miceRevenue);
+    const nukaVal = safeNum(rec.nukaRevenue);
+    setEditMiceRevenue(miceVal > 0 ? String(miceVal) : '');
+    setEditNukaRevenue(nukaVal > 0 ? String(nukaVal) : '');
   };
 
   const saveEdit = (rec: FoodFlashRecord) => {
@@ -346,6 +357,9 @@ export const DailyFoodFlashView: React.FC<DailyFoodFlashViewProps> = ({
     };
 
     onAddRecord(newRec);
+    setManualNukaRevenue('');
+    setManualMiceRevenue('');
+    setNewNotes('');
     setShowAddModal(false);
   };
 
@@ -545,7 +559,12 @@ export const DailyFoodFlashView: React.FC<DailyFoodFlashViewProps> = ({
             <span>Ekspor CSV ({periodMode})</span>
           </button>
           <button
-            onClick={() => setShowAddModal(true)}
+            onClick={() => {
+              setManualNukaRevenue('');
+              setManualMiceRevenue('');
+              setNewNotes('');
+              setShowAddModal(true);
+            }}
             className="px-4 py-2 rounded-xl bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white text-xs font-bold shadow-lg shadow-emerald-700/20 flex items-center gap-1.5 transition-all hover:scale-105"
           >
             <Plus className="w-4 h-4" />
@@ -947,11 +966,12 @@ export const DailyFoodFlashView: React.FC<DailyFoodFlashViewProps> = ({
                         <td className="px-4 py-3">
                           {isEditing ? (
                             <input
-                              type="number"
-                              step="500000"
+                              type="text"
+                              inputMode="numeric"
                               value={editNukaRevenue}
-                              onChange={(e) => setEditNukaRevenue(safeNum(e.target.value))}
-                              className="w-32 px-2 py-1 rounded bg-slate-950 border border-cyan-500 font-mono text-cyan-300"
+                              onChange={(e) => setEditNukaRevenue(sanitizeRevenueInput(e.target.value))}
+                              placeholder="0"
+                              className="w-32 px-2 py-1 rounded bg-slate-950 border border-cyan-500 font-mono text-cyan-300 placeholder-slate-500"
                             />
                           ) : (
                             <span className="font-mono">{formatRupiah(rec.nukaRevenue)}</span>
@@ -971,11 +991,12 @@ export const DailyFoodFlashView: React.FC<DailyFoodFlashViewProps> = ({
                         <td className="px-4 py-3">
                           {isEditing ? (
                             <input
-                              type="number"
-                              step="500000"
+                              type="text"
+                              inputMode="numeric"
                               value={editMiceRevenue}
-                              onChange={(e) => setEditMiceRevenue(safeNum(e.target.value))}
-                              className="w-32 px-2 py-1 rounded bg-slate-950 border border-indigo-500 font-mono text-indigo-300"
+                              onChange={(e) => setEditMiceRevenue(sanitizeRevenueInput(e.target.value))}
+                              placeholder="0"
+                              className="w-32 px-2 py-1 rounded bg-slate-950 border border-indigo-500 font-mono text-indigo-300 placeholder-slate-500"
                             />
                           ) : (
                             <span className="font-mono">{formatRupiah(rec.miceRevenue)}</span>
@@ -995,11 +1016,12 @@ export const DailyFoodFlashView: React.FC<DailyFoodFlashViewProps> = ({
                         <td className="px-4 py-3">
                           {isEditing ? (
                             <input
-                              type="number"
-                              step="500000"
+                              type="text"
+                              inputMode="numeric"
                               value={editNukaRevenue}
-                              onChange={(e) => setEditNukaRevenue(safeNum(e.target.value))}
-                              className="w-28 px-2 py-1 rounded bg-slate-950 border border-cyan-500 font-mono text-cyan-300"
+                              onChange={(e) => setEditNukaRevenue(sanitizeRevenueInput(e.target.value))}
+                              placeholder="0"
+                              className="w-28 px-2 py-1 rounded bg-slate-950 border border-cyan-500 font-mono text-cyan-300 placeholder-slate-500"
                             />
                           ) : (
                             <span className="font-mono">{formatRupiah(rec.nukaRevenue)}</span>
@@ -1008,18 +1030,19 @@ export const DailyFoodFlashView: React.FC<DailyFoodFlashViewProps> = ({
                         <td className="px-4 py-3">
                           {isEditing ? (
                             <input
-                              type="number"
-                              step="500000"
+                              type="text"
+                              inputMode="numeric"
                               value={editMiceRevenue}
-                              onChange={(e) => setEditMiceRevenue(safeNum(e.target.value))}
-                              className="w-28 px-2 py-1 rounded bg-slate-950 border border-indigo-500 font-mono text-indigo-300"
+                              onChange={(e) => setEditMiceRevenue(sanitizeRevenueInput(e.target.value))}
+                              placeholder="0"
+                              className="w-28 px-2 py-1 rounded bg-slate-950 border border-indigo-500 font-mono text-indigo-300 placeholder-slate-500"
                             />
                           ) : (
                             <span className="font-mono">{formatRupiah(rec.miceRevenue)}</span>
                           )}
                         </td>
                         <td className="px-4 py-3 font-mono font-bold text-white">
-                          {isEditing ? formatRupiah(editNukaRevenue + editMiceRevenue) : formatRupiah(rec.combinedRevenue)}
+                          {isEditing ? formatRupiah(safeNum(editNukaRevenue) + safeNum(editMiceRevenue)) : formatRupiah(rec.combinedRevenue)}
                         </td>
                         <td className="px-4 py-3 font-mono text-amber-300 font-semibold">
                           {formatRupiah(rec.combinedFoodCost)}
@@ -1103,26 +1126,36 @@ export const DailyFoodFlashView: React.FC<DailyFoodFlashViewProps> = ({
               </div>
 
               <div>
-                <label className="block font-semibold text-slate-300 mb-1">Omset Manual NUKA BEACH CLUB (IDR) *</label>
+                <div className="flex items-center justify-between mb-1">
+                  <label className="block font-semibold text-slate-300">Omset Manual NUKA BEACH CLUB (IDR)</label>
+                  <span className="font-mono text-[11px] text-cyan-400 font-bold">
+                    {formatRupiah(safeNum(manualNukaRevenue))}
+                  </span>
+                </div>
                 <input
-                  type="number"
-                  step="500000"
+                  type="text"
+                  inputMode="numeric"
                   value={manualNukaRevenue}
-                  onChange={(e) => setManualNukaRevenue(safeNum(e.target.value))}
-                  className="w-full px-3 py-2 rounded-xl bg-slate-800 border border-slate-700 text-white font-mono focus:outline-none focus:border-emerald-500"
-                  required
+                  onChange={(e) => setManualNukaRevenue(sanitizeRevenueInput(e.target.value))}
+                  placeholder="0"
+                  className="w-full px-3 py-2 rounded-xl bg-slate-800 border border-slate-700 text-white font-mono placeholder-slate-500 focus:outline-none focus:border-emerald-500"
                 />
               </div>
 
               <div>
-                <label className="block font-semibold text-slate-300 mb-1">Omset Manual Banquet & Event MICE (IDR) *</label>
+                <div className="flex items-center justify-between mb-1">
+                  <label className="block font-semibold text-slate-300">Omset Manual Banquet &amp; Event MICE (IDR)</label>
+                  <span className="font-mono text-[11px] text-indigo-400 font-bold">
+                    {formatRupiah(safeNum(manualMiceRevenue))}
+                  </span>
+                </div>
                 <input
-                  type="number"
-                  step="500000"
+                  type="text"
+                  inputMode="numeric"
                   value={manualMiceRevenue}
-                  onChange={(e) => setManualMiceRevenue(safeNum(e.target.value))}
-                  className="w-full px-3 py-2 rounded-xl bg-slate-800 border border-slate-700 text-white font-mono focus:outline-none focus:border-emerald-500"
-                  required
+                  onChange={(e) => setManualMiceRevenue(sanitizeRevenueInput(e.target.value))}
+                  placeholder="0"
+                  className="w-full px-3 py-2 rounded-xl bg-slate-800 border border-slate-700 text-white font-mono placeholder-slate-500 focus:outline-none focus:border-emerald-500"
                 />
               </div>
 
