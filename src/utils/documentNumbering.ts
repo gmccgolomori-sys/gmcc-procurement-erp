@@ -92,6 +92,42 @@ export function mergeSequenceRegistry(remoteRegistry?: SequenceRegistry | null):
   return merged;
 }
 
+const TRANSACTION_SEQUENCE_PREFIXES = [
+  'PR:',
+  'PO:',
+  'GRN:',
+  'BILLING:',
+  'ITDC_INV:',
+  'JV:',
+  'NOTA:',
+  'DO:',
+  'VENDOR_INV:',
+  'TRF:'
+];
+
+/**
+ * Resets ONLY purchasing, receiving, and petty cash transaction document counters back to 0,
+ * while strictly preserving all Master Data counters (ITM, VND, COA, CC, RCP).
+ */
+export function resetTransactionDocumentSequences(sourceRegistry?: SequenceRegistry | null): SequenceRegistry {
+  const base = sourceRegistry && typeof sourceRegistry === 'object' ? { ...sourceRegistry } : { ...readRegistry() };
+  const cleaned: SequenceRegistry = {};
+  for (const [scopeKey, bucket] of Object.entries(base)) {
+    const isTxScope = TRANSACTION_SEQUENCE_PREFIXES.some(prefix => scopeKey.startsWith(prefix));
+    if (!isTxScope && bucket) {
+      cleaned[scopeKey] = bucket;
+    }
+  }
+  writeRegistry(cleaned);
+  return cleaned;
+}
+
+export function replaceSequenceRegistry(registry?: SequenceRegistry | null): SequenceRegistry {
+  const safe = registry && typeof registry === 'object' ? { ...registry } : {};
+  writeRegistry(safe);
+  return safe;
+}
+
 export interface NumberingOptions {
   year?: number;
   month?: number; // 1-12

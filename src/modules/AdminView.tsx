@@ -44,6 +44,7 @@ interface AdminViewProps {
   onUpdateUserPassword: (userId: string, newPass: string) => void;
   onUpdateUserSignature: (userId: string, signatureUrl: string) => void;
   onResetAllData: () => void;
+  onResetTransactionsToZero?: () => Promise<{ deletedCloudCount: number; cloudSynced: boolean }>;
   cloudConnected?: boolean;
   cloudSyncing?: boolean;
   cloudUserEmail?: string | null;
@@ -62,6 +63,7 @@ export const AdminView: React.FC<AdminViewProps> = ({
   onUpdateUserPassword,
   onUpdateUserSignature,
   onResetAllData,
+  onResetTransactionsToZero,
   cloudConnected = false,
   cloudSyncing = false,
   cloudUserEmail = null,
@@ -109,6 +111,8 @@ export const AdminView: React.FC<AdminViewProps> = ({
   const [adminNotice, setAdminNotice] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
   const [pendingDeleteUser, setPendingDeleteUser] = useState<UserAccount | null>(null);
+  const [showResetTxModal, setShowResetTxModal] = useState(false);
+  const [isResettingTx, setIsResettingTx] = useState(false);
 
   useEffect(() => {
     if (users.length > 0 && !users.some(u => u.id === selectedUserId)) {
@@ -369,9 +373,29 @@ export const AdminView: React.FC<AdminViewProps> = ({
     onDeleteUser(pendingDeleteUser.id);
     setAdminNotice({
       type: 'success',
-      text: `Akun @${pendingDeleteUser.username} (${pendingDeleteUser.name}) telah dihapus dari sistem.`
+      text: `Akun @${pendingDeleteUser.username} (${pendingDeleteUser.name}) telah dihapus permanen dari sistem.`
     });
     setPendingDeleteUser(null);
+  };
+
+  const handleConfirmResetTransactions = async () => {
+    setIsResettingTx(true);
+    try {
+      if (onResetTransactionsToZero) {
+        const res = await onResetTransactionsToZero();
+        setAdminNotice({
+          type: 'success',
+          text: res.cloudSynced
+            ? `Seluruh data transaksi Pembelian (PR/PO), Penerimaan (GRN), dan Petty Cash berhasil dihapus & dimulai dari nol (${res.deletedCloudCount} dokumen Cloud dibersihkan). Master Data & User Admin tetap utuh 100%.`
+            : 'Seluruh data transaksi Pembelian (PR/PO), Penerimaan (GRN), dan Petty Cash lokal berhasil dimulai dari nol. Master Data & User Admin tetap utuh 100%.'
+        });
+      } else {
+        onResetAllData();
+      }
+      setShowResetTxModal(false);
+    } finally {
+      setIsResettingTx(false);
+    }
   };
 
   const handleUpdatePassword = (e: React.FormEvent) => {
@@ -459,7 +483,7 @@ export const AdminView: React.FC<AdminViewProps> = ({
             </div>
           </div>
 
-          <div className="shrink-0">
+          <div className="shrink-0 flex flex-wrap items-center gap-2">
             {cloudConnected && onPushLocalToCloud ? (
               <button
                 type="button"
@@ -481,6 +505,17 @@ export const AdminView: React.FC<AdminViewProps> = ({
                 <span>{cloudSyncing ? 'Menghubungkan...' : 'Aktifkan Cloud (Google)'}</span>
               </button>
             ) : null}
+
+            <button
+              type="button"
+              disabled={cloudSyncing || isResettingTx}
+              onClick={() => setShowResetTxModal(true)}
+              className="px-3.5 py-2 rounded-xl bg-rose-600/20 hover:bg-rose-600/35 border border-rose-500/40 text-rose-200 text-xs font-bold flex items-center gap-2 transition-colors disabled:opacity-60"
+              title="Hapus seluruh transaksi PR, PO, GRN & Petty Cash mulai dari nol tanpa menyentuh Master Data & User Admin"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              <span>Reset Transaksi ke Nol</span>
+            </button>
           </div>
         </div>
       )}
@@ -1241,6 +1276,65 @@ export const AdminView: React.FC<AdminViewProps> = ({
                 className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold"
               >
                 Ya, Hapus Akun
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+      {/* MODAL KONFIRMASI RESET TRANSAKSI KE NOL */}
+      {showResetTxModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/85 backdrop-blur-sm">
+          <div className="bg-slate-900 border border-rose-500/40 rounded-2xl max-w-md w-full p-5 space-y-4 shadow-2xl">
+            <div className="flex items-center justify-between border-b border-slate-800 pb-2.5">
+              <h4 className="font-bold text-rose-300 text-sm flex items-center gap-2">
+                <Trash2 className="w-4 h-4" />
+                <span>Reset Transaksi Dimulai dari Nol</span>
+              </h4>
+              <button
+                type="button"
+                disabled={isResettingTx}
+                onClick={() => setShowResetTxModal(false)}
+                className="text-slate-400 hover:text-white"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="space-y-2.5 text-xs text-slate-300 leading-relaxed">
+              <p>
+                Tindakan ini akan <b className="text-rose-300">menghapus seluruh data transaksi operasional</b> di perangkat ini {cloudConnected ? 'dan di Database Cloud Firestore' : ''} agar dimulai bersih dari nol:
+              </p>
+              <div className="p-3 rounded-xl bg-rose-950/30 border border-rose-500/25 text-[11px] text-rose-200 space-y-1">
+                <div className="font-bold text-rose-300">Data yang Dikosongkan (Mulai dari 001):</div>
+                <div>• Purchase Requisition (PR) &amp; Purchase Order (PO)</div>
+                <div>• Penerimaan Barang Gudang (GRN)</div>
+                <div>• Petty Cash Settlement &amp; Berkas Tagihan Kas Kecil</div>
+              </div>
+              <div className="p-3 rounded-xl bg-emerald-950/30 border border-emerald-500/25 text-[11px] text-emerald-200 space-y-1">
+                <div className="font-bold text-emerald-300 flex items-center gap-1.5">
+                  <ShieldCheck className="w-3.5 h-3.5" />
+                  <span>Tetap Aman 100% (Tidak Tersentuh):</span>
+                </div>
+                <div>• Seluruh Master Data (Barang, Vendor, COA, Cost Center, Departemen, Resep)</div>
+                <div>• Seluruh Akun User &amp; System Admin beserta tanda tangan digital</div>
+              </div>
+            </div>
+            <div className="flex justify-end gap-2 pt-1">
+              <button
+                type="button"
+                disabled={isResettingTx}
+                onClick={() => setShowResetTxModal(false)}
+                className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-semibold"
+              >
+                Batal
+              </button>
+              <button
+                type="button"
+                disabled={isResettingTx}
+                onClick={() => void handleConfirmResetTransactions()}
+                className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold flex items-center gap-2 disabled:opacity-60"
+              >
+                {isResettingTx && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                <span>{isResettingTx ? 'Membersihkan...' : 'Ya, Reset Transaksi ke Nol'}</span>
               </button>
             </div>
           </div>

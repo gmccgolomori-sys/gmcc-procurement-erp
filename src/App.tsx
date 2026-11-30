@@ -52,6 +52,7 @@ import {
   getStoredAuthUser, 
   saveStoredAuthUser, 
   resetUsersToDefault,
+  resetPurchasingReceivingAndPettyCashLocal,
   markUserDeleted,
   normalizeUserAccount,
   STORAGE_KEYS
@@ -60,7 +61,8 @@ import {
   ensureUniqueDocumentNumber,
   recordUsedDocumentNumber,
   getSequenceRegistrySnapshot,
-  mergeSequenceRegistry
+  mergeSequenceRegistry,
+  replaceSequenceRegistry
 } from './utils/documentNumbering';
 import type { User as FirebaseUser } from 'firebase/auth';
 import {
@@ -76,7 +78,8 @@ import {
   subscribeCloudStaffUsers,
   syncErpRecordToCloud,
   syncSequenceRegistryToCloud,
-  syncStaffUserToCloud
+  syncStaffUserToCloud,
+  wipeCloudTransactionsKeepMasterAndUsers
 } from './services/firestoreSync';
 import { Navbar } from './components/Navbar';
 import { Sidebar, ActiveTab } from './components/Sidebar';
@@ -236,8 +239,8 @@ export default function App() {
       const loc = localMap.get(id);
       const cld = cloudMap.get(id);
       if (loc && !cld) {
-        // Keep locally created period if recently created or not yet in cloud
-        if (isRecentlyWrittenLocally(`PETTY_CASH:${id}`, 60000) || (loc.items && loc.items.length > 0)) {
+        // Keep locally created period only while its Cloud write is in-flight
+        if (isRecentlyWrittenLocally(`PETTY_CASH:${id}`, 60000)) {
           merged.push(loc);
         }
         return;
@@ -327,7 +330,17 @@ export default function App() {
         }
 
         setCloudConnected(true);
-        if (prep.seededInitialData) {
+        if (prep.transactionsResetToZero) {
+          const cleanPeriod = resetPurchasingReceivingAndPettyCashLocal();
+          setPrs([]);
+          setPos([]);
+          setGrns([]);
+          setPettyCashPeriods([cleanPeriod]);
+          setBillingFiles([]);
+          setCloudStatusMessage(
+            `Reset selesai: seluruh data Pembelian (PR/PO), Penerimaan (GRN), dan Petty Cash dimulai dari nol (${prep.deletedTransactionsCount || 0} dokumen Cloud dibersihkan). Master Data & User Admin tetap utuh 100%.`
+          );
+        } else if (prep.seededInitialData) {
           setCloudStatusMessage('Data awal & seluruh akun lokal berhasil diunggah ke Database Cloud Firestore.');
         } else if (prep.syncedLocalUsersCount && prep.syncedLocalUsersCount > 0) {
           setCloudStatusMessage(
@@ -342,7 +355,10 @@ export default function App() {
             setUsers(prev => {
               const prevById = new Map<string, UserAccount>(prev.map(u => [u.id, u]));
               const cloudIds = new Set<string>();
-              const merged = cloudUsers.map(cu => {
+              const activeCloudUsers = cloudUsers.filter(
+                cu => !isRecentlyWrittenLocally(`USER_DEL:${cu.id}`, 60000)
+              );
+              const merged = activeCloudUsers.map(cu => {
                 cloudIds.add(cu.id);
                 const localMatch = prevById.get(cu.id);
                 // If this user was just created/edited locally within 15s, keep local state until write settles
@@ -362,7 +378,11 @@ export default function App() {
 
               // Keep any newly added local user whose Cloud write is still in-flight
               prev.forEach(localUser => {
-                if (!cloudIds.has(localUser.id) && isRecentlyWrittenLocally(`USER:${localUser.id}`, 30000)) {
+                if (
+                  !cloudIds.has(localUser.id) &&
+                  isRecentlyWrittenLocally(`USER:${localUser.id}`, 30000) &&
+                  !isRecentlyWrittenLocally(`USER_DEL:${localUser.id}`, 60000)
+                ) {
                   merged.push(localUser);
                 }
               });
@@ -468,7 +488,20 @@ export default function App() {
               saveStoredAuditLogs(snap.auditLogs);
             }
             if (snap.docSequences) {
-              mergeSequenceRegistry(snap.docSequences);
+              const hasCloudTxScopes = Object.keys(snap.docSequences).some(
+                k =>
+                  k.startsWith('PR:') ||
+                  k.startsWith('PO:') ||
+                  k.startsWith('GRN:') ||
+                  k.startsWith('BILLING:') ||
+                  k.startsWith('NOTA:') ||
+                  k.startsWith('JV:')
+              );
+              if (!hasCloudTxScopes) {
+                replaceSequenceRegistry(snap.docSequences);
+              } else {
+                mergeSequenceRegistry(snap.docSequences);
+              }
             }
           },
           err => {
@@ -1125,17 +1158,24 @@ export default function App() {
   };
 
   const handleDeleteUser = (userId: string) => {
+    const target = users.find(u => u.id === userId);
     markUserDeleted(userId);
     markLocalWrite(`USER_DEL:${userId}`);
     const updated = users.filter(u => u.id !== userId);
     setUsers(updated);
     saveStoredUsers(updated);
     if (cloudConnected) {
-      void deleteStaffUserFromCloud(userId, updated).catch(err => {
-        console.error('Cloud delete user error:', err);
-        const msg = err instanceof Error ? err.message : String(err);
-        setCloudStatusMessage(`Gagal menghapus akun di Cloud: ${msg}`);
-      });
+      void deleteStaffUserFromCloud(userId, updated)
+        .then(() => {
+          setCloudStatusMessage(
+            `Akun ${target ? `"${target.name}" (@${target.username})` : userId} telah dihapus permanen dari Cloud & lokal dan tidak akan muncul kembali.`
+          );
+        })
+        .catch(err => {
+          console.error('Cloud delete user error:', err);
+          const msg = err instanceof Error ? err.message : String(err);
+          setCloudStatusMessage(`Gagal menghapus akun di Cloud: ${msg}`);
+        });
     }
   };
 
@@ -1318,11 +1358,35 @@ export default function App() {
     }
   };
 
-  const handleResetAllData = () => {
-    if (confirm('Apakah Anda yakin ingin mereset seluruh database GMCC ERP ke data awal?')) {
-      localStorage.clear();
-      window.location.reload();
+  const handleResetTransactionsToZero = async (): Promise<{ deletedCloudCount: number; cloudSynced: boolean }> => {
+    const cleanPeriod = resetPurchasingReceivingAndPettyCashLocal();
+    markLocalWrite(`PETTY_CASH:${cleanPeriod.id}`);
+    setPrs([]);
+    setPos([]);
+    setGrns([]);
+    setPettyCashPeriods([cleanPeriod]);
+    setBillingFiles([]);
+
+    if (cloudConnected && cloudUser) {
+      setCloudSyncing(true);
+      try {
+        const res = await wipeCloudTransactionsKeepMasterAndUsers(cloudUser, users);
+        setPettyCashPeriods([res.cleanPeriod]);
+        saveStoredPettyCashPeriods([res.cleanPeriod]);
+        setCloudStatusMessage(
+          `Seluruh data Pembelian (PR/PO), Penerimaan (GRN), dan Petty Cash berhasil direset ke nol di Cloud (${res.deletedCount} dokumen dibersihkan) & lokal. Master Data dan User Admin tetap utuh 100%.`
+        );
+        return { deletedCloudCount: res.deletedCount, cloudSynced: true };
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        setCloudStatusMessage(`Data lokal sudah direset ke nol, namun reset Cloud terkendala: ${msg}`);
+        return { deletedCloudCount: 0, cloudSynced: false };
+      } finally {
+        setCloudSyncing(false);
+      }
     }
+
+    return { deletedCloudCount: 0, cloudSynced: false };
   };
 
   // If not authenticated, render LoginScreen with idle notification if applicable
@@ -1878,7 +1942,10 @@ export default function App() {
               onDeleteUser={handleDeleteUser}
               onUpdateUserPassword={handleUpdateUserPassword}
               onUpdateUserSignature={handleUpdateUserSignature}
-              onResetAllData={handleResetAllData}
+              onResetAllData={() => {
+                void handleResetTransactionsToZero();
+              }}
+              onResetTransactionsToZero={handleResetTransactionsToZero}
               cloudConnected={cloudConnected}
               cloudSyncing={cloudSyncing}
               cloudUserEmail={cloudUser?.email || null}

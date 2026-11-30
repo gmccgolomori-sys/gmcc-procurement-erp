@@ -80,17 +80,33 @@ export const INITIAL_PETTY_CASH_PERIOD: PettyCashSettlementPeriod = {
   totalKredit: 0,
   status: 'DRAFT',
   maxLimit: 50000000,
+  itdcInvoiceNumber: '',
   preparedBy: {
     name: 'Agus Setiabudi',
-    title: 'Chief Accounting',
-    date: '31/10/2026',
+    title: 'Finance Dept Head',
+    date: '',
     signatureUrl: SAMPLE_SIGNATURES.AGUS_ACCOUNTING
   },
   approvedBy: {
     name: 'Ari Soplanit',
     title: 'General Manager',
-    date: '01/11/2026',
+    date: '',
     signatureUrl: SAMPLE_SIGNATURES.ARI_GM
   },
-  notes: 'Rekapitulasi pengeluaran kas kecil operasional resmi GOLO MORI CONVENTION CENTER (GMCC). Pengesahan otorisasi resmi Chief Accounting & General Manager dengan tanda tangan digital resmi & disesuaikan COA / Cost Center.'
+  notes: 'Rekapitulasi pengeluaran kas kecil operasional resmi GOLO MORI CONVENTION CENTER (GMCC). Pengesahan otorisasi resmi Purchasing, Finance Dept Head & General Manager dengan tanda tangan digital resmi.'
 };
+
+export const createFreshEmptyPettyCashPeriod = (): PettyCashSettlementPeriod => ({
+  ...INITIAL_PETTY_CASH_PERIOD,
+  items: [],
+  totalDebit: 0,
+  totalKredit: 0,
+  startDate: '',
+  endDate: '',
+  itdcInvoiceNumber: '',
+  status: 'DRAFT',
+  createdBy: undefined,
+  preparedBy: { ...INITIAL_PETTY_CASH_PERIOD.preparedBy, date: '' },
+  approvedBy: { ...INITIAL_PETTY_CASH_PERIOD.approvedBy, date: '' },
+  updatedAt: new Date().toISOString()
+});

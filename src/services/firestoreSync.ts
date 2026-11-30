@@ -39,8 +39,9 @@ import {
   UserRole,
   Vendor
 } from '../types/procurement';
-import { SequenceRegistry } from '../utils/documentNumbering';
+import { SequenceRegistry, resetTransactionDocumentSequences } from '../utils/documentNumbering';
 import { normalizeUserAccount } from '../utils/procurementStorage';
+import { createFreshEmptyPettyCashPeriod } from '../data/pettyCashMock';
 import { deduplicateReceiptProofCopies, estimateJsonByteSize, repairSvgDataUrl } from '../utils/imageOptimizer';
 import {
   auth,
@@ -632,6 +633,15 @@ export async function checkIsCloudAdmin(user: FirebaseUser): Promise<boolean> {
   }
 }
 
+const TX_RESET_MARKER_RECORD_ID = 'tx_reset_20261130_v1';
+const RESETTABLE_TX_COLLECTIONS = new Set<ErpCollectionType>([
+  'PR',
+  'PO',
+  'GRN',
+  'PETTY_CASH',
+  'BILLING_FILE'
+]);
+
 export async function ensureCloudWorkspaceReady(
   fbUser: FirebaseUser,
   localBundle: LocalErpBundle
@@ -641,6 +651,8 @@ export async function ensureCloudWorkspaceReady(
   linkedStaffProfileId?: string;
   seededInitialData: boolean;
   syncedLocalUsersCount?: number;
+  transactionsResetToZero?: boolean;
+  deletedTransactionsCount?: number;
   providerDisabled?: boolean;
   message?: string;
 }> {
@@ -701,11 +713,11 @@ export async function ensureCloudWorkspaceReady(
       handleFirestoreError(err, OperationType.WRITE, memberPath);
     }
 
-    // 3. Check existing cloud staffProfiles -> seed if empty, OR auto-upload any local-only accounts (e.g. Arya/Agus created offline)
+    // 3. Check existing cloud staffProfiles -> seed ONLY if Cloud is completely empty.
+    // CRITICAL: Once Cloud has staffProfiles, Cloud is authoritative — NEVER auto-upload
+    // locally-cached or default seed users back into Cloud (which previously resurrected deleted users!).
     const staffColPath = `workspaces/${WORKSPACE_ID}/staffProfiles`;
     let existingCloudProfiles = 0;
-    const cloudProfileIds = new Set<string>();
-    const cloudUsernames = new Set<string>();
     const cloudMemberEmailSet = new Set<string>([BOOTSTRAP_ADMIN_EMAIL]);
     if (fbUser.emailVerified && userEmail) cloudMemberEmailSet.add(userEmail);
     const cloudMemberUidSet = new Set<string>([fbUser.uid]);
@@ -714,9 +726,7 @@ export async function ensureCloudWorkspaceReady(
       const existingStaff = await getDocs(buildWorkspaceCollectionQuery(fbUser, 'staffProfiles'));
       existingCloudProfiles = existingStaff.size;
       existingStaff.forEach(d => {
-        cloudProfileIds.add(d.id);
         const data = d.data();
-        if (data.username) cloudUsernames.add(String(data.username).trim().toLowerCase());
         if (data.linkedAuthUid) cloudMemberUidSet.add(String(data.linkedAuthUid).trim());
         if (Array.isArray(data.memberEmails)) {
           data.memberEmails.forEach((em: unknown) => {
@@ -745,51 +755,60 @@ export async function ensureCloudWorkspaceReady(
       };
     }
 
-    // Find any local-only users created before connecting Cloud and upload them automatically
-    const localOnlyUsers = localBundle.users.filter(u => {
-      const norm = normalizeUserAccount(u);
-      const pid = sanitizeFirestoreId(norm.id, 'usr');
-      const uname = String(norm.username || '').trim().toLowerCase();
-      return !cloudProfileIds.has(pid) && (!uname || !cloudUsernames.has(uname));
-    });
+    // 4. One-time automatic reset of Purchasing (PR/PO), Receiving (GRN), and Petty Cash (Settlement/Billing)
+    // back to zero in Cloud — strictly preserving 100% of Master Data and User Admin accounts!
+    let transactionsResetToZero = false;
+    let deletedTransactionsCount = 0;
+    const markerDocId = buildErpDocId('AUDIT_LOG', TX_RESET_MARKER_RECORD_ID);
+    const markerRef = doc(db, 'workspaces', WORKSPACE_ID, 'erpDocuments', markerDocId);
+    try {
+      const markerSnap = await getDoc(markerRef);
+      if (!markerSnap.exists()) {
+        const resetRes = await wipeCloudTransactionsKeepMasterAndUsers(
+          fbUser,
+          Array.from(cloudMemberEmailSet),
+          Array.from(cloudMemberUidSet)
+        );
+        deletedTransactionsCount = resetRes.deletedCount;
+        transactionsResetToZero = true;
 
-    // Combine all known emails so propagation never drops existing cloud staff emails
-    const combinedUsersForEmails: UserAccount[] = [
-      ...localBundle.users,
-      ...Array.from(cloudMemberEmailSet).map((em, idx) => ({
-        id: `cloud-em-${idx}`,
-        username: `cloud_${idx}`,
-        name: em,
-        role: 'REQUESTOR' as UserRole,
-        department: 'General',
-        password: '',
-        email: em,
-        status: 'ACTIVE' as const
-      }))
-    ];
+        const safeEmails = Array.from(cloudMemberEmailSet).slice(0, 50);
+        if (safeEmails.length === 0) safeEmails.push(BOOTSTRAP_ADMIN_EMAIL);
+        const safeUids = Array.from(cloudMemberUidSet).filter(id => VALID_ID_REGEX.test(id)).slice(0, 50);
 
-    if (localOnlyUsers.length > 0) {
-      for (const localUser of localOnlyUsers) {
-        const syncRes = await syncStaffUserToCloud(localUser, combinedUsersForEmails, { skipPropagate: true });
-        if (syncRes?.linkedAuthUid) cloudMemberUidSet.add(syncRes.linkedAuthUid);
+        await setDoc(markerRef, {
+          id: markerDocId,
+          workspaceId: WORKSPACE_ID,
+          collectionType: 'AUDIT_LOG',
+          status: 'ACTIVE',
+          ownerId: fbUser.uid,
+          memberEmails: safeEmails,
+          memberUids: safeUids,
+          payload: {
+            id: TX_RESET_MARKER_RECORD_ID,
+            timestamp: new Date().toISOString(),
+            userId: 'system-admin',
+            userName: 'System Administrator',
+            action: 'TRANSACTION_RESET_TO_ZERO',
+            module: 'SYSTEM',
+            details: `Reset transaksi Pembelian (PR/PO), Penerimaan (GRN), dan Petty Cash ke nol (${deletedTransactionsCount} dokumen dibersihkan). Master Data & User Admin tetap utuh.`
+          },
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp()
+        });
       }
-      await propagateMemberEmailsToWorkspace(fbUser, combinedUsersForEmails, Array.from(cloudMemberUidSet));
-      return {
-        ready: true,
-        isAdmin: true,
-        seededInitialData: false,
-        syncedLocalUsersCount: localOnlyUsers.length
-      };
+    } catch (err) {
+      console.warn('One-time cloud transaction reset check warning:', err);
     }
 
-    // Ensure root workspace & docs have any newly added local emails/UIDs propagated
-    const desiredEmails = buildBoundedMemberEmails(combinedUsersForEmails, fbUser.emailVerified ? userEmail : null);
-    const hasNewEmail = desiredEmails.some(em => !cloudMemberEmailSet.has(em));
-    if (hasNewEmail) {
-      await propagateMemberEmailsToWorkspace(fbUser, combinedUsersForEmails, Array.from(cloudMemberUidSet));
-    }
-
-    return { ready: true, isAdmin: true, seededInitialData: false, syncedLocalUsersCount: 0 };
+    return {
+      ready: true,
+      isAdmin: true,
+      seededInitialData: false,
+      syncedLocalUsersCount: 0,
+      transactionsResetToZero,
+      deletedTransactionsCount
+    };
   }
 
   // Non-admin user (either Direct Email/Password staff OR verified Google staff): check Master Gate membership first
@@ -1206,6 +1225,15 @@ export async function deleteStaffUserFromCloud(
     if (isAdmin) {
       if (linkedUid && VALID_ID_REGEX.test(linkedUid) && linkedUid !== fbUser.uid) {
         batch.delete(doc(db, 'workspaces', WORKSPACE_ID, 'members', linkedUid));
+        try {
+          const adminRecRef = doc(db, 'admins', linkedUid);
+          const adminRecSnap = await getDoc(adminRecRef);
+          if (adminRecSnap.exists()) {
+            batch.delete(adminRecRef);
+          }
+        } catch {
+          // Ignore if no admin record exists
+        }
       }
       batch.update(doc(db, 'workspaces', WORKSPACE_ID), {
         memberEmails: buildBoundedMemberEmails(remainingUsers, fbUser.emailVerified ? fbUser.email : null),
@@ -1221,6 +1249,116 @@ export async function deleteStaffUserFromCloud(
   } catch (err) {
     handleFirestoreError(err, OperationType.DELETE, profilePath);
   }
+}
+
+/**
+ * Deletes ONLY Purchasing (PR, PO), Receiving (GRN), and Petty Cash (PETTY_CASH, BILLING_FILE)
+ * documents in Firestore Cloud and resets transaction document sequence counters back to 0.
+ * Strictly NEVER touches Master Data (ITEM, VENDOR, COA, COST_CENTER, DEPARTMENT, RECIPE),
+ * Food Flash, or System Admin / User accounts (staffProfiles, members, admins).
+ */
+export async function wipeCloudTransactionsKeepMasterAndUsers(
+  fbUser: FirebaseUser,
+  memberEmailsInput: string[] | UserAccount[],
+  extraMemberUids: string[] = []
+): Promise<{ deletedCount: number; cleanPeriod: PettyCashSettlementPeriod; cleanedSequences: SequenceRegistry }> {
+  const erpColPath = `workspaces/${WORKSPACE_ID}/erpDocuments`;
+  const existingSnap = await getDocs(buildWorkspaceCollectionQuery(fbUser, 'erpDocuments'));
+
+  const toDeleteRefs: ReturnType<typeof doc>[] = [];
+  let existingSeqRegistry: SequenceRegistry = {};
+  let existingSeqMeta: { exists: boolean } = { exists: false };
+
+  existingSnap.forEach(d => {
+    const data = d.data();
+    const type = data.collectionType as ErpCollectionType;
+    if (type && RESETTABLE_TX_COLLECTIONS.has(type)) {
+      toDeleteRefs.push(d.ref);
+    } else if (type === 'DOC_SEQUENCE' && data.payload && typeof data.payload === 'object') {
+      existingSeqMeta = { exists: true };
+      const reg = (data.payload as { registry?: SequenceRegistry }).registry;
+      if (reg && typeof reg === 'object') {
+        existingSeqRegistry = { ...existingSeqRegistry, ...reg };
+      }
+    }
+  });
+
+  // Delete transactional docs in safe batches (<= 180 ops per batch)
+  const CHUNK_SIZE = 180;
+  for (let i = 0; i < toDeleteRefs.length; i += CHUNK_SIZE) {
+    const batch = writeBatch(db);
+    toDeleteRefs.slice(i, i + CHUNK_SIZE).forEach(ref => batch.delete(ref));
+    try {
+      await batch.commit();
+    } catch (err) {
+      handleFirestoreError(err, OperationType.DELETE, erpColPath);
+    }
+  }
+
+  // Resolve bounded memberEmails & memberUids
+  let memberEmails: string[];
+  let memberUids: string[];
+  if (memberEmailsInput.length > 0 && typeof memberEmailsInput[0] === 'string') {
+    const emailSet = new Set<string>([BOOTSTRAP_ADMIN_EMAIL]);
+    if (fbUser.emailVerified && fbUser.email) emailSet.add(fbUser.email.trim().toLowerCase());
+    (memberEmailsInput as string[]).forEach(em => {
+      const clean = sanitizeEmail(em, '');
+      if (clean) emailSet.add(clean);
+    });
+    memberEmails = Array.from(emailSet).slice(0, 50);
+    const uidSet = new Set<string>([fbUser.uid, ...extraMemberUids].filter(id => VALID_ID_REGEX.test(id)));
+    memberUids = Array.from(uidSet).slice(0, 50);
+  } else {
+    const userList = memberEmailsInput as UserAccount[];
+    memberEmails = buildBoundedMemberEmails(userList, fbUser.emailVerified ? fbUser.email : null);
+    memberUids = buildBoundedMemberUids(userList, [fbUser.uid, ...extraMemberUids]);
+  }
+
+  // Write one clean empty Petty Cash period so all devices converge to zero cleanly
+  const cleanPeriod = createFreshEmptyPettyCashPeriod();
+  const cleanPettyDocId = buildErpDocId('PETTY_CASH', cleanPeriod.id);
+  const cleanPettyRef = doc(db, 'workspaces', WORKSPACE_ID, 'erpDocuments', cleanPettyDocId);
+  await setDoc(cleanPettyRef, {
+    id: cleanPettyDocId,
+    workspaceId: WORKSPACE_ID,
+    collectionType: 'PETTY_CASH',
+    status: 'ACTIVE',
+    ownerId: fbUser.uid,
+    memberEmails,
+    memberUids,
+    payload: prepareErpPayloadForFirestore('PETTY_CASH', cleanPeriod as unknown as Record<string, unknown>),
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp()
+  });
+
+  // Reset ONLY transaction document sequence counters in Cloud (keeping Master Data ITM/VND/COA/CC/RCP intact)
+  const cleanedSequences = resetTransactionDocumentSequences(existingSeqRegistry);
+  const seqDocId = buildErpDocId('DOC_SEQUENCE', 'registry_main');
+  const seqRef = doc(db, 'workspaces', WORKSPACE_ID, 'erpDocuments', seqDocId);
+  if (existingSeqMeta.exists) {
+    await updateDoc(seqRef, {
+      payload: prepareErpPayloadForFirestore('DOC_SEQUENCE', { registry: cleanedSequences }),
+      status: 'ACTIVE',
+      memberEmails,
+      memberUids,
+      updatedAt: serverTimestamp()
+    });
+  } else {
+    await setDoc(seqRef, {
+      id: seqDocId,
+      workspaceId: WORKSPACE_ID,
+      collectionType: 'DOC_SEQUENCE',
+      status: 'ACTIVE',
+      ownerId: fbUser.uid,
+      memberEmails,
+      memberUids,
+      payload: prepareErpPayloadForFirestore('DOC_SEQUENCE', { registry: cleanedSequences }),
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp()
+    });
+  }
+
+  return { deletedCount: toDeleteRefs.length, cleanPeriod, cleanedSequences };
 }
 
 // ============================================================================
@@ -1534,19 +1672,26 @@ export function subscribeCloudErpDocuments(
       });
 
       const result: CloudErpSnapshot = {};
+      // Master Data collections: never clear locally if empty in a partial snapshot
       if (grouped.DEPARTMENT.length > 0) result.departments = grouped.DEPARTMENT as unknown as Department[];
       if (grouped.COST_CENTER.length > 0) result.costCenters = grouped.COST_CENTER as unknown as CostCenter[];
       if (grouped.COA.length > 0) result.coas = grouped.COA as unknown as ChartOfAccount[];
       if (grouped.VENDOR.length > 0) result.vendors = grouped.VENDOR as unknown as Vendor[];
       if (grouped.ITEM.length > 0) result.items = grouped.ITEM as unknown as MasterItem[];
-      if (grouped.PR.length > 0) result.prs = grouped.PR as unknown as PurchaseRequisition[];
-      if (grouped.PO.length > 0) result.pos = grouped.PO as unknown as PurchaseOrder[];
-      if (grouped.GRN.length > 0) result.grns = grouped.GRN as unknown as GoodsReceipt[];
-      if (grouped.FOOD_FLASH.length > 0) result.foodFlash = grouped.FOOD_FLASH as unknown as FoodFlashRecord[];
       if (grouped.RECIPE.length > 0) result.recipes = grouped.RECIPE as unknown as RecipeCostRecord[];
-      if (grouped.PETTY_CASH.length > 0) result.pettyCashPeriods = grouped.PETTY_CASH as unknown as PettyCashSettlementPeriod[];
-      if (grouped.BILLING_FILE.length > 0) result.billingFiles = grouped.BILLING_FILE as unknown as PettyCashBillingFile[];
+      if (grouped.FOOD_FLASH.length > 0) result.foodFlash = grouped.FOOD_FLASH as unknown as FoodFlashRecord[];
       if (grouped.AUDIT_LOG.length > 0) result.auditLogs = grouped.AUDIT_LOG as unknown as AuditLog[];
+
+      // Transactional collections (Purchasing, Receiving, Petty Cash): always emit even when empty ([])
+      // so deletions and resets to zero propagate cleanly to every connected browser/device.
+      result.prs = grouped.PR as unknown as PurchaseRequisition[];
+      result.pos = grouped.PO as unknown as PurchaseOrder[];
+      result.grns = grouped.GRN as unknown as GoodsReceipt[];
+      result.billingFiles = grouped.BILLING_FILE as unknown as PettyCashBillingFile[];
+      result.pettyCashPeriods =
+        grouped.PETTY_CASH.length > 0
+          ? (grouped.PETTY_CASH as unknown as PettyCashSettlementPeriod[])
+          : [createFreshEmptyPettyCashPeriod()];
       if (grouped.DOC_SEQUENCE.length > 0) {
         const mergedReg: SequenceRegistry = {};
         for (const entry of grouped.DOC_SEQUENCE) {

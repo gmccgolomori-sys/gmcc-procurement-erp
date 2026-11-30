@@ -30,9 +30,10 @@ import {
   INITIAL_RECIPES,
   INITIAL_COMPANY_BANK_ACCOUNTS
 } from '../data/procurementMock';
-import { INITIAL_PETTY_CASH_PERIOD } from '../data/pettyCashMock';
+import { INITIAL_PETTY_CASH_PERIOD, createFreshEmptyPettyCashPeriod } from '../data/pettyCashMock';
 import { RecipeCostRecord } from '../types/procurement';
 import { deduplicateReceiptProofCopies, repairSvgDataUrl, sanitizeDateString } from './imageOptimizer';
+import { resetTransactionDocumentSequences } from './documentNumbering';
 
 export const STORAGE_KEYS = {
   USERS: 'gmcc_erp_users_v2', // Data user & admin tetap terlindungi 100% secara permanen
@@ -41,35 +42,43 @@ export const STORAGE_KEYS = {
   COST_CENTERS: 'gmcc_erp_cost_centers_v2',
   COAS: 'gmcc_erp_coas_v1',
   VENDORS: 'gmcc_erp_vendors_v2',
-  ITEMS: 'gmcc_erp_items_v2', // Master data barang tetap terlindungi 100% (101 items)
-  PRS: 'gmcc_erp_prs_v4', // Transaksi bersih siap operasional riil
-  POS: 'gmcc_erp_pos_v4',
-  GRNS: 'gmcc_erp_grns_v4',
+  ITEMS: 'gmcc_erp_items_v2', // Master data barang tetap terlindungi 100%
+  PRS: 'gmcc_erp_prs_v5', // Transaksi pembelian dimulai dari nol
+  POS: 'gmcc_erp_pos_v5',
+  GRNS: 'gmcc_erp_grns_v5',
   FOOD_FLASH: 'gmcc_erp_food_flash_v4',
   AUDIT_LOGS: 'gmcc_erp_audit_logs_v4',
   GITHUB_CONFIG: 'gmcc_erp_github_config_v2',
   AUTH_USER: 'gmcc_erp_auth_user_v2',
   RECIPES: 'gmcc_erp_recipes_v3',
-  PETTY_CASH: 'gmcc_erp_petty_cash_v7',
+  PETTY_CASH: 'gmcc_erp_petty_cash_v8', // Transaksi petty cash dimulai dari nol
   BANK_ACCOUNTS: 'gmcc_erp_bank_accounts_v1',
-  BILLING_FILES: 'gmcc_erp_billing_files_v2'
+  BILLING_FILES: 'gmcc_erp_billing_files_v3'
 };
 
 const KEYS = STORAGE_KEYS;
+const LOCAL_TX_RESET_MARKER_KEY = 'gmcc_erp_tx_reset_20261130_done';
 
-// Auto-purge all legacy transaction dummy keys on module load (keeping Master Data & System Admin intact)
+// Auto-purge all legacy transaction keys on module load (strictly keeping Master Data & System Admin intact)
 try {
   if (typeof window !== 'undefined' && window.localStorage) {
     const legacyDummyTransactionKeys = [
-      'gmcc_erp_prs_v3', 'gmcc_erp_prs_v2', 'gmcc_erp_prs_v1',
-      'gmcc_erp_pos_v3', 'gmcc_erp_pos_v2', 'gmcc_erp_pos_v1',
-      'gmcc_erp_grns_v3', 'gmcc_erp_grns_v2', 'gmcc_erp_grns_v1',
+      'gmcc_erp_prs_v4', 'gmcc_erp_prs_v3', 'gmcc_erp_prs_v2', 'gmcc_erp_prs_v1',
+      'gmcc_erp_pos_v4', 'gmcc_erp_pos_v3', 'gmcc_erp_pos_v2', 'gmcc_erp_pos_v1',
+      'gmcc_erp_grns_v4', 'gmcc_erp_grns_v3', 'gmcc_erp_grns_v2', 'gmcc_erp_grns_v1',
       'gmcc_erp_food_flash_v3', 'gmcc_erp_food_flash_v2', 'gmcc_erp_food_flash_v1',
       'gmcc_erp_audit_logs_v3', 'gmcc_erp_audit_logs_v2', 'gmcc_erp_audit_logs_v1',
-      'gmcc_erp_petty_cash_v6', 'gmcc_erp_petty_cash_v5', 'gmcc_erp_petty_cash_v4', 'gmcc_erp_petty_cash_v3', 'gmcc_erp_petty_cash_v2', 'gmcc_petty_cash_periods',
-      'gmcc_erp_billing_files_v1'
+      'gmcc_erp_petty_cash_v7', 'gmcc_erp_petty_cash_v6', 'gmcc_erp_petty_cash_v5', 'gmcc_erp_petty_cash_v4', 'gmcc_erp_petty_cash_v3', 'gmcc_erp_petty_cash_v2', 'gmcc_petty_cash_periods',
+      'gmcc_erp_billing_files_v2', 'gmcc_erp_billing_files_v1'
     ];
     legacyDummyTransactionKeys.forEach(k => window.localStorage.removeItem(k));
+
+    // One-time reset of transaction document sequence counters (PR, PO, GRN, NOTA, JV, BILLING, etc.)
+    // while strictly preserving Master Data sequences (ITM, VND, COA, CC, RCP)
+    if (!window.localStorage.getItem(LOCAL_TX_RESET_MARKER_KEY)) {
+      resetTransactionDocumentSequences();
+      window.localStorage.setItem(LOCAL_TX_RESET_MARKER_KEY, '1');
+    }
   }
 } catch (e) {
   console.warn('Storage cleanup warning:', e);
@@ -160,29 +169,28 @@ export const markUserDeleted = (userId: string): void => {
 };
 
 export const getStoredUsers = (): UserAccount[] => {
-  // Data user terlindungi secara permanen; melengkapi akun default yang belum ada tanpa mengembalikan akun yang sengaja dihapus
-  const rawList = getOrInit<UserAccount[]>(KEYS.USERS, INITIAL_USERS);
-  const existing = Array.isArray(rawList) ? rawList.map(normalizeUserAccount) : INITIAL_USERS.map(normalizeUserAccount);
-  const deletedIds = getDeletedUserIds();
-  const existingIds = new Set(existing.map(u => u.id));
-  const existingUsernames = new Set(existing.map(u => u.username.toLowerCase()));
-
-  let modified = false;
-  for (const defUser of INITIAL_USERS) {
-    const normDef = normalizeUserAccount(defUser);
-    const alreadyExists = existingIds.has(normDef.id) || existingUsernames.has(normDef.username.toLowerCase());
-    if (!alreadyExists && !deletedIds.has(normDef.id)) {
-      existing.push(normDef);
-      existingIds.add(normDef.id);
-      existingUsernames.add(normDef.username.toLowerCase());
-      modified = true;
+  // Data user & admin terlindungi secara permanen.
+  // Hanya menginisialisasi dari INITIAL_USERS sekali saat penyimpanan benar-benar kosong;
+  // akun yang telah dihapus oleh Admin TIDAK PERNAH di-inject kembali secara otomatis.
+  const raw = safeGet(KEYS.USERS);
+  if (!raw) {
+    const deletedIds = getDeletedUserIds();
+    const initial = INITIAL_USERS.map(normalizeUserAccount).filter(u => !deletedIds.has(u.id));
+    saveStoredUsers(initial);
+    return initial;
+  }
+  try {
+    const parsed = JSON.parse(raw);
+    if (Array.isArray(parsed) && parsed.length > 0) {
+      return parsed.map(normalizeUserAccount);
     }
+  } catch {
+    // Fallback below if storage JSON was corrupted
   }
-
-  if (modified) {
-    saveStoredUsers(existing);
-  }
-  return existing;
+  const deletedIds = getDeletedUserIds();
+  const fallback = INITIAL_USERS.map(normalizeUserAccount).filter(u => !deletedIds.has(u.id));
+  saveStoredUsers(fallback);
+  return fallback;
 };
 
 export const saveStoredUsers = (data: UserAccount[]): boolean => {
@@ -361,14 +369,14 @@ export const getStoredPettyCashPeriods = (): PettyCashSettlementPeriod[] => {
       : undefined,
     preparedBy: {
       name: p.preparedBy?.name || 'Agus Setiabudi',
-      title: p.preparedBy?.title || 'Chief Accounting',
-      date: sanitizeDateString(p.preparedBy?.date) || '31/10/2026',
+      title: p.preparedBy?.title || 'Finance Dept Head',
+      date: sanitizeDateString(p.preparedBy?.date) || '',
       signatureUrl: p.preparedBy?.signatureUrl
     },
     approvedBy: {
       name: p.approvedBy?.name || 'Ari Soplanit',
       title: p.approvedBy?.title || 'General Manager',
-      date: sanitizeDateString(p.approvedBy?.date) || '01/11/2026',
+      date: sanitizeDateString(p.approvedBy?.date) || '',
       signatureUrl: p.approvedBy?.signatureUrl
     },
     checkedBy: undefined // Dihapus sesuai instruksi user
@@ -442,6 +450,23 @@ export const saveStoredBillingFiles = (data: PettyCashBillingFile[]) => {
 };
 
 /**
+ * Resets ONLY Purchasing (PR, PO), Receiving (GRN), and Petty Cash (Settlement + Billing Files)
+ * back to zero along with their transaction document counters, while strictly protecting
+ * 100% of Master Data (Items, Vendors, COAs, Cost Centers, Departments, Bank Accounts, Recipes)
+ * and System Admin / User accounts.
+ */
+export const resetPurchasingReceivingAndPettyCashLocal = (): PettyCashSettlementPeriod => {
+  const cleanPeriod = createFreshEmptyPettyCashPeriod();
+  saveStoredPRs([]);
+  saveStoredPOs([]);
+  saveStoredGRNs([]);
+  saveStoredPettyCashPeriods([cleanPeriod]);
+  saveStoredBillingFiles([]);
+  resetTransactionDocumentSequences();
+  return cleanPeriod;
+};
+
+/**
  * Explicitly cleans all dummy transaction data (PR, PO, GRN, Petty Cash, Food Flash, Audit Logs, Billing Files)
  * while strictly protecting all Master Data (Items, Vendors, COAs, Cost Centers, Departments, Bank Accounts)
  * and System Admin / User accounts.
@@ -450,8 +475,9 @@ export const purgeAllTransactionDummyData = () => {
   saveStoredPRs([]);
   saveStoredPOs([]);
   saveStoredGRNs([]);
-  saveStoredPettyCashPeriods([INITIAL_PETTY_CASH_PERIOD]);
+  saveStoredPettyCashPeriods([createFreshEmptyPettyCashPeriod()]);
   saveStoredBillingFiles([]);
   saveStoredFoodFlash([]);
   saveStoredAuditLogs([]);
+  resetTransactionDocumentSequences();
 };
