@@ -106,6 +106,25 @@ export function authenticateUserCredentials(
     });
   }
 
+  // Word-token / segment match (e.g. typing "agus" matches "agus_finance" / "Lalu Agus SetiaBudi", "arya" matches "Arya ...")
+  if (candidates.length === 0 && cleanInput.length >= 2) {
+    const inputTokens = normalizedNameInput.split(' ').filter(Boolean);
+    userList.forEach(u => {
+      const nameWords = normalizeSpaces(u.name || '').split(' ').filter(Boolean);
+      const usernameParts = String(u.username || '').trim().replace(/^@+/, '').toLowerCase().split(/[_\s.-]+/).filter(Boolean);
+      const emailLocalParts = String(u.email || '').trim().toLowerCase().split('@')[0]?.split(/[_\s.-]+/).filter(Boolean) || [];
+      const allTokens = [...nameWords, ...usernameParts, ...emailLocalParts];
+
+      const allInputTokensMatch =
+        inputTokens.length > 0 &&
+        inputTokens.every(tok => allTokens.some(t => t === tok));
+
+      if (allInputTokensMatch) {
+        pushUnique(u);
+      }
+    });
+  }
+
   if (candidates.length === 0 && ADMIN_ALIASES.has(cleanInput) && adminAccount) {
     pushUnique(adminAccount);
   }
@@ -113,7 +132,7 @@ export function authenticateUserCredentials(
   if (candidates.length === 0) {
     return {
       ok: false,
-      error: `Akun "${rawInput}" tidak ditemukan. Pastikan Username, Nama Lengkap, atau Email sudah terdaftar pada browser/perangkat ini.`
+      error: `Akun "${rawInput}" tidak ditemukan di browser ini. Jika akun dibuat di perangkat/browser lain atau di preview, silakan buat ulang akun di menu System Admin pada web ini (atau login dengan Admin terlebih dahulu).`
     };
   }
 
