@@ -2,6 +2,7 @@ import React, { useState, useRef } from 'react';
 import * as XLSX from 'xlsx';
 import { Vendor, MasterItem, Department, CostCenter, ChartOfAccount, UserAccount, CompanyBankAccount, getItemLinkedCoas } from '../types/procurement';
 import { getStoredBankAccounts, saveStoredBankAccounts } from '../utils/procurementStorage';
+import { previewNextDocumentNumber } from '../utils/documentNumbering';
 import { 
   Database, 
   Search, 
@@ -180,9 +181,12 @@ export const MasterDataView: React.FC<MasterDataViewProps> = ({
           const catPrefix = catName.substring(0, 3).toUpperCase();
           const cleanUnit = rawUnit && String(rawUnit).trim() ? String(rawUnit).trim().toUpperCase() : 'PCS';
 
+          const existingImportSkus = [...items.map(i => i.sku), ...newItems.map(i => i.sku)];
+          const nextImportSku = previewNextDocumentNumber('ITM', existingImportSkus);
+
           newItems.push({
             id: `item-imp-${Date.now()}-${idx + 1}`,
-            sku: `GMCC-${catPrefix}-${String(items.length + idx + 1).padStart(3, '0')}`,
+            sku: nextImportSku,
             name: String(rawName).trim(),
             specification: rawSpec ? String(rawSpec).trim() : 'Spesifikasi standar operasional GMCC',
             category: catName,
@@ -342,7 +346,7 @@ export const MasterDataView: React.FC<MasterDataViewProps> = ({
   const [coaDescription, setCoaDescription] = useState('');
 
   // Item Form State (including specification)
-  const [newItemSku, setNewItemSku] = useState(`ITM-${Math.floor(100 + Math.random() * 900)}`);
+  const [newItemSku, setNewItemSku] = useState(() => previewNextDocumentNumber('ITM', items.map(i => i.sku)));
   const [newItemName, setNewItemName] = useState('');
   const [newItemSpec, setNewItemSpec] = useState('');
   const [newItemCat, setNewItemCat] = useState('Food & Beverage');
@@ -392,7 +396,7 @@ export const MasterDataView: React.FC<MasterDataViewProps> = ({
   };
 
   // Vendor Form State
-  const [newVenCode, setNewVenCode] = useState(`VND-${Math.floor(100 + Math.random() * 900)}`);
+  const [newVenCode, setNewVenCode] = useState(() => previewNextDocumentNumber('VND', vendors.map(v => v.code)));
   const [newVenName, setNewVenName] = useState('');
   const [newVenCategory, setNewVenCategory] = useState<'Food & Beverage' | 'Dry Goods & Groceries' | 'Operating Supplies' | 'Engineering & MEP' | 'IT & Audio Visual'>('Food & Beverage');
   const [newVenContact, setNewVenContact] = useState('');
@@ -505,7 +509,7 @@ export const MasterDataView: React.FC<MasterDataViewProps> = ({
 
   // Open Add Vendor Modal
   const startAddVendor = () => {
-    setNewVenCode(`VND-${Math.floor(100 + Math.random() * 900)}`);
+    setNewVenCode(previewNextDocumentNumber('VND', vendors.map(v => v.code)));
     setNewVenName('');
     setNewVenCategory('Food & Beverage');
     setNewVenContact('');
@@ -762,7 +766,7 @@ export const MasterDataView: React.FC<MasterDataViewProps> = ({
               <button
                 onClick={() => {
                   setItemFormError(null);
-                  setNewItemSku(`ITM-${Math.floor(100 + Math.random() * 900)}`);
+                  setNewItemSku(previewNextDocumentNumber('ITM', items.map(i => i.sku)));
                   setNewItemCoaNames(['BPP']);
                   setShowAddItemModal(true);
                 }}
@@ -802,7 +806,7 @@ export const MasterDataView: React.FC<MasterDataViewProps> = ({
           {activeTab === 'COST_CENTERS' && (
             <button
               onClick={() => {
-                setCcCode(`CC-${Math.floor(100 + Math.random() * 900)}`);
+                setCcCode(previewNextDocumentNumber('CC', costCenters.map(c => c.code)));
                 setCcName('');
                 setEditingCcId(null);
                 setShowAddCcModal(true);
@@ -817,7 +821,7 @@ export const MasterDataView: React.FC<MasterDataViewProps> = ({
           {activeTab === 'COA' && (
             <button
               onClick={() => {
-                setCoaCode(`COA-${Math.floor(100 + Math.random() * 900)}`);
+                setCoaCode(previewNextDocumentNumber('COA', coas.map(c => c.code)));
                 setCoaName('BPP');
                 setCoaCategory('Operational Procurement');
                 setCoaGlCode('732-001');
@@ -955,7 +959,7 @@ export const MasterDataView: React.FC<MasterDataViewProps> = ({
                 type="button"
                 onClick={() => {
                   setItemFormError(null);
-                  setNewItemSku(`ITM-${Math.floor(100 + Math.random() * 900)}`);
+                  setNewItemSku(previewNextDocumentNumber('ITM', items.map(i => i.sku)));
                   setNewItemName('');
                   setNewItemSpec('');
                   setNewItemCat('Food & Beverage');

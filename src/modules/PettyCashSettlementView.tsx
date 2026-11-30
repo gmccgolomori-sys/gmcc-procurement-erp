@@ -14,6 +14,7 @@ import {
 import { generateReceiptSvg, INITIAL_PETTY_CASH_PERIOD } from '../data/pettyCashMock';
 import { INITIAL_CHART_OF_ACCOUNTS, INITIAL_COST_CENTERS, SAMPLE_SIGNATURES } from '../data/procurementMock';
 import { GMCC_LOGO_DARK, GMCC_LOGO_WHITE } from '../data/gmccLogo';
+import { previewNextDocumentNumber, allocateDocumentNumber, recordUsedDocumentNumber } from '../utils/documentNumbering';
 import { 
   Receipt, 
   Calendar, 
@@ -461,9 +462,9 @@ export const PettyCashSettlementView: React.FC<PettyCashSettlementViewProps> = (
     }
 
     const y = genYear || new Date().getFullYear();
-    const m = String(genMonth || new Date().getMonth() + 1).padStart(2, '0');
-    const autoSeq = String((billingFiles?.length || 0) + 1).padStart(3, '0');
-    const fileNo = `TAGIHAN/GMCC-PC/${y}/${m}/${autoSeq}`;
+    const mNum = genMonth || new Date().getMonth() + 1;
+    const fileNo = allocateDocumentNumber('BILLING', (billingFiles || []).map(f => f.fileNumber), { year: y, month: mNum });
+    recordUsedDocumentNumber('ITDC_INV', trimmedItdcInv, { year: y, month: mNum });
 
     const sortedDatesFromItems = activePeriod.items
       .map(it => toStandardIso(it.date))
@@ -1271,7 +1272,11 @@ export const PettyCashSettlementView: React.FC<PettyCashSettlementViewProps> = (
       return;
     }
 
-    const notaNo = newReceiptNumber.trim() || `NOTA/GMCC/${newDate.replace(/\//g, '')}/${Math.floor(100 + Math.random() * 900)}`;
+    const allExistingNotas = periods.flatMap(p => (p.items || []).map(it => it.receiptNumber));
+    const allExistingJvs = periods.flatMap(p => (p.items || []).map(it => it.jvNumber));
+    const notaNo = newReceiptNumber.trim() || allocateDocumentNumber('NOTA', allExistingNotas);
+    recordUsedDocumentNumber('NOTA', notaNo);
+    const jvNo = allocateDocumentNumber('JV', allExistingJvs);
     const proofSvg = newProofImage || generateReceiptSvg(
       newVendor || 'Vendor Mitra GMCC Labuan Bajo',
       notaNo,
@@ -1294,7 +1299,7 @@ export const PettyCashSettlementView: React.FC<PettyCashSettlementViewProps> = (
       debit: newAmount,
       kredit: newAmount,
       proofType: newProofType,
-      jvNumber: `JV/2604/${Math.floor(100 + Math.random() * 900)}`,
+      jvNumber: jvNo,
       sourceType: 'DIRECT_PETTY_CASH',
       paidBy: newPaidBy,
       status: 'VERIFIED',
@@ -1806,7 +1811,15 @@ export const PettyCashSettlementView: React.FC<PettyCashSettlementViewProps> = (
                 />
                 <button
                   type="button"
-                  onClick={() => setPeriodItdcInput(formatItdcInvoiceNumber(genYear || new Date().getFullYear(), genMonth || new Date().getMonth() + 1, (billingFiles?.length || 0) + 1))}
+                  onClick={() => {
+                    const y = genYear || new Date().getFullYear();
+                    const mNum = genMonth || new Date().getMonth() + 1;
+                    const existingInv = [
+                      ...(billingFiles || []).map(f => f.itdcInvoiceNumber),
+                      ...periods.map(p => p.itdcInvoiceNumber)
+                    ];
+                    setPeriodItdcInput(previewNextDocumentNumber('ITDC_INV', existingInv, { year: y, month: mNum }));
+                  }}
                   className="px-2 py-1 rounded-lg bg-emerald-100 hover:bg-emerald-200 text-emerald-800 text-[10px] font-bold border border-emerald-300"
                   title="Isi format otomatis"
                 >
@@ -3423,7 +3436,13 @@ export const PettyCashSettlementView: React.FC<PettyCashSettlementViewProps> = (
                   </label>
                   <button
                     type="button"
-                    onClick={() => setGenItdcInvoiceNumber(formatItdcInvoiceNumber(genYear, genMonth, (billingFiles?.length || 0) + 1))}
+                    onClick={() => {
+                      const existingInv = [
+                        ...(billingFiles || []).map(f => f.itdcInvoiceNumber),
+                        ...periods.map(p => p.itdcInvoiceNumber)
+                      ];
+                      setGenItdcInvoiceNumber(previewNextDocumentNumber('ITDC_INV', existingInv, { year: genYear, month: genMonth }));
+                    }}
                     className="px-2.5 py-0.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[10px] font-bold transition-colors"
                   >
                     Isi Format Otomatis
@@ -3711,7 +3730,10 @@ export const PettyCashSettlementView: React.FC<PettyCashSettlementViewProps> = (
                 <div className="flex items-center justify-between text-slate-400">
                   <span>Estimasi Nomor Berkas:</span>
                   <span className="font-mono font-bold text-teal-300">
-                    TAGIHAN/GMCC-PC/{genYear || new Date().getFullYear()}/{String(genMonth || new Date().getMonth() + 1).padStart(2, '0')}/{String((billingFiles?.length || 0) + 1).padStart(3, '0')}
+                    {previewNextDocumentNumber('BILLING', (billingFiles || []).map(f => f.fileNumber), {
+                      year: genYear || new Date().getFullYear(),
+                      month: genMonth || new Date().getMonth() + 1
+                    })}
                   </span>
                 </div>
                 <div className="flex items-center justify-between text-slate-400">
@@ -3736,7 +3758,15 @@ export const PettyCashSettlementView: React.FC<PettyCashSettlementViewProps> = (
                   </label>
                   <button
                     type="button"
-                    onClick={() => setConfirmItdcInvoiceNumber(formatItdcInvoiceNumber(genYear || new Date().getFullYear(), genMonth || new Date().getMonth() + 1, (billingFiles?.length || 0) + 1))}
+                    onClick={() => {
+                      const y = genYear || new Date().getFullYear();
+                      const mNum = genMonth || new Date().getMonth() + 1;
+                      const existingInv = [
+                        ...(billingFiles || []).map(f => f.itdcInvoiceNumber),
+                        ...periods.map(p => p.itdcInvoiceNumber)
+                      ];
+                      setConfirmItdcInvoiceNumber(previewNextDocumentNumber('ITDC_INV', existingInv, { year: y, month: mNum }));
+                    }}
                     className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[10px] font-bold transition-colors"
                   >
                     Generate Otomatis

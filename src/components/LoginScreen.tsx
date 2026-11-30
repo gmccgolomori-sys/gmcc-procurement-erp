@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { UserAccount } from '../types/procurement';
 import { GMCC_LOGO_WHITE } from '../data/gmccLogo';
+import { getStoredUsers } from '../utils/procurementStorage';
 import { 
   Lock, 
   User, 
@@ -9,14 +10,139 @@ import {
   ShieldCheck, 
   Eye, 
   EyeOff, 
-  MapPin,
-  Building2
+  MapPin
 } from 'lucide-react';
 
 interface LoginScreenProps {
   users: UserAccount[];
   onLoginSuccess: (user: UserAccount) => void;
   onResetUsers?: () => void;
+}
+
+export interface AuthAttemptResult {
+  ok: boolean;
+  user?: UserAccount;
+  error?: string;
+}
+
+const ADMIN_ALIASES = new Set([
+  'gmccgolomori@gmail.com',
+  'gmcc',
+  'gmccgolomori',
+  'admin',
+  'administrator',
+  'admin.it@golomori.id',
+  'it',
+  'it_admin'
+]);
+
+const normalizeCompact = (val: string): string =>
+  String(val || '').trim().replace(/^@+/, '').toLowerCase().replace(/[_\s.-]+/g, '');
+
+const normalizeSpaces = (val: string): string =>
+  String(val || '').trim().toLowerCase().replace(/\s+/g, ' ');
+
+const matchesPassword = (user: UserAccount, rawPassword: string): boolean => {
+  const storedPass = String(user.password ?? '');
+  const trimmedInputPass = String(rawPassword ?? '').trim();
+  const storedTrimmed = storedPass.trim();
+  const isAdminAccount = String(user.username || '').trim().toLowerCase() === 'admin';
+
+  return (
+    (storedPass.length > 0 && storedPass === rawPassword) ||
+    (storedTrimmed.length > 0 && storedTrimmed === trimmedInputPass) ||
+    (isAdminAccount && (trimmedInputPass === 'admin123' || trimmedInputPass === 'gmcc123' || trimmedInputPass === 'gmcc2026'))
+  );
+};
+
+export function authenticateUserCredentials(
+  userList: UserAccount[],
+  identifier: string,
+  password: string
+): AuthAttemptResult {
+  const rawInput = String(identifier || '').trim();
+  const cleanInput = rawInput.replace(/^@+/, '').trim().toLowerCase();
+  const normalizedNameInput = normalizeSpaces(rawInput.replace(/^@+/, ''));
+  const compactInput = normalizeCompact(rawInput);
+
+  if (!cleanInput) {
+    return { ok: false, error: 'Silakan masukkan Username, Nama Lengkap, atau Email akun Anda.' };
+  }
+
+  const adminAccount =
+    userList.find(u => String(u.username || '').trim().toLowerCase() === 'admin') ||
+    userList.find(u => u.role === 'ADMIN') ||
+    userList[0];
+
+  // Collect matching candidates in priority order (username -> email -> full name -> compact alias -> admin alias)
+  const candidates: UserAccount[] = [];
+  const pushUnique = (u?: UserAccount) => {
+    if (u && !candidates.some(c => c.id === u.id)) candidates.push(u);
+  };
+
+  userList.forEach(u => {
+    const uName = String(u.username || '').trim().replace(/^@+/, '').toLowerCase();
+    const uEmail = String(u.email || '').trim().toLowerCase();
+    if (uName === cleanInput || (uEmail && uEmail === cleanInput)) {
+      pushUnique(u);
+    }
+  });
+
+  userList.forEach(u => {
+    const uFullName = normalizeSpaces(u.name || '');
+    if (uFullName && uFullName === normalizedNameInput) {
+      pushUnique(u);
+    }
+  });
+
+  if (candidates.length === 0 && compactInput) {
+    userList.forEach(u => {
+      if (
+        normalizeCompact(u.username || '') === compactInput ||
+        normalizeCompact(u.name || '') === compactInput
+      ) {
+        pushUnique(u);
+      }
+    });
+  }
+
+  if (candidates.length === 0 && ADMIN_ALIASES.has(cleanInput) && adminAccount) {
+    pushUnique(adminAccount);
+  }
+
+  if (candidates.length === 0) {
+    return {
+      ok: false,
+      error: `Akun "${rawInput}" tidak ditemukan. Pastikan Username, Nama Lengkap, atau Email sudah terdaftar pada browser/perangkat ini.`
+    };
+  }
+
+  // Prefer active candidate with matching password
+  const matchedActive = candidates.find(c => c.status !== 'INACTIVE' && matchesPassword(c, password));
+  if (matchedActive) {
+    return { ok: true, user: matchedActive };
+  }
+
+  const matchedInactive = candidates.find(c => c.status === 'INACTIVE' && matchesPassword(c, password));
+  if (matchedInactive) {
+    return {
+      ok: false,
+      error: `Akun "${matchedInactive.name}" dinonaktifkan oleh Administrator. Silakan hubungi IT / Administrator.`
+    };
+  }
+
+  const allInactive = candidates.every(c => c.status === 'INACTIVE');
+  if (allInactive) {
+    return {
+      ok: false,
+      error: `Akun "${candidates[0].name}" dinonaktifkan oleh Administrator. Silakan hubungi IT / Administrator.`
+    };
+  }
+
+  return {
+    ok: false,
+    error: `Password untuk akun "${candidates[0].name}" (@${candidates[0].username}) salah. Periksa huruf besar/kecil dan coba kembali.`
+  };
 }
 
 export const LoginScreen: React.FC<LoginScreenProps> = ({ 
@@ -28,58 +154,24 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
   const [showPassword, setShowPassword] = useState(false);
   const [errorMessage, setErrorMessage] = useState('');
 
-  // Fallback to find admin account
-  const adminAccount = users.find(u => u.username === 'admin') || users.find(u => u.role === 'ADMIN') || users[0];
-
   const handleLogin = (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMessage('');
 
-    const trimmedInput = username.trim().toLowerCase();
-    const trimmedPass = password.trim();
+    // Merge latest localStorage users with React state so newly added/edited accounts in any tab work immediately
+    const storedLatest = getStoredUsers();
+    const mergedMap = new Map<string, UserAccount>();
+    users.forEach(u => mergedMap.set(u.id, u));
+    storedLatest.forEach(u => mergedMap.set(u.id, u));
+    const mergedUsers = Array.from(mergedMap.values());
 
-    // 1. Search by username or email
-    let user = users.find(u => 
-      u.username.toLowerCase() === trimmedInput || 
-      (u.email && u.email.toLowerCase() === trimmedInput)
-    );
-
-    // 2. Fallback aliases for GMCC executive admin / IT
-    if (!user && (
-      trimmedInput === 'gmccgolomori@gmail.com' ||
-      trimmedInput === 'gmcc' ||
-      trimmedInput === 'gmccgolomori' ||
-      trimmedInput === 'admin' ||
-      trimmedInput === 'administrator' ||
-      trimmedInput === 'admin.it@golomori.id' ||
-      trimmedInput === 'it' ||
-      trimmedInput === 'it_admin'
-    )) {
-      user = adminAccount;
-    }
-
-    if (!user) {
-      setErrorMessage(`Akun "${username}" tidak ditemukan. Pastikan username atau email yang Anda masukkan sudah benar.`);
+    const result = authenticateUserCredentials(mergedUsers, username, password);
+    if (!result.ok || !result.user) {
+      setErrorMessage(result.error || 'Login gagal. Silakan periksa kembali akun dan password Anda.');
       return;
     }
 
-    if (user.status === 'INACTIVE') {
-      setErrorMessage(`Akun "${user.name}" dinonaktifkan oleh Administrator. Silakan hubungi IT / Administrator.`);
-      return;
-    }
-
-    // 3. Password matching (allow exact, trimmed, or admin default passwords)
-    const isValidPass = 
-      user.password === password ||
-      user.password.trim() === trimmedPass ||
-      (user.username === 'admin' && (trimmedPass === 'admin123' || trimmedPass === 'gmcc123' || trimmedPass === 'gmcc2026'));
-
-    if (!isValidPass) {
-      setErrorMessage(`Password yang Anda masukkan salah. Silakan coba kembali.`);
-      return;
-    }
-
-    onLoginSuccess(user);
+    onLoginSuccess(result.user);
   };
 
   return (
@@ -135,7 +227,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
           <form onSubmit={handleLogin} className="space-y-4">
             <div>
               <label className="block text-xs font-semibold text-slate-300 mb-1.5">
-                Username atau Email Akun
+                Username, Nama Lengkap, atau Email
               </label>
               <div className="relative">
                 <input
@@ -145,7 +237,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                     setUsername(e.target.value);
                     setErrorMessage('');
                   }}
-                  placeholder="Masukkan username atau email resmi"
+                  placeholder="Contoh: purchasing, Siti Handayani, atau email"
                   className="w-full pl-10 pr-3 py-2.5 rounded-xl bg-slate-800/90 border border-slate-700 text-white text-xs font-medium placeholder:text-slate-500 focus:outline-none focus:border-cyan-500 focus:ring-1 focus:ring-cyan-500 transition-all font-mono"
                   required
                   autoFocus

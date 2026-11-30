@@ -33,8 +33,9 @@ import {
 import { INITIAL_PETTY_CASH_PERIOD } from '../data/pettyCashMock';
 import { RecipeCostRecord } from '../types/procurement';
 
-const KEYS = {
+export const STORAGE_KEYS = {
   USERS: 'gmcc_erp_users_v2', // Data user & admin tetap terlindungi 100% secara permanen
+  DELETED_USERS: 'gmcc_erp_deleted_users_v1',
   DEPARTMENTS: 'gmcc_erp_departments_v2',
   COST_CENTERS: 'gmcc_erp_cost_centers_v2',
   COAS: 'gmcc_erp_coas_v1',
@@ -52,6 +53,8 @@ const KEYS = {
   BANK_ACCOUNTS: 'gmcc_erp_bank_accounts_v1',
   BILLING_FILES: 'gmcc_erp_billing_files_v2'
 };
+
+const KEYS = STORAGE_KEYS;
 
 // Auto-purge all legacy transaction dummy keys on module load (keeping Master Data & System Admin intact)
 try {
@@ -80,14 +83,16 @@ function safeGet(key: string): string | null {
   }
 }
 
-function safeSet(key: string, value: string): void {
+function safeSet(key: string, value: string): boolean {
   try {
     if (typeof window !== 'undefined' && window.localStorage) {
       window.localStorage.setItem(key, value);
+      return true;
     }
   } catch (e) {
     console.warn('Storage write warning:', e);
   }
+  return false;
 }
 
 function getOrInit<T>(key: string, defaultValue: T): T {
@@ -121,14 +126,83 @@ function getAndMergeById<T extends { id: string }>(key: string, defaultList: T[]
   return existing;
 }
 
-export const getStoredUsers = (): UserAccount[] => {
-  // Data user terlindungi secara permanen dan tidak akan diubah/di-reset saat ada update kode
-  return getOrInit(KEYS.USERS, INITIAL_USERS);
+export const normalizeUserAccount = (u: UserAccount): UserAccount => {
+  const cleanUsername = String(u.username || '').trim().replace(/^@+/, '').toLowerCase();
+  const cleanName = String(u.name || cleanUsername || 'Pengguna GMCC').trim();
+  const cleanPassword = String(u.password ?? '').trim();
+  const cleanEmail = String(u.email || `${cleanUsername || 'user'}@golomori.id`).trim();
+  return {
+    ...u,
+    username: cleanUsername,
+    name: cleanName,
+    password: cleanPassword,
+    email: cleanEmail,
+    status: u.status === 'INACTIVE' ? 'INACTIVE' : 'ACTIVE'
+  };
 };
-export const saveStoredUsers = (data: UserAccount[]) => safeSet(KEYS.USERS, JSON.stringify(data));
+
+function getDeletedUserIds(): Set<string> {
+  try {
+    const raw = safeGet(KEYS.DELETED_USERS);
+    if (!raw) return new Set();
+    const parsed = JSON.parse(raw);
+    return new Set(Array.isArray(parsed) ? parsed.map(String) : []);
+  } catch {
+    return new Set();
+  }
+}
+
+export const markUserDeleted = (userId: string): void => {
+  const deleted = getDeletedUserIds();
+  deleted.add(userId);
+  safeSet(KEYS.DELETED_USERS, JSON.stringify(Array.from(deleted)));
+};
+
+export const getStoredUsers = (): UserAccount[] => {
+  // Data user terlindungi secara permanen; melengkapi akun default yang belum ada tanpa mengembalikan akun yang sengaja dihapus
+  const rawList = getOrInit<UserAccount[]>(KEYS.USERS, INITIAL_USERS);
+  const existing = Array.isArray(rawList) ? rawList.map(normalizeUserAccount) : INITIAL_USERS.map(normalizeUserAccount);
+  const deletedIds = getDeletedUserIds();
+  const existingIds = new Set(existing.map(u => u.id));
+  const existingUsernames = new Set(existing.map(u => u.username.toLowerCase()));
+
+  let modified = false;
+  for (const defUser of INITIAL_USERS) {
+    const normDef = normalizeUserAccount(defUser);
+    const alreadyExists = existingIds.has(normDef.id) || existingUsernames.has(normDef.username.toLowerCase());
+    if (!alreadyExists && !deletedIds.has(normDef.id)) {
+      existing.push(normDef);
+      existingIds.add(normDef.id);
+      existingUsernames.add(normDef.username.toLowerCase());
+      modified = true;
+    }
+  }
+
+  if (modified) {
+    saveStoredUsers(existing);
+  }
+  return existing;
+};
+
+export const saveStoredUsers = (data: UserAccount[]): boolean => {
+  const normalized = data.map(normalizeUserAccount);
+  if (safeSet(KEYS.USERS, JSON.stringify(normalized))) {
+    return true;
+  }
+  // Fallback if localStorage quota is nearly full: strip oversized base64 images (>40KB) so credentials still save!
+  const compacted = normalized.map(u => ({
+    ...u,
+    signatureUrl: u.signatureUrl && u.signatureUrl.length > 40000 ? undefined : u.signatureUrl,
+    avatarUrl: u.avatarUrl && u.avatarUrl.length > 40000 ? undefined : u.avatarUrl
+  }));
+  return safeSet(KEYS.USERS, JSON.stringify(compacted));
+};
+
 export const resetUsersToDefault = (): UserAccount[] => {
-  saveStoredUsers(INITIAL_USERS);
-  return INITIAL_USERS;
+  safeSet(KEYS.DELETED_USERS, JSON.stringify([]));
+  const normalized = INITIAL_USERS.map(normalizeUserAccount);
+  saveStoredUsers(normalized);
+  return normalized;
 };
 
 export const getStoredDepartments = (): Department[] => getOrInit(KEYS.DEPARTMENTS, INITIAL_DEPARTMENTS);

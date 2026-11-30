@@ -8,6 +8,7 @@ import {
 import { generateReceiptSvg } from '../data/pettyCashMock';
 import { GMCC_LOGO_DARK } from '../data/gmccLogo';
 import { getSpecimenSignature } from '../utils/signatureUtils';
+import { previewNextDocumentNumber } from '../utils/documentNumbering';
 import { 
   FileCheck2, 
   Calendar, 
@@ -1808,7 +1809,7 @@ export const PettyCashBillingView: React.FC<PettyCashBillingViewProps> = ({
                       type="button"
                       onClick={() => {
                         const d = selectedFileModal.endDate ? new Date(selectedFileModal.endDate) : new Date();
-                        setDetailItdcInput(formatItdcInvoiceNumber(d.getFullYear(), d.getMonth() + 1, billingFiles.indexOf(selectedFileModal) + 1));
+                        setDetailItdcInput(previewNextDocumentNumber('ITDC_INV', billingFiles.map(f => f.itdcInvoiceNumber), { year: d.getFullYear(), month: d.getMonth() + 1 }));
                       }}
                       className="px-2.5 py-1.5 rounded-xl bg-emerald-100 hover:bg-emerald-200 text-emerald-900 text-[10px] font-bold border border-emerald-300 shrink-0"
                     >
@@ -2134,7 +2135,7 @@ export const PettyCashBillingView: React.FC<PettyCashBillingViewProps> = ({
                     type="button"
                     onClick={() => {
                       const d = disbursementModalFile.endDate ? new Date(disbursementModalFile.endDate) : new Date();
-                      setDisburseItdcInvoice(formatItdcInvoiceNumber(d.getFullYear(), d.getMonth() + 1, billingFiles.indexOf(disbursementModalFile) + 1));
+                      setDisburseItdcInvoice(previewNextDocumentNumber('ITDC_INV', billingFiles.map(f => f.itdcInvoiceNumber), { year: d.getFullYear(), month: d.getMonth() + 1 }));
                     }}
                     className="px-2 py-0.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[10px] font-bold"
                   >

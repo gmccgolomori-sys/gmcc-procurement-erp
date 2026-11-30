@@ -9,6 +9,7 @@ import {
   OutletDestination
 } from '../types/procurement';
 import { OFFICIAL_GMCC_ADDRESS, SAMPLE_SIGNATURES } from '../data/procurementMock';
+import { allocateDocumentNumber } from '../utils/documentNumbering';
 import { 
   CheckCircle2, 
   XCircle, 
@@ -26,6 +27,7 @@ import {
 
 interface ApprovalCenterViewProps {
   prs: PurchaseRequisition[];
+  pos?: PurchaseOrder[];
   currentUser: UserAccount;
   allUsers: UserAccount[];
   onUpdatePRStatus: (updatedPr: PurchaseRequisition) => void;
@@ -34,6 +36,7 @@ interface ApprovalCenterViewProps {
 
 export const ApprovalCenterView: React.FC<ApprovalCenterViewProps> = ({
   prs,
+  pos = [],
   currentUser,
   allUsers,
   onUpdatePRStatus,
@@ -139,7 +142,7 @@ export const ApprovalCenterView: React.FC<ApprovalCenterViewProps> = ({
       const taxRate = 0;
       const taxPpn = 0;
       const grandTotal = subtotal;
-      const poNumber = `PO/GMCC/2026/10/${Math.floor(100 + Math.random() * 900)}`;
+      const poNumber = allocateDocumentNumber('PO', pos.map(p => p.poNumber));
 
       // Fetch requester signature if available
       const requesterAccount = allUsers.find(u => u.id === pr.requesterId || u.name === pr.requesterName);

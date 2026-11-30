@@ -6,6 +6,7 @@ import {
   CostCenter, 
   UserAccount 
 } from '../types/procurement';
+import { allocateDocumentNumber } from '../utils/documentNumbering';
 import { 
   ChefHat, 
   Plus, 
@@ -283,9 +284,12 @@ export const RecipeCostCenterView: React.FC<RecipeCostCenterViewProps> = ({
     const matchedCC = costCenters.find(cc => cc.name === costCenterName);
     const nowStr = new Date().toISOString().split('T')[0];
 
+    const existingRecipe = editingRecipeId ? recipes.find(r => r.id === editingRecipeId) : undefined;
+    const finalRecipeCode = existingRecipe?.recipeCode || allocateDocumentNumber('RCP', recipes.map(r => r.recipeCode));
+
     const record: RecipeCostRecord = {
       id: editingRecipeId || `rcp-${Date.now()}`,
-      recipeCode: `RCP-${Math.floor(100 + Math.random() * 900)}`,
+      recipeCode: finalRecipeCode,
       recipeName: recipeName.trim(),
       category,
       outlet,

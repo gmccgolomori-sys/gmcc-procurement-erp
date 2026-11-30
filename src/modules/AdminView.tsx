@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import { UserAccount, AuditLog, UserRole, Department } from '../types/procurement';
 import { SAMPLE_SIGNATURES } from '../data/procurementMock';
 import { 
@@ -92,6 +92,15 @@ export const AdminView: React.FC<AdminViewProps> = ({
   const [newPassword, setNewPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [message, setMessage] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+  const [adminNotice, setAdminNotice] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+  const [formError, setFormError] = useState<string | null>(null);
+  const [pendingDeleteUser, setPendingDeleteUser] = useState<UserAccount | null>(null);
+
+  useEffect(() => {
+    if (users.length > 0 && !users.some(u => u.id === selectedUserId)) {
+      setSelectedUserId(users[0].id);
+    }
+  }, [users, selectedUserId]);
 
   if (!isAuthorized) {
     return (
@@ -145,32 +154,68 @@ export const AdminView: React.FC<AdminViewProps> = ({
   // Toggle user status
   const handleToggleStatus = (u: UserAccount) => {
     if (u.id === currentUser.id) {
-      alert('Anda tidak dapat menonaktifkan akun Anda sendiri yang sedang aktif.');
+      setAdminNotice({ type: 'error', text: 'Anda tidak dapat menonaktifkan akun Anda sendiri yang sedang aktif.' });
       return;
     }
     const nextStatus = (u.status || 'ACTIVE') === 'ACTIVE' ? 'INACTIVE' : 'ACTIVE';
     onEditUser({ ...u, status: nextStatus });
+    setAdminNotice({
+      type: 'success',
+      text: `Status akun @${u.username} (${u.name}) diubah menjadi ${nextStatus === 'ACTIVE' ? 'AKTIF (Bisa Login)' : 'NONAKTIF'}.`
+    });
   };
 
-  // Handle User File Signature Upload (Convert to Data URL)
+  // Compress uploaded signature image to keep localStorage lightweight and prevent QuotaExceededError
+  const compressSignatureDataUrl = (rawDataUrl: string, onDone: (compressed: string) => void) => {
+    const img = new Image();
+    img.onload = () => {
+      try {
+        const maxW = 400;
+        const maxH = 160;
+        const scale = Math.min(1, maxW / img.width, maxH / img.height);
+        const w = Math.max(1, Math.round(img.width * scale));
+        const h = Math.max(1, Math.round(img.height * scale));
+        const canvas = document.createElement('canvas');
+        canvas.width = w;
+        canvas.height = h;
+        const ctx = canvas.getContext('2d');
+        if (ctx) {
+          ctx.clearRect(0, 0, w, h);
+          ctx.drawImage(img, 0, 0, w, h);
+          onDone(canvas.toDataURL('image/png', 0.85));
+          return;
+        }
+      } catch {
+        // Fallback to raw data URL if canvas fails
+      }
+      onDone(rawDataUrl);
+    };
+    img.onerror = () => onDone(rawDataUrl);
+    img.src = rawDataUrl;
+  };
+
+  // Handle User File Signature Upload (Convert & compress to compact Data URL)
   const handleSignatureFileUpload = (e: React.ChangeEvent<HTMLInputElement>, targetUserId?: string) => {
     const file = e.target.files?.[0];
     if (file) {
       const reader = new FileReader();
       reader.onloadend = () => {
-        const base64data = reader.result as string;
-        if (targetUserId) {
-          onUpdateUserSignature(targetUserId, base64data);
-          alert('Tanda tangan digital pengguna berhasil diperbarui!');
-        } else {
-          setFormSignatureUrl(base64data);
-        }
+        const rawData = reader.result as string;
+        compressSignatureDataUrl(rawData, (compactDataUrl) => {
+          if (targetUserId) {
+            onUpdateUserSignature(targetUserId, compactDataUrl);
+            setAdminNotice({ type: 'success', text: 'Tanda tangan digital pengguna berhasil diperbarui!' });
+          } else {
+            setFormSignatureUrl(compactDataUrl);
+          }
+        });
       };
       reader.readAsDataURL(file);
     }
   };
 
   const startAddUser = () => {
+    setFormError(null);
     setFormUsername('');
     setFormName('');
     setFormRole('REQUESTOR');
@@ -186,6 +231,7 @@ export const AdminView: React.FC<AdminViewProps> = ({
   };
 
   const startEditUser = (u: UserAccount) => {
+    setFormError(null);
     setEditingUserId(u.id);
     setFormUsername(u.username);
     setFormName(u.name);
@@ -202,8 +248,14 @@ export const AdminView: React.FC<AdminViewProps> = ({
 
   const handleSaveUser = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!formUsername.trim() || !formName.trim() || !formPassword.trim()) {
-      alert('Username, Nama, dan Password wajib diisi.');
+    setFormError(null);
+    const cleanUsername = formUsername.trim().replace(/^@+/, '').toLowerCase();
+    const cleanName = formName.trim();
+    const cleanPassword = formPassword.trim();
+    const cleanEmail = formEmail.trim().toLowerCase();
+
+    if (!cleanUsername || !cleanName || !cleanPassword) {
+      setFormError('Username, Nama Lengkap, dan Password wajib diisi.');
       return;
     }
 
@@ -211,41 +263,49 @@ export const AdminView: React.FC<AdminViewProps> = ({
       const existing = users.find(u => u.id === editingUserId);
       if (!existing) return;
 
+      if (users.some(u => u.id !== editingUserId && u.username.toLowerCase() === cleanUsername)) {
+        setFormError(`Username "${cleanUsername}" sudah digunakan akun lain. Gunakan username lain.`);
+        return;
+      }
+
       const updated: UserAccount = {
         ...existing,
-        username: formUsername.trim().toLowerCase(),
-        name: formName.trim(),
+        username: cleanUsername,
+        name: cleanName,
         role: formRole,
         department: formDepartment,
         jobTitle: formJobTitle.trim() || undefined,
         phone: formPhone.trim() || undefined,
         status: formStatus,
-        password: formPassword,
-        email: formEmail || `${formUsername.toLowerCase()}@golomori.id`,
+        password: cleanPassword,
+        email: cleanEmail || `${cleanUsername.replace(/\s+/g, '.')}@golomori.id`,
         signatureUrl: formSignatureUrl || existing.signatureUrl
       };
 
       onEditUser(updated);
       setShowEditUserModal(false);
-      alert(`Akun pengguna @${updated.username} (${updated.name}) berhasil diperbarui!`);
+      setAdminNotice({
+        type: 'success',
+        text: `Akun "${updated.name}" (@${updated.username}) berhasil diperbarui! Dapat login menggunakan Username "${updated.username}", Nama "${updated.name}", atau Email "${updated.email}".`
+      });
     } else {
       // Check duplicate username
-      if (users.some(u => u.username.toLowerCase() === formUsername.trim().toLowerCase())) {
-        alert(`Username "${formUsername}" sudah digunakan. Gunakan username lain.`);
+      if (users.some(u => u.username.toLowerCase() === cleanUsername)) {
+        setFormError(`Username "${cleanUsername}" sudah digunakan. Gunakan username lain.`);
         return;
       }
 
       const newUser: UserAccount = {
         id: `u-${Date.now()}`,
-        username: formUsername.trim().toLowerCase(),
-        name: formName.trim(),
+        username: cleanUsername,
+        name: cleanName,
         role: formRole,
         department: formDepartment,
         jobTitle: formJobTitle.trim() || undefined,
         phone: formPhone.trim() || undefined,
         status: formStatus,
-        password: formPassword,
-        email: formEmail || `${formUsername.toLowerCase()}@golomori.id`,
+        password: cleanPassword,
+        email: cleanEmail || `${cleanUsername.replace(/\s+/g, '.')}@golomori.id`,
         signatureUrl: formSignatureUrl || SAMPLE_SIGNATURES.PURCHASING,
         createdAt: new Date().toISOString().split('T')[0],
         lastLogin: 'Baru dibuat'
@@ -253,37 +313,49 @@ export const AdminView: React.FC<AdminViewProps> = ({
 
       onAddUser(newUser);
       setShowAddUserModal(false);
-      alert(`Akun pengguna baru @${newUser.username} berhasil didaftarkan ke sistem GMCC!`);
+      setAdminNotice({
+        type: 'success',
+        text: `Akun baru "${newUser.name}" (@${newUser.username}) berhasil didaftarkan dan langsung aktif untuk login di browser ini!`
+      });
     }
   };
 
   const handleDeleteUser = (u: UserAccount) => {
     if (u.id === currentUser.id) {
-      alert('Anda tidak dapat menghapus akun Anda sendiri yang sedang aktif digunakan.');
+      setAdminNotice({ type: 'error', text: 'Anda tidak dapat menghapus akun Anda sendiri yang sedang aktif digunakan.' });
       return;
     }
-    if (confirm(`Apakah Anda yakin ingin menghapus akun @${u.username} (${u.name})? Tindakan ini akan menghapus akses login pengguna.`)) {
-      onDeleteUser(u.id);
-      alert(`Akun @${u.username} telah dihapus dari sistem.`);
-    }
+    setPendingDeleteUser(u);
+  };
+
+  const confirmDeleteUser = () => {
+    if (!pendingDeleteUser) return;
+    onDeleteUser(pendingDeleteUser.id);
+    setAdminNotice({
+      type: 'success',
+      text: `Akun @${pendingDeleteUser.username} (${pendingDeleteUser.name}) telah dihapus dari sistem.`
+    });
+    setPendingDeleteUser(null);
   };
 
   const handleUpdatePassword = (e: React.FormEvent) => {
     e.preventDefault();
     const targetUser = users.find(u => u.id === selectedUserId) || users[0];
-    if (newPassword.length < 4) {
+    const cleanNewPass = newPassword.trim();
+    const cleanConfirmPass = confirmPassword.trim();
+    if (cleanNewPass.length < 4) {
       setMessage({ type: 'error', text: 'Password baru minimal 4 karakter.' });
       return;
     }
-    if (newPassword !== confirmPassword) {
+    if (cleanNewPass !== cleanConfirmPass) {
       setMessage({ type: 'error', text: 'Konfirmasi password tidak cocok dengan password baru.' });
       return;
     }
 
-    onUpdateUserPassword(targetUser.id, newPassword);
+    onUpdateUserPassword(targetUser.id, cleanNewPass);
     setMessage({ 
       type: 'success', 
-      text: `Password untuk akun ${targetUser.name} (@${targetUser.username}) berhasil diperbarui!` 
+      text: `Password untuk akun ${targetUser.name} (@${targetUser.username}) berhasil diperbarui dan langsung aktif untuk login!` 
     });
     setNewPassword('');
     setConfirmPassword('');
@@ -317,6 +389,32 @@ export const AdminView: React.FC<AdminViewProps> = ({
           </button>
         )}
       </div>
+
+      {adminNotice && (
+        <div
+          className={`p-3.5 rounded-2xl border text-xs flex items-center justify-between gap-3 ${
+            adminNotice.type === 'success'
+              ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300'
+              : 'bg-rose-500/10 border-rose-500/30 text-rose-300'
+          }`}
+        >
+          <div className="flex items-center gap-2">
+            {adminNotice.type === 'success' ? (
+              <CheckCircle2 className="w-4 h-4 shrink-0" />
+            ) : (
+              <AlertCircle className="w-4 h-4 shrink-0" />
+            )}
+            <span>{adminNotice.text}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setAdminNotice(null)}
+            className="text-slate-400 hover:text-white p-1"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
 
       {/* STAT CARDS */}
       <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
@@ -683,7 +781,7 @@ export const AdminView: React.FC<AdminViewProps> = ({
                                      u.role === 'PURCHASING' ? SAMPLE_SIGNATURES.PURCHASING :
                                      SAMPLE_SIGNATURES.CHEF;
                       onUpdateUserSignature(u.id, preset);
-                      alert(`Preset tanda tangan digital diterapkan untuk ${u.name}!`);
+                      setAdminNotice({ type: 'success', text: `Preset tanda tangan digital diterapkan untuk ${u.name}!` });
                     }}
                     className="py-1.5 px-2.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-amber-300 text-xs font-semibold"
                     title="Gunakan Preset Tanda Tangan Digital Resmi"
@@ -792,6 +890,12 @@ export const AdminView: React.FC<AdminViewProps> = ({
             </div>
 
             <form onSubmit={handleSaveUser} className="p-6 overflow-y-auto space-y-4 text-xs">
+              {formError && (
+                <div className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-300 flex items-center gap-2">
+                  <AlertCircle className="w-4 h-4 shrink-0" />
+                  <span>{formError}</span>
+                </div>
+              )}
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className="block text-slate-300 font-semibold mb-1">Username (Login ID) *</label>
@@ -991,6 +1095,46 @@ export const AdminView: React.FC<AdminViewProps> = ({
             </div>
             <div className="text-[11px] text-slate-400">
               Peran: <span className="text-cyan-300 font-bold">{selectedSignatureUser.role}</span>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL KONFIRMASI HAPUS AKUN */}
+      {pendingDeleteUser && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-sm">
+          <div className="bg-slate-900 border border-rose-500/30 rounded-2xl max-w-sm w-full p-5 space-y-4 shadow-2xl">
+            <div className="flex items-center justify-between border-b border-slate-800 pb-2.5">
+              <h4 className="font-bold text-rose-300 text-sm flex items-center gap-2">
+                <Trash2 className="w-4 h-4" />
+                <span>Hapus Akun Pengguna</span>
+              </h4>
+              <button
+                type="button"
+                onClick={() => setPendingDeleteUser(null)}
+                className="text-slate-400 hover:text-white"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <p className="text-xs text-slate-300 leading-relaxed">
+              Apakah Anda yakin ingin menghapus akun <b className="text-white">{pendingDeleteUser.name}</b> (<span className="font-mono text-cyan-400">@{pendingDeleteUser.username}</span>)? Akses login pengguna ini akan dicabut permanen.
+            </p>
+            <div className="flex justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setPendingDeleteUser(null)}
+                className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-semibold"
+              >
+                Batal
+              </button>
+              <button
+                type="button"
+                onClick={confirmDeleteUser}
+                className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold"
+              >
+                Ya, Hapus Akun
+              </button>
             </div>
           </div>
         </div>

@@ -21,21 +21,25 @@ export const ChangePasswordModal: React.FC<ChangePasswordModalProps> = ({
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (oldPassword !== currentUser.password) {
+    const currentStoredPass = String(currentUser.password ?? '').trim();
+    const cleanOld = oldPassword.trim();
+    const cleanNew = newPassword.trim();
+    const cleanConfirm = confirmPassword.trim();
+
+    if (oldPassword !== String(currentUser.password ?? '') && cleanOld !== currentStoredPass) {
       setError('Password lama yang Anda masukkan salah!');
       return;
     }
-    if (newPassword.length < 4) {
+    if (cleanNew.length < 4) {
       setError('Password baru minimal 4 karakter.');
       return;
     }
-    if (newPassword !== confirmPassword) {
+    if (cleanNew !== cleanConfirm) {
       setError('Konfirmasi password baru tidak cocok!');
       return;
     }
 
-    onSaveNewPassword(currentUser.id, newPassword);
-    alert('Password akun Anda berhasil diganti!');
+    onSaveNewPassword(currentUser.id, cleanNew);
     onClose();
   };
 

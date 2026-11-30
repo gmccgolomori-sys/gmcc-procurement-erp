@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { GoodsReceipt, Vendor, UserAccount } from '../types/procurement';
 import { getStoredBankAccounts } from '../utils/procurementStorage';
+import { previewNextDocumentNumber, allocateDocumentNumber, recordUsedDocumentNumber } from '../utils/documentNumbering';
 import { 
   DollarSign, 
   Search, 
@@ -200,11 +201,17 @@ export const ApAgingView: React.FC<ApAgingViewProps> = ({
     e.preventDefault();
     if (!payingGrn) return;
 
+    const existingRefs = grns.map(g => g.paymentReference);
+    const finalPaymentRef = paymentReferenceNo.trim()
+      ? paymentReferenceNo.trim()
+      : allocateDocumentNumber('TRF', existingRefs);
+    recordUsedDocumentNumber('TRF', finalPaymentRef);
+
     const updatedGrn: GoodsReceipt = {
       ...payingGrn,
       paymentStatus: 'PAID',
       paidDate: paymentDate,
-      paymentReference: paymentReferenceNo || `TRF/GMCC/${new Date().getFullYear()}/${Math.floor(1000 + Math.random() * 9000)}`,
+      paymentReference: finalPaymentRef,
       paymentProofImage: paymentProofImage || undefined,
       notes: `${payingGrn.notes ? payingGrn.notes + ' • ' : ''}Lunas via ${paymentAccount} tgl ${paymentDate} (${paymentProofNotes || 'Pelunasan Hutang Dagang'})`
     };
@@ -657,7 +664,7 @@ export const ApAgingView: React.FC<ApAgingViewProps> = ({
                             <button
                               onClick={() => {
                                 setPayingGrn(g);
-                                setPaymentReferenceNo(`TRF/GMCC/${new Date().getFullYear()}/${Math.floor(1000 + Math.random() * 9000)}`);
+                                setPaymentReferenceNo(previewNextDocumentNumber('TRF', grns.map(item => item.paymentReference)));
                               }}
                               className="px-3 py-1.5 rounded-xl bg-gradient-to-r from-amber-600 to-amber-500 hover:from-amber-500 hover:to-amber-400 text-slate-950 font-bold text-xs inline-flex items-center gap-1 shadow-sm transition-all"
                             >

@@ -51,8 +51,15 @@ import {
   saveStoredGitHubConfig, 
   getStoredAuthUser, 
   saveStoredAuthUser, 
-  resetUsersToDefault
+  resetUsersToDefault,
+  markUserDeleted,
+  normalizeUserAccount,
+  STORAGE_KEYS
 } from './utils/procurementStorage';
+import {
+  ensureUniqueDocumentNumber,
+  recordUsedDocumentNumber
+} from './utils/documentNumbering';
 import { Navbar } from './components/Navbar';
 import { Sidebar, ActiveTab } from './components/Sidebar';
 import { LoginScreen } from './components/LoginScreen';
@@ -121,7 +128,8 @@ export default function App() {
   // Current User: fallback to Admin only in AI Studio right-hand preview; web requires explicit login
   const [currentUser, setCurrentUser] = useState<UserAccount>(() => {
     const saved = getStoredAuthUser();
-    if (saved && users.some(u => u.id === saved.id)) return saved;
+    const matched = saved ? users.find(u => u.id === saved.id && u.status !== 'INACTIVE') : undefined;
+    if (matched) return matched;
     const defaultUser = users.find(u => u.username === 'admin') || users[0] || getStoredUsers()[0];
     if (isEmbeddedStudioPreview()) {
       saveStoredAuthUser(defaultUser);
@@ -139,11 +147,24 @@ export default function App() {
         return true;
       }
       const saved = getStoredAuthUser();
-      return Boolean(saved && users.some(u => u.id === saved.id));
+      return Boolean(saved && users.some(u => u.id === saved.id && u.status !== 'INACTIVE'));
     } catch {
       return false;
     }
   });
+
+  // Cross-tab synchronization for user accounts so newly added/edited users work immediately in other tabs
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const handleStorageSync = (e: StorageEvent) => {
+      if (e.key === STORAGE_KEYS.USERS) {
+        const freshUsers = getStoredUsers();
+        setUsers(freshUsers);
+      }
+    };
+    window.addEventListener('storage', handleStorageSync);
+    return () => window.removeEventListener('storage', handleStorageSync);
+  }, []);
 
   // Active navigation tab
   const [activeTab, setActiveTab] = useState<ActiveTab>('dashboard');
@@ -166,10 +187,19 @@ export default function App() {
         window.localStorage.removeItem('gmcc_erp_logged_out');
       }
     } catch {}
-    setCurrentUser(user);
+    const nowLabel = new Date().toLocaleString('id-ID', { hour12: false }) + ' WITA';
+    const loggedInUser = normalizeUserAccount({ ...user, lastLogin: nowLabel });
+    const latestUsers = getStoredUsers();
+    const existsInLatest = latestUsers.some(u => u.id === loggedInUser.id);
+    const updatedUsers = existsInLatest
+      ? latestUsers.map(u => u.id === loggedInUser.id ? loggedInUser : u)
+      : [...latestUsers, loggedInUser];
+    setUsers(updatedUsers);
+    saveStoredUsers(updatedUsers);
+    setCurrentUser(loggedInUser);
     setIsAuthenticated(true);
     setActiveTab('dashboard');
-    saveStoredAuthUser(user);
+    saveStoredAuthUser(loggedInUser);
   };
 
   // Logout handler (Direct logout without window.confirm so it works reliably inside iframes)
@@ -228,7 +258,9 @@ export default function App() {
 
   // PR & PO Handlers
   const handleSavePR = (newPR: PurchaseRequisition) => {
-    const updated = [newPR, ...prs];
+    const finalPrNumber = ensureUniqueDocumentNumber('PR', newPR.prNumber, prs.map(p => p.prNumber));
+    const safePR: PurchaseRequisition = { ...newPR, prNumber: finalPrNumber };
+    const updated = [safePR, ...prs];
     setPrs(updated);
     saveStoredPRs(updated);
 
@@ -238,7 +270,7 @@ export default function App() {
       username: currentUser.username,
       module: 'Requisitions',
       action: 'CREATE_PR',
-      details: `Membuat PR ${newPR.prNumber} senilai Rp ${newPR.subtotalEstimated.toLocaleString('id-ID')}`
+      details: `Membuat PR ${safePR.prNumber} senilai Rp ${safePR.subtotalEstimated.toLocaleString('id-ID')}`
     };
     const updatedLogs = [log, ...auditLogs];
     setAuditLogs(updatedLogs);
@@ -283,6 +315,9 @@ export default function App() {
 
   const handleDeletePR = (prId: string) => {
     const targetPr = prs.find(p => p.id === prId);
+    if (targetPr?.prNumber) {
+      recordUsedDocumentNumber('PR', targetPr.prNumber);
+    }
     const updated = prs.filter(p => p.id !== prId);
     setPrs(updated);
     saveStoredPRs(updated);
@@ -301,7 +336,9 @@ export default function App() {
   };
 
   const handleCreatePOFromApprovedPR = (newPO: PurchaseOrder) => {
-    const updatedPos = [newPO, ...pos];
+    const finalPoNumber = ensureUniqueDocumentNumber('PO', newPO.poNumber, pos.map(p => p.poNumber));
+    const safePO: PurchaseOrder = { ...newPO, poNumber: finalPoNumber };
+    const updatedPos = [safePO, ...pos];
     setPos(updatedPos);
     saveStoredPOs(updatedPos);
 
@@ -311,7 +348,7 @@ export default function App() {
       username: currentUser.username,
       module: 'Purchase Orders',
       action: 'ISSUE_PO',
-      details: `Menerbitkan Surat Pesanan resmi ${newPO.poNumber} untuk ${newPO.vendorName}`
+      details: `Menerbitkan Surat Pesanan resmi ${safePO.poNumber} untuk ${safePO.vendorName}`
     };
     const updatedLogs = [log, ...auditLogs];
     setAuditLogs(updatedLogs);
@@ -325,7 +362,13 @@ export default function App() {
   };
 
   const handleSaveGRN = (newGRN: GoodsReceipt, updatedPO: PurchaseOrder) => {
-    const updatedGrns = [newGRN, ...grns];
+    const finalGrnNumber = ensureUniqueDocumentNumber('GRN', newGRN.grnNumber, grns.map(g => g.grnNumber));
+    const safeGRN: GoodsReceipt = { ...newGRN, grnNumber: finalGrnNumber };
+    if (safeGRN.deliveryOrderNumber) recordUsedDocumentNumber('DO', safeGRN.deliveryOrderNumber);
+    if (safeGRN.receiptProofNumber) recordUsedDocumentNumber('NOTA', safeGRN.receiptProofNumber);
+    if (safeGRN.invoiceNumber) recordUsedDocumentNumber('VENDOR_INV', safeGRN.invoiceNumber);
+
+    const updatedGrns = [safeGRN, ...grns];
     setGrns(updatedGrns);
     saveStoredGRNs(updatedGrns);
 
@@ -339,7 +382,7 @@ export default function App() {
       username: currentUser.username,
       module: 'Goods Receiving',
       action: 'RECEIVE_GOODS',
-      details: `Menerbitkan GRN ${newGRN.grnNumber} untuk ${updatedPO.poNumber}`
+      details: `Menerbitkan GRN ${safeGRN.grnNumber} untuk ${updatedPO.poNumber}`
     };
     const updatedLogs = [log, ...auditLogs];
     setAuditLogs(updatedLogs);
@@ -365,32 +408,46 @@ export default function App() {
   };
 
   const handleAddVendor = (newVendor: Vendor) => {
-    const updated = [newVendor, ...vendors];
+    const finalCode = ensureUniqueDocumentNumber('VND', newVendor.code, vendors.map(v => v.code));
+    const safeVendor = { ...newVendor, code: finalCode };
+    const updated = [safeVendor, ...vendors];
     setVendors(updated);
     saveStoredVendors(updated);
   };
 
   const handleEditVendor = (updatedVendor: Vendor) => {
+    if (updatedVendor.code) recordUsedDocumentNumber('VND', updatedVendor.code);
     const updated = vendors.map(v => v.id === updatedVendor.id ? updatedVendor : v);
     setVendors(updated);
     saveStoredVendors(updated);
   };
 
   const handleDeleteVendor = (vendorId: string) => {
+    const target = vendors.find(v => v.id === vendorId);
+    if (target?.code) recordUsedDocumentNumber('VND', target.code);
     const updated = vendors.filter(v => v.id !== vendorId);
     setVendors(updated);
     saveStoredVendors(updated);
   };
 
   const handleAddItem = (newItem: MasterItem) => {
-    const updated = [newItem, ...items];
+    const finalSku = ensureUniqueDocumentNumber('ITM', newItem.sku, items.map(i => i.sku));
+    const safeItem = { ...newItem, sku: finalSku };
+    const updated = [safeItem, ...items];
     setItems(updated);
     saveStoredItems(updated);
   };
 
   const handleBatchAddItems = (newItems: MasterItem[]) => {
     const existingNames = new Set(items.map(i => i.name.toLowerCase().trim()));
-    const filteredNew = newItems.filter(i => !existingNames.has(i.name.toLowerCase().trim()));
+    const existingSkus = items.map(i => i.sku);
+    const filteredNew = newItems
+      .filter(i => !existingNames.has(i.name.toLowerCase().trim()))
+      .map(i => {
+        const uniqueSku = ensureUniqueDocumentNumber('ITM', i.sku, existingSkus);
+        existingSkus.push(uniqueSku);
+        return { ...i, sku: uniqueSku };
+      });
     const updated = [...filteredNew, ...items];
     setItems(updated);
     saveStoredItems(updated);
@@ -409,6 +466,7 @@ export default function App() {
   };
 
   const handleEditItem = (updatedItem: MasterItem) => {
+    if (updatedItem.sku) recordUsedDocumentNumber('ITM', updatedItem.sku);
     const updated = items.map(i => i.id === updatedItem.id ? updatedItem : i);
     setItems(updated);
     saveStoredItems(updated);
@@ -417,9 +475,10 @@ export default function App() {
   const handleDeleteItem = (itemId: string) => {
     // Requestor is strictly forbidden from deleting items
     if (currentUser.role === 'REQUESTOR') {
-      alert('Akses Ditolak: Requestor hanya berhak melihat dan mengisi katalog barang, tidak dapat menghapus item.');
       return;
     }
+    const target = items.find(i => i.id === itemId);
+    if (target?.sku) recordUsedDocumentNumber('ITM', target.sku);
     const updated = items.filter(i => i.id !== itemId);
     setItems(updated);
     saveStoredItems(updated);
@@ -446,18 +505,23 @@ export default function App() {
 
   // Cost Center CRUD
   const handleAddCostCenter = (newCc: CostCenter) => {
-    const updated = [...costCenters, newCc];
+    const finalCode = ensureUniqueDocumentNumber('CC', newCc.code, costCenters.map(c => c.code));
+    const safeCc = { ...newCc, code: finalCode };
+    const updated = [...costCenters, safeCc];
     setCostCenters(updated);
     saveStoredCostCenters(updated);
   };
 
   const handleEditCostCenter = (updatedCc: CostCenter) => {
+    if (updatedCc.code) recordUsedDocumentNumber('CC', updatedCc.code);
     const updated = costCenters.map(c => c.id === updatedCc.id ? updatedCc : c);
     setCostCenters(updated);
     saveStoredCostCenters(updated);
   };
 
   const handleDeleteCostCenter = (ccId: string) => {
+    const target = costCenters.find(c => c.id === ccId);
+    if (target?.code) recordUsedDocumentNumber('CC', target.code);
     const updated = costCenters.filter(c => c.id !== ccId);
     setCostCenters(updated);
     saveStoredCostCenters(updated);
@@ -465,18 +529,23 @@ export default function App() {
 
   // Chart of Accounts (COA) CRUD
   const handleAddCoa = (newCoa: ChartOfAccount) => {
-    const updated = [...coas, newCoa];
+    const finalCode = ensureUniqueDocumentNumber('COA', newCoa.code, coas.map(c => c.code));
+    const safeCoa = { ...newCoa, code: finalCode };
+    const updated = [...coas, safeCoa];
     setCoas(updated);
     saveStoredCOAs(updated);
   };
 
   const handleEditCoa = (updatedCoa: ChartOfAccount) => {
+    if (updatedCoa.code) recordUsedDocumentNumber('COA', updatedCoa.code);
     const updated = coas.map(c => c.id === updatedCoa.id ? updatedCoa : c);
     setCoas(updated);
     saveStoredCOAs(updated);
   };
 
   const handleDeleteCoa = (coaId: string) => {
+    const target = coas.find(c => c.id === coaId);
+    if (target?.code) recordUsedDocumentNumber('COA', target.code);
     const updated = coas.filter(c => c.id !== coaId);
     setCoas(updated);
     saveStoredCOAs(updated);
@@ -484,22 +553,25 @@ export default function App() {
 
   // User Management CRUD
   const handleAddUser = (newUser: UserAccount) => {
-    const updated = [...users, newUser];
+    const normalized = normalizeUserAccount(newUser);
+    const updated = [...users, normalized];
     setUsers(updated);
     saveStoredUsers(updated);
   };
 
   const handleEditUser = (updatedUser: UserAccount) => {
-    const updated = users.map(u => u.id === updatedUser.id ? updatedUser : u);
+    const normalized = normalizeUserAccount(updatedUser);
+    const updated = users.map(u => u.id === normalized.id ? normalized : u);
     setUsers(updated);
     saveStoredUsers(updated);
-    if (currentUser.id === updatedUser.id) {
-      setCurrentUser(updatedUser);
-      saveStoredAuthUser(updatedUser);
+    if (currentUser.id === normalized.id) {
+      setCurrentUser(normalized);
+      saveStoredAuthUser(normalized);
     }
   };
 
   const handleDeleteUser = (userId: string) => {
+    markUserDeleted(userId);
     const updated = users.filter(u => u.id !== userId);
     setUsers(updated);
     saveStoredUsers(updated);
@@ -507,18 +579,23 @@ export default function App() {
 
   // Recipe Cost Center CRUD
   const handleAddRecipe = (newRecipe: RecipeCostRecord) => {
-    const updated = [newRecipe, ...recipes];
+    const finalCode = ensureUniqueDocumentNumber('RCP', newRecipe.recipeCode, recipes.map(r => r.recipeCode));
+    const safeRecipe = { ...newRecipe, recipeCode: finalCode };
+    const updated = [safeRecipe, ...recipes];
     setRecipes(updated);
     saveStoredRecipes(updated);
   };
 
   const handleEditRecipe = (updatedRecipe: RecipeCostRecord) => {
+    if (updatedRecipe.recipeCode) recordUsedDocumentNumber('RCP', updatedRecipe.recipeCode);
     const updated = recipes.map(r => r.id === updatedRecipe.id ? updatedRecipe : r);
     setRecipes(updated);
     saveStoredRecipes(updated);
   };
 
   const handleDeleteRecipe = (recipeId: string) => {
+    const target = recipes.find(r => r.id === recipeId);
+    if (target?.recipeCode) recordUsedDocumentNumber('RCP', target.recipeCode);
     const updated = recipes.filter(r => r.id !== recipeId);
     setRecipes(updated);
     saveStoredRecipes(updated);
@@ -526,6 +603,9 @@ export default function App() {
 
   // Petty Cash & Settlement CRUD
   const handleSavePettyCashPeriod = (updatedPeriod: PettyCashSettlementPeriod) => {
+    if (updatedPeriod.itdcInvoiceNumber) {
+      recordUsedDocumentNumber('ITDC_INV', updatedPeriod.itdcInvoiceNumber);
+    }
     const exists = pettyCashPeriods.some(p => p.id === updatedPeriod.id);
     const updated = exists 
       ? pettyCashPeriods.map(p => p.id === updatedPeriod.id ? updatedPeriod : p)
@@ -536,9 +616,16 @@ export default function App() {
 
   const handleDeletePettyCashPeriod = (periodId: string) => {
     if (pettyCashPeriods.length <= 1) {
-      alert('Minimal harus ada 1 periode / file kas kecil.');
       return;
     }
+    const target = pettyCashPeriods.find(p => p.id === periodId);
+    if (target?.itdcInvoiceNumber) {
+      recordUsedDocumentNumber('ITDC_INV', target.itdcInvoiceNumber);
+    }
+    (target?.items || []).forEach(it => {
+      if (it.receiptNumber) recordUsedDocumentNumber('NOTA', it.receiptNumber);
+      if (it.jvNumber) recordUsedDocumentNumber('JV', it.jvNumber);
+    });
     const updated = pettyCashPeriods.filter(p => p.id !== periodId);
     setPettyCashPeriods(updated);
     saveStoredPettyCashPeriods(updated);
@@ -546,31 +633,47 @@ export default function App() {
 
   const handleSaveBillingFile = (newFile: PettyCashBillingFile) => {
     const exists = billingFiles.some(f => f.id === newFile.id);
+    let safeFile = newFile;
+    if (!exists) {
+      const finalFileNo = ensureUniqueDocumentNumber('BILLING', newFile.fileNumber, billingFiles.map(f => f.fileNumber));
+      safeFile = { ...newFile, fileNumber: finalFileNo };
+    } else if (newFile.fileNumber) {
+      recordUsedDocumentNumber('BILLING', newFile.fileNumber);
+    }
+    if (safeFile.itdcInvoiceNumber) {
+      recordUsedDocumentNumber('ITDC_INV', safeFile.itdcInvoiceNumber);
+    }
     const updated = exists 
-      ? billingFiles.map(f => f.id === newFile.id ? newFile : f)
-      : [newFile, ...billingFiles];
+      ? billingFiles.map(f => f.id === safeFile.id ? safeFile : f)
+      : [safeFile, ...billingFiles];
     setBillingFiles(updated);
     saveStoredBillingFiles(updated);
   };
 
   const handleUpdateBillingFile = (updatedFile: PettyCashBillingFile) => {
+    if (updatedFile.fileNumber) recordUsedDocumentNumber('BILLING', updatedFile.fileNumber);
+    if (updatedFile.itdcInvoiceNumber) recordUsedDocumentNumber('ITDC_INV', updatedFile.itdcInvoiceNumber);
     const updated = billingFiles.map(f => f.id === updatedFile.id ? updatedFile : f);
     setBillingFiles(updated);
     saveStoredBillingFiles(updated);
   };
 
   const handleDeleteBillingFile = (fileId: string) => {
+    const target = billingFiles.find(f => f.id === fileId);
+    if (target?.fileNumber) recordUsedDocumentNumber('BILLING', target.fileNumber);
+    if (target?.itdcInvoiceNumber) recordUsedDocumentNumber('ITDC_INV', target.itdcInvoiceNumber);
     const updated = billingFiles.filter(f => f.id !== fileId);
     setBillingFiles(updated);
     saveStoredBillingFiles(updated);
   };
 
   const handleUpdateUserPassword = (userId: string, newPassword: string) => {
-    const updated = users.map(u => u.id === userId ? { ...u, password: newPassword } : u);
+    const cleanPass = String(newPassword ?? '').trim();
+    const updated = users.map(u => u.id === userId ? normalizeUserAccount({ ...u, password: cleanPass }) : u);
     setUsers(updated);
     saveStoredUsers(updated);
     if (currentUser.id === userId) {
-      const updatedCurr = { ...currentUser, password: newPassword };
+      const updatedCurr = normalizeUserAccount({ ...currentUser, password: cleanPass });
       setCurrentUser(updatedCurr);
       saveStoredAuthUser(updatedCurr);
     }
@@ -764,6 +867,7 @@ export default function App() {
           {activeTab === 'pr-create' && (
             <RequisitionCreateView
               currentUser={currentUser}
+              prs={prs}
               vendors={vendors}
               items={items}
               departments={departments}
@@ -791,6 +895,7 @@ export default function App() {
           {activeTab === 'approval-center' && (
             <ApprovalCenterView
               prs={prs}
+              pos={pos}
               currentUser={currentUser}
               allUsers={users}
               onUpdatePRStatus={handleUpdatePRStatus}

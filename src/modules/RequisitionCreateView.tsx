@@ -15,6 +15,10 @@ import {
   getItemLinkedCoas,
   MAX_PR_LIMIT
 } from '../types/procurement';
+import {
+  previewNextDocumentNumber,
+  allocateDocumentNumber
+} from '../utils/documentNumbering';
 import { 
   FileText, 
   Plus, 
@@ -36,6 +40,7 @@ import {
 
 interface RequisitionCreateViewProps {
   currentUser: UserAccount;
+  prs?: PurchaseRequisition[];
   vendors: Vendor[];
   items: MasterItem[];
   departments: Department[];
@@ -47,6 +52,7 @@ interface RequisitionCreateViewProps {
 
 export const RequisitionCreateView: React.FC<RequisitionCreateViewProps> = ({
   currentUser,
+  prs = [],
   vendors,
   items,
   departments,
@@ -64,7 +70,11 @@ export const RequisitionCreateView: React.FC<RequisitionCreateViewProps> = ({
     }).format(num);
   };
 
-  const autoPrNumber = `PR/GMCC/2026/10/${Math.floor(100 + Math.random() * 900)}`;
+  // Preview next sequential single-use PR number (stable across re-renders; only consumed on submit)
+  const autoPrNumber = useMemo(
+    () => previewNextDocumentNumber('PR', prs.map(p => p.prNumber)),
+    [prs]
+  );
 
   // Default COA from master data
   const defaultCoa = coas[0]?.name || 'BPP';
@@ -234,7 +244,7 @@ export const RequisitionCreateView: React.FC<RequisitionCreateViewProps> = ({
 
   const handleDeleteItemLine = (id: string) => {
     if (itemLines.length === 1) {
-      alert('Minimal harus ada 1 barang dalam pengajuan PR.');
+      setError('Minimal harus ada 1 barang dalam pengajuan PR.');
       return;
     }
     setItemLines(itemLines.filter(l => l.id !== id));
@@ -264,10 +274,11 @@ export const RequisitionCreateView: React.FC<RequisitionCreateViewProps> = ({
     }
 
     const coaMatch = coas.find(c => c.name === selectedCoaName);
+    const allocatedPrNumber = allocateDocumentNumber('PR', prs.map(p => p.prNumber));
 
     const newPR: PurchaseRequisition = {
       id: `pr-${Date.now()}`,
-      prNumber: autoPrNumber,
+      prNumber: allocatedPrNumber,
       requestDate: new Date().toISOString().split('T')[0],
       requiredDate,
       requesterId: currentUser.id,
@@ -290,7 +301,6 @@ export const RequisitionCreateView: React.FC<RequisitionCreateViewProps> = ({
     };
 
     onSavePR(newPR);
-    alert(`Pengajuan Purchase Requisition ${autoPrNumber} dengan COA "${selectedCoaName}" berhasil dibuat dan diteruskan ke Purchasing!`);
     onNavigateToList();
   };
 

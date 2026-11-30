@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { GoodsReceipt, GoodsReceiptItem, PurchaseOrder, UserAccount, Vendor, isStrictBppCoa, isEventCoa, OutletDestination, ReceiptProofItem } from '../types/procurement';
 import { OfficialGrnModal } from '../components/OfficialGrnModal';
 import { generateReceiptSvg } from '../data/pettyCashMock';
+import { previewNextDocumentNumber, allocateDocumentNumber } from '../utils/documentNumbering';
 import { 
   Truck, 
   Search, 
@@ -197,8 +198,8 @@ export const GoodsReceivingView: React.FC<GoodsReceivingViewProps> = ({
     }
 
     setTargetPoForReceiving(po);
-    const doNum = `DO/${po.vendorName.substring(0, 4).toUpperCase()}/${new Date().getFullYear()}/${Math.floor(1000 + Math.random() * 9000)}`;
-    const notaNum = `NOTA/${po.vendorName.substring(0, 4).toUpperCase()}/${Math.floor(1000 + Math.random() * 9000)}`;
+    const doNum = previewNextDocumentNumber('DO', grns.map(g => g.deliveryOrderNumber));
+    const notaNum = previewNextDocumentNumber('NOTA', grns.map(g => g.receiptProofNumber));
     const todayStr = new Date().toLocaleDateString('id-ID');
     
     setDeliveryOrderNumber(doNum);
@@ -233,7 +234,7 @@ export const GoodsReceivingView: React.FC<GoodsReceivingViewProps> = ({
     const targetDueDate = new Date();
     targetDueDate.setDate(targetDueDate.getDate() + 30);
     setCustomDueDate(targetDueDate.toISOString().split('T')[0]);
-    setVendorInvoiceNo(`INV/${po.vendorName.substring(0, 4).toUpperCase()}/${new Date().getFullYear()}/${Math.floor(100 + Math.random() * 900)}`);
+    setVendorInvoiceNo(previewNextDocumentNumber('VENDOR_INV', grns.map(g => g.invoiceNumber)));
 
     // Pre-populate items with audit fields
     const initialItems: GoodsReceiptItem[] = po.items.map((it) => {
@@ -420,7 +421,7 @@ export const GoodsReceivingView: React.FC<GoodsReceivingViewProps> = ({
     );
 
     const nowStr = new Date().toLocaleString('id-ID', { hour12: false });
-    const grnNumber = `GRN/GMCC/2026/10/${Math.floor(100 + Math.random() * 900)}`;
+    const grnNumber = allocateDocumentNumber('GRN', grns.map(g => g.grnNumber));
 
     const finalProofImage = receiptProofImage || generateReceiptSvg(
       targetPoForReceiving.vendorName,

@@ -11,6 +11,7 @@ import {
   formatItdcInvoiceNumber
 } from '../types/procurement';
 import { SAMPLE_SIGNATURES } from '../data/procurementMock';
+import { previewNextDocumentNumber } from '../utils/documentNumbering';
 import { 
   Scale, 
   ShieldCheck, 
@@ -1381,7 +1382,7 @@ export const PettyCashReconciliationView: React.FC<PettyCashReconciliationViewPr
                 </label>
                 <button
                   type="button"
-                  onClick={() => setNewItdcInvoiceInput(formatItdcInvoiceNumber(selectedYear || new Date().getFullYear(), selectedMonth || new Date().getMonth() + 1, (pettyCashPeriods?.length || 0) + 1))}
+                  onClick={() => setNewItdcInvoiceInput(previewNextDocumentNumber('ITDC_INV', (pettyCashPeriods || []).map(p => p.itdcInvoiceNumber), { year: selectedYear || new Date().getFullYear(), month: selectedMonth || new Date().getMonth() + 1 }))}
                   className="px-2.5 py-0.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[10px] font-bold"
                 >
                   Auto
