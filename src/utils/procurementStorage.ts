@@ -13,7 +13,8 @@ import {
   GitHubSyncConfig,
   PettyCashSettlementPeriod,
   CompanyBankAccount,
-  PettyCashBillingFile
+  PettyCashBillingFile,
+  ApAgingEntry
 } from '../types/procurement';
 import { 
   INITIAL_USERS, 
@@ -53,7 +54,8 @@ export const STORAGE_KEYS = {
   RECIPES: 'gmcc_erp_recipes_v3',
   PETTY_CASH: 'gmcc_erp_petty_cash_v8', // Transaksi petty cash dimulai dari nol
   BANK_ACCOUNTS: 'gmcc_erp_bank_accounts_v1',
-  BILLING_FILES: 'gmcc_erp_billing_files_v3'
+  BILLING_FILES: 'gmcc_erp_billing_files_v3',
+  AP_ENTRIES: 'gmcc_erp_ap_entries_v1'
 };
 
 const KEYS = STORAGE_KEYS;
@@ -449,6 +451,30 @@ export const saveStoredBillingFiles = (data: PettyCashBillingFile[]) => {
   return safeSet(KEYS.BILLING_FILES, JSON.stringify(lean));
 };
 
+export const getStoredApEntries = (): ApAgingEntry[] => {
+  const list = getOrInit<ApAgingEntry[]>(KEYS.AP_ENTRIES, []);
+  if (!Array.isArray(list)) return [];
+  return list.map(entry => ({
+    ...entry,
+    transactionDate: sanitizeDateString(entry.transactionDate) || entry.transactionDate,
+    dueDate: entry.dueDate ? sanitizeDateString(entry.dueDate) : entry.dueDate,
+    settledDate: entry.settledDate ? sanitizeDateString(entry.settledDate) : entry.settledDate,
+    proofImage: entry.proofImage ? repairSvgDataUrl(entry.proofImage) : entry.proofImage,
+    settlementProofImage: entry.settlementProofImage ? repairSvgDataUrl(entry.settlementProofImage) : entry.settlementProofImage
+  }));
+};
+
+export const saveStoredApEntries = (data: ApAgingEntry[]): boolean => {
+  if (safeSet(KEYS.AP_ENTRIES, JSON.stringify(data))) return true;
+  const compacted = data.map(entry => ({
+    ...entry,
+    proofImage: entry.proofImage && entry.proofImage.length > 80000 ? undefined : entry.proofImage,
+    settlementProofImage:
+      entry.settlementProofImage && entry.settlementProofImage.length > 80000 ? undefined : entry.settlementProofImage
+  }));
+  return safeSet(KEYS.AP_ENTRIES, JSON.stringify(compacted));
+};
+
 /**
  * Resets ONLY Purchasing (PR, PO), Receiving (GRN), and Petty Cash (Settlement + Billing Files)
  * back to zero along with their transaction document counters, while strictly protecting
@@ -477,6 +503,7 @@ export const purgeAllTransactionDummyData = () => {
   saveStoredGRNs([]);
   saveStoredPettyCashPeriods([createFreshEmptyPettyCashPeriod()]);
   saveStoredBillingFiles([]);
+  saveStoredApEntries([]);
   saveStoredFoodFlash([]);
   saveStoredAuditLogs([]);
   resetTransactionDocumentSequences();

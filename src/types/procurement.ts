@@ -559,6 +559,41 @@ export interface GoodsReceipt {
   paymentSourceBank?: string; // Rekening sumber bank GMCC
 }
 
+export type ApEntryType = 'ADVANCE_KARYAWAN' | 'VENDOR_ADVANCE' | 'VENDOR_TALANGAN';
+
+export interface ApAgingEntry {
+  id: string;
+  entryNumber: string; // e.g. ADV/GMCC/2026/11/001 atau TLG/GMCC/2026/11/001
+  entryType: ApEntryType;
+  partnerType: 'EMPLOYEE' | 'VENDOR';
+  partnerName: string; // Rekanan: Nama Karyawan (untuk Advance) atau Nama Vendor (untuk Vendor Talangan)
+  partnerId?: string;
+  relatedVendorName?: string; // Opsional: Vendor terkait jika ditalangi oleh karyawan
+  coveredByName?: string; // Opsional: Nama staf / pihak yang menalangi pembayaran
+  transactionDate: string; // YYYY-MM-DD
+  dueDate?: string; // YYYY-MM-DD (batas pertanggungjawaban advance / jatuh tempo)
+  coaName: string; // e.g. Perjalanan Dinas, BPP, NON BPP, dll.
+  coaCode?: string;
+  costCenterName?: string;
+  department?: string;
+  expenseCategory: 'BIAYA_ADVANCE' | 'TALANGAN_VENDOR' | 'HUTANG_TALANGAN';
+  amount: number; // Nominal absolut (> 0)
+  signedAmount: number; // Nilai bertanda di AP Aging: minus (-amount) untuk Advance/Talangan Vendor, plus (+amount) untuk Hutang Talangan
+  description: string;
+  sourceBank?: string;
+  proofNumber?: string;
+  proofImage?: string;
+  status: 'OPEN' | 'SETTLED';
+  settledDate?: string;
+  settlementReference?: string;
+  settlementNotes?: string;
+  settlementProofImage?: string;
+  settledBy?: string;
+  createdBy: string;
+  createdAt: string;
+  updatedAt?: string;
+}
+
 // Master Rekening Kas & Bank GMCC (untuk sumber dana pelunasan hutang)
 export interface CompanyBankAccount {
   id: string;

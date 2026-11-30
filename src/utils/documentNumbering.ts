@@ -21,6 +21,8 @@ export type DocumentSequenceType =
   | 'DO'         // DO/GMCC/YYYY/MM/001
   | 'VENDOR_INV' // INV/GMCC/YYYY/MM/001
   | 'TRF'        // TRF/GMCC/YYYY/MM/001
+  | 'ADV'        // ADV/GMCC/YYYY/MM/001
+  | 'TLG'        // TLG/GMCC/YYYY/MM/001
   | 'RCP'        // RCP-001
   | 'ITM'        // ITM-001
   | 'VND'        // VND-001
@@ -102,7 +104,9 @@ const TRANSACTION_SEQUENCE_PREFIXES = [
   'NOTA:',
   'DO:',
   'VENDOR_INV:',
-  'TRF:'
+  'TRF:',
+  'ADV:',
+  'TLG:'
 ];
 
 /**
@@ -154,6 +158,8 @@ function getScopeKey(type: DocumentSequenceType, year: number, month: number): s
     case 'DO':
     case 'VENDOR_INV':
     case 'TRF':
+    case 'ADV':
+    case 'TLG':
       return `${type}:${year}-${mm}`;
     case 'RCP':
     case 'ITM':
@@ -195,6 +201,10 @@ export function formatDocumentNumber(
       return `INV/GMCC/${year}/${mm}/${seq3}`;
     case 'TRF':
       return `TRF/GMCC/${year}/${mm}/${seq3}`;
+    case 'ADV':
+      return `ADV/GMCC/${year}/${mm}/${seq3}`;
+    case 'TLG':
+      return `TLG/GMCC/${year}/${mm}/${seq3}`;
     case 'RCP':
       return `RCP-${seq3}`;
     case 'ITM':
@@ -232,6 +242,10 @@ function getExpectedPrefix(type: DocumentSequenceType, year: number, month: numb
       return `INV/GMCC/${year}/${mm}/`;
     case 'TRF':
       return `TRF/GMCC/${year}/${mm}/`;
+    case 'ADV':
+      return `ADV/GMCC/${year}/${mm}/`;
+    case 'TLG':
+      return `TLG/GMCC/${year}/${mm}/`;
     case 'RCP':
       return 'RCP-';
     case 'ITM':

@@ -23,6 +23,7 @@ import {
   writeBatch
 } from 'firebase/firestore';
 import {
+  ApAgingEntry,
   AuditLog,
   ChartOfAccount,
   CostCenter,
@@ -71,6 +72,7 @@ export type ErpCollectionType =
   | 'RECIPE'
   | 'PETTY_CASH'
   | 'BILLING_FILE'
+  | 'AP_ENTRY'
   | 'AUDIT_LOG'
   | 'DOC_SEQUENCE';
 
@@ -96,6 +98,7 @@ export interface CloudErpSnapshot {
   recipes?: RecipeCostRecord[];
   pettyCashPeriods?: PettyCashSettlementPeriod[];
   billingFiles?: PettyCashBillingFile[];
+  apEntries?: ApAgingEntry[];
   auditLogs?: AuditLog[];
   docSequences?: SequenceRegistry;
 }
@@ -114,6 +117,7 @@ export interface LocalErpBundle {
   recipes: RecipeCostRecord[];
   pettyCashPeriods: PettyCashSettlementPeriod[];
   billingFiles: PettyCashBillingFile[];
+  apEntries: ApAgingEntry[];
   auditLogs: AuditLog[];
   docSequences: SequenceRegistry;
 }
@@ -237,6 +241,26 @@ function prepareErpPayloadForFirestore(
     delete copy.receiptProofImages;
     if (Array.isArray(copy.receiptProofItems) && copy.receiptProofItems.length === 1) {
       delete copy.receiptProofItems;
+    }
+    return copy;
+  }
+
+  if (collectionType === 'AP_ENTRY') {
+    const copy: Record<string, unknown> = { ...clean };
+    if (typeof copy.proofImage === 'string') {
+      copy.proofImage = repairSvgDataUrl(copy.proofImage);
+    }
+    if (typeof copy.settlementProofImage === 'string') {
+      copy.settlementProofImage = repairSvgDataUrl(copy.settlementProofImage);
+    }
+    if (estimateJsonByteSize(copy) <= FIRESTORE_SAFE_PAYLOAD_BYTES) {
+      return copy;
+    }
+    if (typeof copy.settlementProofImage === 'string' && copy.settlementProofImage.length > 250_000) {
+      delete copy.settlementProofImage;
+    }
+    if (estimateJsonByteSize(copy) > FIRESTORE_SAFE_PAYLOAD_BYTES && typeof copy.proofImage === 'string' && copy.proofImage.length > 250_000) {
+      delete copy.proofImage;
     }
     return copy;
   }
@@ -1495,6 +1519,7 @@ export async function pushFullLocalBundleToCloud(
     ...bundle.recipes.map(r => ({ collectionType: 'RECIPE' as const, id: r.id, payload: r as unknown as Record<string, unknown> })),
     ...bundle.pettyCashPeriods.map(p => ({ collectionType: 'PETTY_CASH' as const, id: p.id, payload: p as unknown as Record<string, unknown> })),
     ...bundle.billingFiles.map(b => ({ collectionType: 'BILLING_FILE' as const, id: b.id, payload: b as unknown as Record<string, unknown> })),
+    ...(bundle.apEntries || []).map(a => ({ collectionType: 'AP_ENTRY' as const, id: a.id, payload: a as unknown as Record<string, unknown> })),
     ...bundle.auditLogs.slice(0, 100).map(a => ({ collectionType: 'AUDIT_LOG' as const, id: a.id, payload: a as unknown as Record<string, unknown> })),
     {
       collectionType: 'DOC_SEQUENCE' as const,
@@ -1659,6 +1684,7 @@ export function subscribeCloudErpDocuments(
         RECIPE: [],
         PETTY_CASH: [],
         BILLING_FILE: [],
+        AP_ENTRY: [],
         AUDIT_LOG: [],
         DOC_SEQUENCE: []
       };
@@ -1682,12 +1708,13 @@ export function subscribeCloudErpDocuments(
       if (grouped.FOOD_FLASH.length > 0) result.foodFlash = grouped.FOOD_FLASH as unknown as FoodFlashRecord[];
       if (grouped.AUDIT_LOG.length > 0) result.auditLogs = grouped.AUDIT_LOG as unknown as AuditLog[];
 
-      // Transactional collections (Purchasing, Receiving, Petty Cash): always emit even when empty ([])
+      // Transactional collections (Purchasing, Receiving, Petty Cash, AP Entries): always emit even when empty ([])
       // so deletions and resets to zero propagate cleanly to every connected browser/device.
       result.prs = grouped.PR as unknown as PurchaseRequisition[];
       result.pos = grouped.PO as unknown as PurchaseOrder[];
       result.grns = grouped.GRN as unknown as GoodsReceipt[];
       result.billingFiles = grouped.BILLING_FILE as unknown as PettyCashBillingFile[];
+      result.apEntries = grouped.AP_ENTRY as unknown as ApAgingEntry[];
       result.pettyCashPeriods =
         grouped.PETTY_CASH.length > 0
           ? (grouped.PETTY_CASH as unknown as PettyCashSettlementPeriod[])

@@ -15,6 +15,7 @@ import {
   RecipeCostRecord,
   PettyCashSettlementPeriod,
   PettyCashBillingFile,
+  ApAgingEntry,
   hasRestrictedModuleAccess,
   hasItAdminAccess
 } from './types/procurement';
@@ -45,6 +46,8 @@ import {
   saveStoredPettyCashPeriods, 
   getStoredBillingFiles,
   saveStoredBillingFiles,
+  getStoredApEntries,
+  saveStoredApEntries,
   getStoredAuditLogs, 
   saveStoredAuditLogs, 
   getStoredGitHubConfig, 
@@ -133,6 +136,7 @@ export default function App() {
   const [recipes, setRecipes] = useState<RecipeCostRecord[]>(() => getStoredRecipes());
   const [pettyCashPeriods, setPettyCashPeriods] = useState<PettyCashSettlementPeriod[]>(() => getStoredPettyCashPeriods());
   const [billingFiles, setBillingFiles] = useState<PettyCashBillingFile[]>(() => getStoredBillingFiles());
+  const [apEntries, setApEntries] = useState<ApAgingEntry[]>(() => getStoredApEntries());
   const [auditLogs, setAuditLogs] = useState<AuditLog[]>(() => getStoredAuditLogs());
   const [githubConfig, setGithubConfig] = useState<GitHubSyncConfig>(() => getStoredGitHubConfig());
 
@@ -288,6 +292,7 @@ export default function App() {
     recipes: getStoredRecipes(),
     pettyCashPeriods: getStoredPettyCashPeriods(),
     billingFiles: getStoredBillingFiles(),
+    apEntries: getStoredApEntries(),
     auditLogs: getStoredAuditLogs(),
     docSequences: getSequenceRegistrySnapshot()
   });
@@ -480,6 +485,27 @@ export default function App() {
                   }
                 });
                 saveStoredBillingFiles(merged);
+                return merged;
+              });
+            }
+            if (snap.apEntries) {
+              setApEntries(prev => {
+                const localMap = new Map(prev.map(a => [a.id, a]));
+                const cloudMap = new Map(snap.apEntries!.map(a => [a.id, a]));
+                const ids = new Set([...localMap.keys(), ...cloudMap.keys()]);
+                const merged: ApAgingEntry[] = [];
+                ids.forEach(id => {
+                  const loc = localMap.get(id);
+                  const cld = cloudMap.get(id);
+                  if (loc && isRecentlyWrittenLocally(`AP_ENTRY:${id}`, 20000)) {
+                    merged.push(loc);
+                  } else if (cld && !isRecentlyWrittenLocally(`AP_ENTRY_DEL:${id}`, 60000)) {
+                    merged.push(cld);
+                  } else if (loc && !cld && isRecentlyWrittenLocally(`AP_ENTRY:${id}`, 60000)) {
+                    merged.push(loc);
+                  }
+                });
+                saveStoredApEntries(merged);
                 return merged;
               });
             }
@@ -1307,6 +1333,107 @@ export default function App() {
     safeCloudSyncSequences();
   };
 
+  // AP Aging Advance Karyawan & Vendor Talangan CRUD
+  const handleAddApEntry = (newEntry: ApAgingEntry) => {
+    const seqType = newEntry.entryType === 'ADVANCE_KARYAWAN' ? 'ADV' : 'TLG';
+    const finalEntryNo = ensureUniqueDocumentNumber(
+      seqType,
+      newEntry.entryNumber,
+      apEntries.map(e => e.entryNumber)
+    );
+    const stampedEntry: ApAgingEntry = {
+      ...newEntry,
+      entryNumber: finalEntryNo,
+      updatedAt: new Date().toISOString()
+    };
+    markLocalWrite(`AP_ENTRY:${stampedEntry.id}`);
+    setApEntries(prev => {
+      const updated = [stampedEntry, ...prev];
+      saveStoredApEntries(updated);
+      return updated;
+    });
+    safeCloudSyncRecord('AP_ENTRY', stampedEntry.id, stampedEntry);
+    safeCloudSyncSequences();
+
+    const log: AuditLog = {
+      id: `log-${Date.now()}`,
+      timestamp: new Date().toLocaleString('id-ID', { hour12: false }) + ' WITA',
+      username: currentUser.username,
+      module: 'AP Aging',
+      action: stampedEntry.entryType === 'ADVANCE_KARYAWAN' ? 'CREATE_AP_ADVANCE' : 'CREATE_AP_TALANGAN',
+      details: `Menambahkan ${stampedEntry.entryNumber} (${stampedEntry.partnerName} • COA ${stampedEntry.coaName}) sebesar Rp ${stampedEntry.signedAmount.toLocaleString('id-ID')}`
+    };
+    setAuditLogs(prev => {
+      const updatedLogs = [log, ...prev];
+      saveStoredAuditLogs(updatedLogs);
+      return updatedLogs;
+    });
+    safeCloudSyncRecord('AUDIT_LOG', log.id, log);
+  };
+
+  const handleUpdateApEntry = (updatedEntry: ApAgingEntry) => {
+    const seqType = updatedEntry.entryType === 'ADVANCE_KARYAWAN' ? 'ADV' : 'TLG';
+    if (updatedEntry.entryNumber) recordUsedDocumentNumber(seqType, updatedEntry.entryNumber);
+    if (updatedEntry.settlementReference) recordUsedDocumentNumber('TRF', updatedEntry.settlementReference);
+    const stampedEntry: ApAgingEntry = {
+      ...updatedEntry,
+      updatedAt: new Date().toISOString()
+    };
+    markLocalWrite(`AP_ENTRY:${stampedEntry.id}`);
+    setApEntries(prev => {
+      const updated = prev.map(e => (e.id === stampedEntry.id ? stampedEntry : e));
+      saveStoredApEntries(updated);
+      return updated;
+    });
+    safeCloudSyncRecord('AP_ENTRY', stampedEntry.id, stampedEntry);
+    safeCloudSyncSequences();
+
+    const log: AuditLog = {
+      id: `log-${Date.now()}`,
+      timestamp: new Date().toLocaleString('id-ID', { hour12: false }) + ' WITA',
+      username: currentUser.username,
+      module: 'AP Aging',
+      action: stampedEntry.status === 'SETTLED' ? 'SETTLE_AP_ENTRY' : 'UPDATE_AP_ENTRY',
+      details: `Memperbarui ${stampedEntry.entryNumber} (${stampedEntry.partnerName}) — status ${stampedEntry.status}`
+    };
+    setAuditLogs(prev => {
+      const updatedLogs = [log, ...prev];
+      saveStoredAuditLogs(updatedLogs);
+      return updatedLogs;
+    });
+    safeCloudSyncRecord('AUDIT_LOG', log.id, log);
+  };
+
+  const handleDeleteApEntry = (entryId: string) => {
+    markLocalWrite(`AP_ENTRY_DEL:${entryId}`);
+    const target = apEntries.find(e => e.id === entryId);
+    if (target?.entryNumber) {
+      recordUsedDocumentNumber(target.entryType === 'ADVANCE_KARYAWAN' ? 'ADV' : 'TLG', target.entryNumber);
+    }
+    setApEntries(prev => {
+      const updated = prev.filter(e => e.id !== entryId);
+      saveStoredApEntries(updated);
+      return updated;
+    });
+    safeCloudDeleteRecord('AP_ENTRY', entryId);
+    safeCloudSyncSequences();
+
+    const log: AuditLog = {
+      id: `log-${Date.now()}`,
+      timestamp: new Date().toLocaleString('id-ID', { hour12: false }) + ' WITA',
+      username: currentUser.username,
+      module: 'AP Aging',
+      action: 'DELETE_AP_ENTRY',
+      details: `Menghapus entri AP ${target?.entryNumber || entryId} (${target?.partnerName || '-'})`
+    };
+    setAuditLogs(prev => {
+      const updatedLogs = [log, ...prev];
+      saveStoredAuditLogs(updatedLogs);
+      return updatedLogs;
+    });
+    safeCloudSyncRecord('AUDIT_LOG', log.id, log);
+  };
+
   const handleUpdateUserPassword = (userId: string, newPassword: string) => {
     const cleanPass = String(newPassword ?? '').trim();
     markLocalWrite(`USER:${userId}`);
@@ -1715,8 +1842,16 @@ export default function App() {
               <ApAgingView
                 grns={grns}
                 vendors={vendors}
+                users={users}
+                coas={coas}
+                costCenters={costCenters}
+                departments={departments}
+                apEntries={apEntries}
                 currentUser={currentUser}
                 onUpdateGRN={handleUpdateGRN}
+                onAddApEntry={handleAddApEntry}
+                onUpdateApEntry={handleUpdateApEntry}
+                onDeleteApEntry={handleDeleteApEntry}
               />
             ) : (
               <div className="p-8 rounded-2xl bg-slate-900 border border-slate-800 text-center max-w-lg mx-auto my-12 space-y-4 shadow-2xl">

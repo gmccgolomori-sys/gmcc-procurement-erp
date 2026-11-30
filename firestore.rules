@@ -76,6 +76,7 @@ service cloud.firestore {
         'RECIPE',
         'PETTY_CASH',
         'BILLING_FILE',
+        'AP_ENTRY',
         'AUDIT_LOG',
         'DOC_SEQUENCE'
       ];
