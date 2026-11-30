@@ -823,7 +823,7 @@ export const RequisitionCreateView: React.FC<RequisitionCreateViewProps> = ({
               <span>Formulir PR pemohon diajukan murni berdasarkan estimasi harga barang tanpa kalkulasi PPN (penentuan PKP 11% / Non-PKP oleh Purchasing). Maksimal nilai 1 dokumen PR adalah <b className="text-emerald-300">{formatRupiah(MAX_PR_LIMIT)}</b> agar batas Petty Cash Rp 50.000.000 tetap aman.</span>
             </div>
 
-            <div className={`p-3.5 rounded-xl border flex flex-col gap-2 shrink-0 min-w-[290px] transition-colors ${
+            <div className={`p-3.5 rounded-xl border flex flex-col gap-2 shrink-0 w-full sm:w-auto sm:min-w-[290px] transition-colors ${
               isOverPrLimit
                 ? 'bg-rose-950/40 border-rose-500/60'
                 : 'bg-slate-800/80 border-slate-700'

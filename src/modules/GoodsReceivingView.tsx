@@ -33,6 +33,7 @@ interface GoodsReceivingViewProps {
   pos: PurchaseOrder[];
   currentUser: UserAccount;
   vendors?: Vendor[];
+  users?: UserAccount[];
   onSaveGRN: (grn: GoodsReceipt, updatedPO: PurchaseOrder) => void;
   onUpdateGRN?: (updatedGRN: GoodsReceipt) => void;
 }
@@ -42,6 +43,7 @@ export const GoodsReceivingView: React.FC<GoodsReceivingViewProps> = ({
   pos,
   currentUser,
   vendors = [],
+  users = [],
   onSaveGRN,
   onUpdateGRN
 }) => {
@@ -1365,6 +1367,7 @@ export const GoodsReceivingView: React.FC<GoodsReceivingViewProps> = ({
       {selectedGrnForModal && (
         <OfficialGrnModal
           grn={selectedGrnForModal}
+          users={users}
           onClose={() => setSelectedGrnForModal(null)}
         />
       )}

@@ -111,7 +111,8 @@ import {
   Receipt,
   Scale,
   ShieldAlert,
-  PlusCircle
+  PlusCircle,
+  Menu
 } from 'lucide-react';
 
 export default function App() {
@@ -586,6 +587,7 @@ export default function App() {
   // Active navigation tab
   const [activeTab, setActiveTab] = useState<ActiveTab>('dashboard');
   const [showChangePasswordModal, setShowChangePasswordModal] = useState(false);
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
   // GitHub Right-Side Slide-Over Drawer state (Strictly on the right side - IT/Admin Only)
   const [isGitHubDrawerOpen, setIsGitHubDrawerOpen] = useState(false);
@@ -1340,8 +1342,13 @@ export default function App() {
           saveStoredAuthUser(u);
         }}
         pendingApprovalsCount={pendingApprovalsCount}
+        billingFilesCount={billingFiles.length}
         onOpenGitHubDrawer={hasItAccess ? () => setIsGitHubDrawerOpen(true) : undefined}
-        onNavigateToApprovals={() => setActiveTab('approval-center')}
+        onNavigateToApprovals={() => {
+          setMobileMenuOpen(false);
+          setActiveTab('approval-center');
+          window.scrollTo({ top: 0, behavior: 'smooth' });
+        }}
         onOpenChangePassword={() => setShowChangePasswordModal(true)}
         onLogout={handleLogout}
         onNavigateTab={(tab) => {
@@ -1349,6 +1356,7 @@ export default function App() {
             if (hasItAccess) setIsGitHubDrawerOpen(true);
           } else {
             setActiveTab(tab as ActiveTab);
+            window.scrollTo({ top: 0, behavior: 'smooth' });
           }
         }}
         activeTab={activeTab}
@@ -1357,6 +1365,8 @@ export default function App() {
         cloudUserEmail={cloudUser?.email || null}
         onConnectCloud={() => void handleConnectCloudGoogle()}
         onPushLocalToCloud={() => void handlePushLocalToCloud()}
+        mobileMenuOpen={mobileMenuOpen}
+        onSetMobileMenuOpen={setMobileMenuOpen}
       />
 
       {cloudStatusMessage && (
@@ -1372,8 +1382,7 @@ export default function App() {
         </div>
       )}
 
-      <div className="flex-1 flex overflow-hidden">
-        {/* Desktop Sidebar (Top card removed as requested) */}
+      <div className="flex-1 flex min-w-0 overflow-x-clip">
         {/* Desktop Sidebar */}
         <Sidebar
           activeTab={activeTab}
@@ -1394,76 +1403,104 @@ export default function App() {
           onLogout={handleLogout}
         />
 
-        {/* Mobile Navigation */}
-        <div className="md:hidden fixed bottom-0 left-0 right-0 z-40 bg-slate-900 border-t border-slate-800 px-2 py-1.5 flex items-center justify-around text-[10px]">
-          <button
-            onClick={() => setActiveTab('dashboard')}
-            className={`flex flex-col items-center gap-1 p-1 ${activeTab === 'dashboard' ? 'text-cyan-400 font-bold' : 'text-slate-400'}`}
-          >
-            <LayoutDashboard className="w-4 h-4" />
-            <span>Dashboard</span>
-          </button>
-          <button
-            onClick={() => setActiveTab('pr-create')}
-            className={`flex flex-col items-center gap-1 p-1 ${activeTab === 'pr-create' ? 'text-cyan-400 font-bold' : 'text-slate-400'}`}
-          >
-            <PlusCircle className="w-4 h-4 text-cyan-400" />
-            <span>Buat PR</span>
-          </button>
-          <button
-            onClick={() => setActiveTab('approval-center')}
-            className={`flex flex-col items-center gap-1 p-1 relative ${activeTab === 'approval-center' ? 'text-amber-400 font-bold' : 'text-slate-400'}`}
-          >
-            <ShieldCheck className="w-4 h-4" />
-            <span>Approval</span>
-            {pendingApprovalsCount > 0 && (
-              <span className="absolute top-0 right-1 w-2 h-2 rounded-full bg-amber-500 animate-ping" />
-            )}
-          </button>
-          <button
-            onClick={() => setActiveTab('purchase-orders')}
-            className={`flex flex-col items-center gap-1 p-1 ${activeTab === 'purchase-orders' ? 'text-cyan-400 font-bold' : 'text-slate-400'}`}
-          >
-            <Package className="w-4 h-4" />
-            <span>PO</span>
-          </button>
-          {/* Prominent Mobile Kas Kecil (Petty Cash) button */}
-          <button
-            onClick={() => setActiveTab('petty-cash')}
-            className={`flex flex-col items-center gap-1 p-1 ${
-              activeTab === 'petty-cash' ? 'text-amber-400 font-bold' : 'text-amber-300/80 hover:text-amber-300'
-            }`}
-          >
-            <Receipt className="w-4 h-4 text-amber-400" />
-            <span>Kas Kecil</span>
-          </button>
-          <button
-            onClick={() => setActiveTab('reconciliation')}
-            className={`flex flex-col items-center gap-1 p-1 ${
-              activeTab === 'reconciliation' ? 'text-emerald-400 font-bold' : 'text-slate-400'
-            }`}
-          >
-            <Scale className="w-4 h-4 text-emerald-400" />
-            <span>Rekonsiliasi</span>
-          </button>
-          <button
-            onClick={() => setActiveTab('food-flash')}
-            className={`flex flex-col items-center gap-1 p-1 ${activeTab === 'food-flash' ? 'text-emerald-400 font-bold' : 'text-slate-400'}`}
-          >
-            <Utensils className="w-4 h-4" />
-            <span>Food Flash</span>
-          </button>
-          <button
-            onClick={handleLogout}
-            className="flex flex-col items-center gap-1 p-1 text-rose-400"
-          >
-            <LogOut className="w-4 h-4" />
-            <span>Keluar</span>
-          </button>
-        </div>
+        {/* Mobile Thumb-Zone Bottom Tab Bar (5 Clean Primary Destinations) */}
+        <nav
+          aria-label="Navigasi Utama Mobile"
+          className="md:hidden fixed bottom-0 left-0 right-0 z-40 bg-slate-900/95 backdrop-blur-md border-t border-slate-800 pb-safe shadow-2xl"
+        >
+          <div className="grid grid-cols-5 items-center h-[60px] px-1">
+            <button
+              type="button"
+              onClick={() => {
+                setMobileMenuOpen(false);
+                setActiveTab('dashboard');
+                window.scrollTo({ top: 0, behavior: 'smooth' });
+              }}
+              className={`min-h-[48px] flex flex-col items-center justify-center gap-0.5 rounded-xl transition-colors ${
+                activeTab === 'dashboard' && !mobileMenuOpen
+                  ? 'text-cyan-400 font-bold'
+                  : 'text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              <LayoutDashboard className="w-5 h-5" />
+              <span className="text-[10px] leading-none whitespace-nowrap">Beranda</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setMobileMenuOpen(false);
+                setActiveTab('pr-create');
+                window.scrollTo({ top: 0, behavior: 'smooth' });
+              }}
+              className={`min-h-[48px] flex flex-col items-center justify-center gap-0.5 rounded-xl transition-colors ${
+                activeTab === 'pr-create' && !mobileMenuOpen
+                  ? 'text-cyan-400 font-bold'
+                  : 'text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              <PlusCircle className="w-5 h-5" />
+              <span className="text-[10px] leading-none whitespace-nowrap">Buat PR</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setMobileMenuOpen(false);
+                setActiveTab('approval-center');
+                window.scrollTo({ top: 0, behavior: 'smooth' });
+              }}
+              className={`min-h-[48px] flex flex-col items-center justify-center gap-0.5 rounded-xl relative transition-colors ${
+                activeTab === 'approval-center' && !mobileMenuOpen
+                  ? 'text-amber-400 font-bold'
+                  : 'text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              <div className="relative">
+                <ShieldCheck className="w-5 h-5" />
+                {pendingApprovalsCount > 0 && (
+                  <span className="absolute -top-1.5 -right-2.5 min-w-[16px] h-4 px-1 rounded-full bg-amber-500 text-slate-950 text-[9px] font-black flex items-center justify-center">
+                    {pendingApprovalsCount}
+                  </span>
+                )}
+              </div>
+              <span className="text-[10px] leading-none whitespace-nowrap">Approval</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setMobileMenuOpen(false);
+                setActiveTab('purchase-orders');
+                window.scrollTo({ top: 0, behavior: 'smooth' });
+              }}
+              className={`min-h-[48px] flex flex-col items-center justify-center gap-0.5 rounded-xl transition-colors ${
+                activeTab === 'purchase-orders' && !mobileMenuOpen
+                  ? 'text-cyan-400 font-bold'
+                  : 'text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              <Package className="w-5 h-5" />
+              <span className="text-[10px] leading-none whitespace-nowrap">PO</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setMobileMenuOpen(!mobileMenuOpen)}
+              className={`min-h-[48px] flex flex-col items-center justify-center gap-0.5 rounded-xl transition-colors ${
+                mobileMenuOpen
+                  ? 'text-cyan-400 font-bold'
+                  : 'text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              <Menu className="w-5 h-5" />
+              <span className="text-[10px] leading-none whitespace-nowrap">Menu</span>
+            </button>
+          </div>
+        </nav>
 
         {/* Main Content View */}
-        <main className="flex-1 overflow-y-auto p-4 md:p-6 lg:p-8 pb-20 md:pb-8">
+        <main className="flex-1 min-w-0 w-full overflow-y-auto p-3 sm:p-4 md:p-6 lg:p-8 pb-24 md:pb-8">
           {activeTab === 'dashboard' && (
             <DashboardOverview
               prs={prs}
@@ -1529,6 +1566,7 @@ export default function App() {
               grns={grns}
               pos={pos}
               vendors={vendors}
+              users={users}
               currentUser={currentUser}
               onSaveGRN={handleSaveGRN}
               onUpdateGRN={handleUpdateGRN}
@@ -1794,18 +1832,16 @@ export default function App() {
         </main>
       </div>
 
-      {/* Persistent Floating GitHub Dock Button (Hanya di sebelah kanan layar - Khusus IT / Admin) */}
+      {/* Persistent Floating GitHub Dock Button (Desktop/Tablet only so it never blocks smartphone views) */}
       {hasItAccess && (
         <button
           type="button"
           onClick={() => setIsGitHubDrawerOpen(true)}
-          className="fixed right-0 top-1/2 -translate-y-1/2 z-40 bg-slate-900/95 hover:bg-slate-800 border-l border-y border-cyan-500/50 hover:border-cyan-400 text-slate-200 px-2 sm:px-2.5 py-3.5 rounded-l-2xl shadow-2xl flex flex-col items-center gap-2 group transition-all hover:pl-3.5 cursor-pointer backdrop-blur-md"
+          className="hidden md:flex fixed right-0 top-1/2 -translate-y-1/2 z-40 bg-slate-900/95 hover:bg-slate-800 border-l border-y border-cyan-500/50 hover:border-cyan-400 text-slate-200 px-2.5 py-3.5 rounded-l-2xl shadow-2xl flex-col items-center gap-2 group transition-all hover:pl-3.5 cursor-pointer backdrop-blur-md"
           title="Buka Sambungan GitHub & Skrip Terminal (Khusus IT / Admin)"
         >
           <div className="relative">
             <Github className="w-5 h-5 text-cyan-400 group-hover:scale-110 transition-transform" />
-            <span className="absolute -top-1 -right-1 w-2 h-2 rounded-full bg-emerald-400 animate-ping" />
-            <span className="absolute -top-1 -right-1 w-2 h-2 rounded-full bg-emerald-500" />
           </div>
           <span className="text-[10px] font-black tracking-wider uppercase [writing-mode:vertical-lr] rotate-180 text-slate-300 group-hover:text-cyan-300 py-1 font-mono">
             GitHub

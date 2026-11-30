@@ -308,27 +308,28 @@ export const OfficialPoModal: React.FC<OfficialPoModalProps> = ({ po, onClose, u
       <div className="bg-white text-slate-900 rounded-2xl max-w-4xl w-full shadow-2xl overflow-hidden border border-slate-300 animate-in fade-in zoom-in-95 duration-150 my-6 print:border-none print:shadow-none print:my-0 print:max-w-none">
         
         {/* Top Control Bar with Print and Close */}
-        <div className="print:hidden bg-slate-900 text-white px-5 py-3 flex items-center justify-between border-b border-slate-800">
-          <div className="flex items-center gap-2.5 text-xs font-bold">
-            <div className="w-6 h-6 rounded-md bg-cyan-500/20 text-cyan-400 flex items-center justify-center">
-              <Building2 className="w-3.5 h-3.5" />
+        <div className="print:hidden bg-slate-900 text-white px-3 sm:px-5 py-3 flex flex-wrap items-center justify-between gap-2 border-b border-slate-800">
+          <div className="flex items-center gap-2 text-xs font-bold min-w-0">
+            <div className="w-7 h-7 rounded-md bg-cyan-500/20 text-cyan-400 flex items-center justify-center shrink-0">
+              <Building2 className="w-4 h-4" />
             </div>
-            <div>
+            <div className="truncate">
               <span className="text-white">Purchase Order (PO) Resmi GMCC</span>
-              <span className="text-slate-400 font-mono ml-2 text-[11px]">[{po.poNumber}]</span>
+              <span className="text-slate-400 font-mono ml-2 text-[11px] hidden sm:inline">[{po.poNumber}]</span>
             </div>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 shrink-0">
             <button
               onClick={handlePrint}
-              className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-cyan-600 hover:bg-cyan-500 text-white font-bold text-xs shadow transition-colors cursor-pointer"
+              className="flex items-center gap-1.5 px-3 py-2 rounded-lg bg-cyan-600 hover:bg-cyan-500 text-white font-bold text-xs shadow transition-colors cursor-pointer min-h-[38px]"
             >
               <Printer className="w-4 h-4" />
-              <span>Cetak Dokumen PO</span>
+              <span className="hidden sm:inline">Cetak Dokumen PO</span>
+              <span className="sm:hidden">Cetak</span>
             </button>
             <button
               onClick={onClose}
-              className="p-1.5 text-slate-400 hover:text-white hover:bg-slate-800 rounded-lg transition-colors cursor-pointer"
+              className="p-2 text-slate-400 hover:text-white hover:bg-slate-800 rounded-lg transition-colors cursor-pointer min-h-[38px] min-w-[38px] flex items-center justify-center"
             >
               <X className="w-5 h-5" />
             </button>
@@ -336,7 +337,7 @@ export const OfficialPoModal: React.FC<OfficialPoModalProps> = ({ po, onClose, u
         </div>
 
         {/* PO DOCUMENT SHEET - Interactive Preview matching Print Output */}
-        <div id="po-official-sheet" className="p-6 sm:p-8 space-y-4 text-slate-900 bg-white font-sans text-xs">
+        <div id="po-official-sheet" className="p-4 sm:p-8 space-y-4 text-slate-900 bg-white font-sans text-xs">
           
           {/* Header Row: GMCC Logo + Address Left, PO Number Right */}
           <div className="flex flex-col sm:flex-row items-start justify-between border-b-2 border-slate-900 pb-3 gap-3">
@@ -344,7 +345,7 @@ export const OfficialPoModal: React.FC<OfficialPoModalProps> = ({ po, onClose, u
               <img 
                 src={GMCC_LOGO_DARK} 
                 alt="GMCC Logo" 
-                className="h-12 w-auto object-contain shrink-0" 
+                className="h-11 sm:h-12 w-auto object-contain shrink-0" 
               />
               <div>
                 <h1 className="text-sm md:text-base font-black text-slate-900 tracking-tight uppercase leading-none">
@@ -373,7 +374,7 @@ export const OfficialPoModal: React.FC<OfficialPoModalProps> = ({ po, onClose, u
           </div>
 
           {/* Metadata Box: Vendor Left, Order Info Right */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 p-3 rounded-lg bg-slate-50 border border-slate-300 text-[10.5px]">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 sm:gap-4 p-3 rounded-lg bg-slate-50 border border-slate-300 text-[10.5px]">
             <div className="space-y-0.5">
               <div className="uppercase font-bold text-slate-500 text-[9px] tracking-wider">VENDOR / REKANAN:</div>
               <div className="font-black text-slate-900 text-xs">{po.vendorName}</div>
@@ -402,7 +403,8 @@ export const OfficialPoModal: React.FC<OfficialPoModalProps> = ({ po, onClose, u
 
           {/* Table of Items */}
           <div className="border border-slate-300 rounded-lg overflow-hidden">
-            <table className="w-full text-left text-[10px]">
+            <div className="overflow-x-auto">
+            <table className="w-full min-w-[540px] text-left text-[10px]">
               <thead className="bg-slate-100 text-slate-900 uppercase font-bold text-[9px] border-b border-slate-300">
                 <tr>
                   <th className="px-2.5 py-2 w-8 text-center border-r border-slate-200">NO</th>
@@ -433,6 +435,7 @@ export const OfficialPoModal: React.FC<OfficialPoModalProps> = ({ po, onClose, u
                 ))}
               </tbody>
             </table>
+            </div>
           </div>
 
           {/* Subtotal, Tax, and Grand Total */}

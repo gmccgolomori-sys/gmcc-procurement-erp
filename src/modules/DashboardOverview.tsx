@@ -116,137 +116,139 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
   return (
     <div className="space-y-6">
       {/* Welcome Banner */}
-      <div className="relative overflow-hidden rounded-2xl bg-gradient-to-r from-slate-900 via-cyan-950/70 to-slate-900 border border-cyan-500/30 p-6 lg:p-7 shadow-2xl">
-        <div className="relative z-10 flex flex-col md:flex-row md:items-center justify-between gap-6">
-          <div className="space-y-2">
-            <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-cyan-500/10 border border-cyan-500/20 text-cyan-300 text-xs font-semibold">
-              <Building2 className="w-3.5 h-3.5 text-cyan-400" />
-              Procurement ERP & Daily Food Flash • {isSuperAccess ? 'Seluruh GMCC' : `Departemen ${currentUser.department}`}
+      <div className="relative overflow-hidden rounded-2xl bg-gradient-to-r from-slate-900 via-cyan-950/70 to-slate-900 border border-cyan-500/30 p-4 sm:p-6 lg:p-7 shadow-2xl">
+        <div className="relative z-10 flex flex-col md:flex-row md:items-center justify-between gap-4 sm:gap-6">
+          <div className="space-y-1.5 sm:space-y-2 min-w-0">
+            <div className="inline-flex items-center gap-1.5 text-cyan-300 text-[11px] sm:text-xs font-semibold">
+              <Building2 className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
+              <span className="truncate">
+                Procurement ERP · {isSuperAccess ? 'Seluruh GMCC' : `Dept. ${currentUser.department}`}
+              </span>
             </div>
-            <h1 className="text-xl md:text-2xl font-extrabold text-white tracking-tight">
+            <h1 className="text-lg sm:text-xl md:text-2xl font-extrabold text-white tracking-tight leading-snug">
               Selamat Datang, <span className="text-cyan-400">{currentUser.name}</span>
             </h1>
-            <p className="text-xs md:text-sm text-slate-300 max-w-2xl leading-relaxed">
+            <p className="text-xs sm:text-sm text-slate-300 max-w-2xl leading-relaxed">
               {isSuperAccess 
                 ? 'Monitoring pengadaan barang terpusat, matriks approval sekuensial PO resmi, dan rasio food cost F&B GMCC.'
                 : `Dashboard operasional pengadaan barang dan anggaran khusus Departemen ${currentUser.department}.`}
             </p>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2.5">
+          <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-stretch sm:items-center gap-2 sm:gap-2.5 shrink-0">
             <button
               onClick={() => onNavigate('pr-create')}
-              className="px-4 py-2.5 rounded-xl bg-gradient-to-r from-cyan-600 to-sky-600 hover:from-cyan-500 hover:to-sky-500 text-white text-xs font-bold shadow-lg shadow-cyan-600/20 flex items-center gap-2 transition-all hover:scale-105"
+              className="min-h-[44px] px-3 sm:px-4 py-2.5 rounded-xl bg-gradient-to-r from-cyan-600 to-sky-600 hover:from-cyan-500 hover:to-sky-500 text-white text-xs font-bold shadow-lg shadow-cyan-600/20 flex items-center justify-center sm:justify-start gap-1.5 sm:gap-2 transition-all active:scale-[0.98]"
             >
-              <FileText className="w-4 h-4" />
-              <span>Buat PR Baru</span>
+              <FileText className="w-4 h-4 shrink-0" />
+              <span className="truncate">Buat PR Baru</span>
             </button>
             <button
               onClick={() => onNavigate('approval-center')}
-              className="px-4 py-2.5 rounded-xl bg-amber-600 hover:bg-amber-500 text-white text-xs font-bold shadow-lg shadow-amber-600/20 flex items-center gap-2 transition-all hover:scale-105"
+              className="min-h-[44px] px-3 sm:px-4 py-2.5 rounded-xl bg-amber-600 hover:bg-amber-500 text-white text-xs font-bold shadow-lg shadow-amber-600/20 flex items-center justify-center sm:justify-start gap-1.5 sm:gap-2 transition-all active:scale-[0.98]"
             >
-              <CheckCircle2 className="w-4 h-4" />
-              <span>Approval Center ({pendingPRs.length})</span>
+              <CheckCircle2 className="w-4 h-4 shrink-0" />
+              <span className="truncate">Approval ({pendingPRs.length})</span>
             </button>
             <button
               onClick={() => onNavigate('petty-cash')}
-              className="px-4 py-2.5 rounded-xl bg-gradient-to-r from-amber-600 via-amber-500 to-amber-600 hover:from-amber-500 hover:to-amber-400 text-slate-950 text-xs font-black shadow-lg shadow-amber-600/30 flex items-center gap-2 transition-all hover:scale-105"
+              className="min-h-[44px] px-3 sm:px-4 py-2.5 rounded-xl bg-gradient-to-r from-amber-600 via-amber-500 to-amber-600 hover:from-amber-500 hover:to-amber-400 text-slate-950 text-xs font-black shadow-lg shadow-amber-600/30 flex items-center justify-center sm:justify-start gap-1.5 sm:gap-2 transition-all active:scale-[0.98]"
             >
-              <Receipt className="w-4 h-4 text-slate-950" />
-              <span>Petty Cash &amp; Settlement</span>
+              <Receipt className="w-4 h-4 text-slate-950 shrink-0" />
+              <span className="truncate">Petty Cash</span>
             </button>
             <button
               onClick={() => onNavigate('spending-analytics')}
-              className="px-4 py-2.5 rounded-xl bg-gradient-to-r from-teal-600 to-emerald-600 hover:from-teal-500 hover:to-emerald-500 text-white text-xs font-bold shadow-lg shadow-teal-600/20 flex items-center gap-2 transition-all hover:scale-105"
+              className="min-h-[44px] px-3 sm:px-4 py-2.5 rounded-xl bg-gradient-to-r from-teal-600 to-emerald-600 hover:from-teal-500 hover:to-emerald-500 text-white text-xs font-bold shadow-lg shadow-teal-600/20 flex items-center justify-center sm:justify-start gap-1.5 sm:gap-2 transition-all active:scale-[0.98]"
             >
-              <TrendingUp className="w-4 h-4" />
-              <span>Daftar Belanja &amp; Insight</span>
+              <TrendingUp className="w-4 h-4 shrink-0" />
+              <span className="truncate">Belanja &amp; Insight</span>
             </button>
           </div>
         </div>
       </div>
 
       {/* KPI Cards Strip */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-4">
         {/* Pending PRs */}
         <div 
           onClick={() => onNavigate('approval-center')}
-          className="p-5 rounded-2xl bg-slate-900 border border-slate-800 hover:border-amber-500/40 transition-all cursor-pointer group shadow-xl"
+          className="p-3.5 sm:p-5 rounded-2xl bg-slate-900 border border-slate-800 hover:border-amber-500/40 transition-all cursor-pointer group shadow-xl active:scale-[0.99]"
         >
-          <div className="flex items-center justify-between mb-3">
-            <span className="text-xs font-bold text-slate-400 uppercase tracking-wider">
+          <div className="flex items-start justify-between gap-2 mb-2.5 sm:mb-3">
+            <span className="text-[11px] sm:text-xs font-bold text-slate-400 leading-tight">
               PR Menunggu Review {isSuperAccess ? '' : `(${currentUser.department.split(' ')[0]})`}
             </span>
-            <div className="p-2.5 rounded-xl bg-amber-500/10 text-amber-400 group-hover:bg-amber-500/20">
-              <Clock className="w-5 h-5" />
+            <div className="p-2 sm:p-2.5 rounded-xl bg-amber-500/10 text-amber-400 group-hover:bg-amber-500/20 shrink-0">
+              <Clock className="w-4 h-4 sm:w-5 sm:h-5" />
             </div>
           </div>
-          <div className="flex items-baseline gap-2">
-            <span className="text-3xl font-black text-amber-400 font-mono">{pendingPRs.length}</span>
-            <span className="text-xs text-slate-400">Pengajuan</span>
+          <div className="flex items-baseline gap-1.5 flex-wrap">
+            <span className="text-2xl sm:text-3xl font-black text-amber-400 font-mono">{pendingPRs.length}</span>
+            <span className="text-[11px] sm:text-xs text-slate-400">Pengajuan</span>
           </div>
-          <div className="mt-3 pt-3 border-t border-slate-800/80 flex items-center justify-between text-[11px] text-slate-400">
-            <span>Alur Sekuensial 5 Tahap</span>
-            <ArrowUpRight className="w-3.5 h-3.5 text-amber-400" />
+          <div className="mt-2.5 sm:mt-3 pt-2.5 sm:pt-3 border-t border-slate-800/80 flex items-center justify-between text-[10px] sm:text-[11px] text-slate-400">
+            <span className="truncate">Alur 5 Tahap</span>
+            <ArrowUpRight className="w-3.5 h-3.5 text-amber-400 shrink-0" />
           </div>
         </div>
 
         {/* Total PO Issued */}
         <div 
           onClick={() => onNavigate('purchase-orders')}
-          className="p-5 rounded-2xl bg-slate-900 border border-slate-800 hover:border-cyan-500/40 transition-all cursor-pointer group shadow-xl"
+          className="p-3.5 sm:p-5 rounded-2xl bg-slate-900 border border-slate-800 hover:border-cyan-500/40 transition-all cursor-pointer group shadow-xl active:scale-[0.99]"
         >
-          <div className="flex items-center justify-between mb-3">
-            <span className="text-xs font-bold text-slate-400 uppercase tracking-wider">
+          <div className="flex items-start justify-between gap-2 mb-2.5 sm:mb-3">
+            <span className="text-[11px] sm:text-xs font-bold text-slate-400 leading-tight">
               Purchase Order (PO) {isSuperAccess ? '' : 'Dept'}
             </span>
-            <div className="p-2.5 rounded-xl bg-cyan-500/10 text-cyan-400 group-hover:bg-cyan-500/20">
-              <Package className="w-5 h-5" />
+            <div className="p-2 sm:p-2.5 rounded-xl bg-cyan-500/10 text-cyan-400 group-hover:bg-cyan-500/20 shrink-0">
+              <Package className="w-4 h-4 sm:w-5 sm:h-5" />
             </div>
           </div>
-          <div className="flex items-baseline gap-2">
-            <span className="text-3xl font-black text-white font-mono">{totalPOIssued}</span>
-            <span className="text-xs text-slate-400">PO Resmi Terbit</span>
+          <div className="flex items-baseline gap-1.5 flex-wrap">
+            <span className="text-2xl sm:text-3xl font-black text-white font-mono">{totalPOIssued}</span>
+            <span className="text-[11px] sm:text-xs text-slate-400">PO Terbit</span>
           </div>
-          <div className="mt-3 pt-3 border-t border-slate-800/80 flex items-center justify-between text-[11px] text-slate-400">
-            <span>Total: <b className="text-cyan-300 font-mono">{formatRupiah(totalPOValue)}</b></span>
+          <div className="mt-2.5 sm:mt-3 pt-2.5 sm:pt-3 border-t border-slate-800/80 flex items-center justify-between text-[10px] sm:text-[11px] text-slate-400">
+            <span className="truncate">Total: <b className="text-cyan-300 font-mono">{formatRupiah(totalPOValue)}</b></span>
           </div>
         </div>
 
         {/* Goods Receiving */}
         <div 
           onClick={() => onNavigate('receiving')}
-          className="p-5 rounded-2xl bg-slate-900 border border-slate-800 hover:border-emerald-500/40 transition-all cursor-pointer group shadow-xl"
+          className="p-3.5 sm:p-5 rounded-2xl bg-slate-900 border border-slate-800 hover:border-emerald-500/40 transition-all cursor-pointer group shadow-xl active:scale-[0.99]"
         >
-          <div className="flex items-center justify-between mb-3">
-            <span className="text-xs font-bold text-slate-400 uppercase tracking-wider">
-              Penerimaan Barang (GRN)
+          <div className="flex items-start justify-between gap-2 mb-2.5 sm:mb-3">
+            <span className="text-[11px] sm:text-xs font-bold text-slate-400 leading-tight">
+              Penerimaan (GRN)
             </span>
-            <div className="p-2.5 rounded-xl bg-emerald-500/10 text-emerald-400 group-hover:bg-emerald-500/20">
-              <Truck className="w-5 h-5" />
+            <div className="p-2 sm:p-2.5 rounded-xl bg-emerald-500/10 text-emerald-400 group-hover:bg-emerald-500/20 shrink-0">
+              <Truck className="w-4 h-4 sm:w-5 sm:h-5" />
             </div>
           </div>
-          <div className="flex items-baseline gap-2">
-            <span className="text-3xl font-black text-emerald-400 font-mono">{grns.length}</span>
-            <span className="text-xs text-slate-400">Tanda Terima Gudang</span>
+          <div className="flex items-baseline gap-1.5 flex-wrap">
+            <span className="text-2xl sm:text-3xl font-black text-emerald-400 font-mono">{grns.length}</span>
+            <span className="text-[11px] sm:text-xs text-slate-400">Tanda Terima</span>
           </div>
-          <div className="mt-3 pt-3 border-t border-slate-800/80 flex items-center justify-between text-[11px] text-slate-400">
-            <span>Pos Receiving GMCC</span>
-            <ArrowUpRight className="w-3.5 h-3.5 text-emerald-400" />
+          <div className="mt-2.5 sm:mt-3 pt-2.5 sm:pt-3 border-t border-slate-800/80 flex items-center justify-between text-[10px] sm:text-[11px] text-slate-400">
+            <span className="truncate">Pos Receiving GMCC</span>
+            <ArrowUpRight className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
           </div>
         </div>
 
         {/* Spending & Item Analytics Card */}
         <div 
           onClick={() => onNavigate('spending-analytics')}
-          className="p-5 rounded-2xl bg-slate-900 border border-slate-800 hover:border-amber-500/40 transition-all cursor-pointer group shadow-xl"
+          className="p-3.5 sm:p-5 rounded-2xl bg-slate-900 border border-slate-800 hover:border-amber-500/40 transition-all cursor-pointer group shadow-xl active:scale-[0.99]"
         >
-          <div className="flex items-center justify-between mb-3">
-            <span className="text-xs font-bold text-slate-400 uppercase tracking-wider">
+          <div className="flex items-start justify-between gap-2 mb-2.5 sm:mb-3">
+            <span className="text-[11px] sm:text-xs font-bold text-slate-400 leading-tight">
               Daftar Belanja &amp; Insight
             </span>
-            <div className="p-2.5 rounded-xl bg-amber-500/10 text-amber-400 group-hover:bg-amber-500/20">
-              <TrendingUp className="w-5 h-5" />
+            <div className="p-2 sm:p-2.5 rounded-xl bg-amber-500/10 text-amber-400 group-hover:bg-amber-500/20 shrink-0">
+              <TrendingUp className="w-4 h-4 sm:w-5 sm:h-5" />
             </div>
           </div>
           <div className="flex items-baseline gap-2">

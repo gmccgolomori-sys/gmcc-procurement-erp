@@ -339,6 +339,91 @@ export interface TwoWaySyncResult {
 }
 
 /**
+ * Converts a 1-based column count (e.g., 1 -> A, 13 -> M, 26 -> Z) into an A1 column letter.
+ */
+const columnNumberToLetter = (colNum: number): string => {
+  let n = Math.max(1, colNum);
+  let letter = '';
+  while (n > 0) {
+    const rem = (n - 1) % 26;
+    letter = String.fromCharCode(65 + rem) + letter;
+    n = Math.floor((n - 1) / 26);
+  }
+  return letter;
+};
+
+/**
+ * Computes a guaranteed-fitting A1 range for a tab based on actual serialized row width & height.
+ */
+const buildSheetWriteRange = (tabName: string, rows: any[][]): string => {
+  const maxCols = rows.reduce((max, r) => Math.max(max, Array.isArray(r) ? r.length : 0), 1);
+  const endCol = columnNumberToLetter(maxCols);
+  const endRow = Math.max(1000, rows.length + 50);
+  return `${tabName}!A1:${endCol}${endRow}`;
+};
+
+/**
+ * Ensures the target spreadsheet has all required tabs with enough columns (at least 20)
+ * so writing wider tables (like 13-column PettyCash_BillingFiles) never fails on older sheets.
+ */
+const ensureSpreadsheetGridCapacity = async (accessToken: string, spreadsheetId: string) => {
+  try {
+    const metaRes = await fetch(
+      `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}?fields=sheets.properties(sheetId,title,gridProperties)`,
+      { headers: { Authorization: `Bearer ${accessToken}` } }
+    );
+    if (!metaRes.ok) return;
+    const meta = await metaRes.json();
+    const existingSheets: Array<{
+      properties: { sheetId: number; title: string; gridProperties?: { rowCount?: number; columnCount?: number } };
+    }> = meta.sheets || [];
+
+    const existingMap = new Map(existingSheets.map(s => [s.properties.title, s.properties]));
+    const requests: any[] = [];
+
+    GMCC_ERP_SHEET_TABS.forEach(tabTitle => {
+      const props = existingMap.get(tabTitle);
+      if (!props) {
+        requests.push({
+          addSheet: {
+            properties: {
+              title: tabTitle,
+              gridProperties: { rowCount: 1000, columnCount: 20, frozenRowCount: 1 }
+            }
+          }
+        });
+      } else if ((props.gridProperties?.columnCount || 0) < 20) {
+        requests.push({
+          updateSheetProperties: {
+            properties: {
+              sheetId: props.sheetId,
+              gridProperties: {
+                rowCount: Math.max(1000, props.gridProperties?.rowCount || 1000),
+                columnCount: 20
+              }
+            },
+            fields: 'gridProperties.columnCount,gridProperties.rowCount'
+          }
+        });
+      }
+    });
+
+    if (requests.length > 0) {
+      await fetch(`https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}:batchUpdate`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          'Content-Type': 'application/json'
+        },
+        body: JSON.stringify({ requests })
+      });
+    }
+  } catch (err) {
+    console.warn('Skipped spreadsheet grid capacity check:', err);
+  }
+};
+
+/**
  * Pushes entire ERP state to Google Sheets and checks if any rows were deleted in Google Sheets
  * to synchronize deletions back into the ERP state (Two-Way Communication).
  */
@@ -347,6 +432,7 @@ export const syncAllModulesToGoogleSheets = async (
   payload: TwoWaySyncPayload
 ): Promise<TwoWaySyncResult> => {
   const { id: spreadsheetId } = await createOrGetSpreadsheet(accessToken);
+  await ensureSpreadsheetGridCapacity(accessToken, spreadsheetId);
 
   // 1. Read existing rows from Google Sheets to detect if user deleted records directly in Google Sheet
   let deletedPrIds = new Set<string>();
@@ -396,21 +482,45 @@ export const syncAllModulesToGoogleSheets = async (
   const effectivePos = deletedPoIds.size > 0 ? payload.pos.filter(p => !deletedPoIds.has(p.id)) : payload.pos;
   const effectiveGrns = deletedGrnIds.size > 0 ? payload.grns.filter(g => !deletedGrnIds.has(g.id)) : payload.grns;
 
-  // 2. Prepare serialized dataset for batchUpdate (sanitized to primitive values)
-  const data = [
-    { range: 'PR_Requisitions!A1:K1000', values: sanitizeRows(serializePRs(effectivePrs)) },
-    { range: 'PO_PurchaseOrders!A1:L1000', values: sanitizeRows(serializePOs(effectivePos)) },
-    { range: 'GRN_GoodsReceipts!A1:I1000', values: sanitizeRows(serializeGRNs(effectiveGrns)) },
-    { range: 'PettyCash_Expenses!A1:L1000', values: sanitizeRows(serializePettyCash(payload.pettyCashPeriods)) },
-    { range: 'PettyCash_BillingFiles!A1:K1000', values: sanitizeRows(serializeBillingFiles(payload.billingFiles)) },
-    { range: 'Master_Items!A1:F1000', values: sanitizeRows(serializeItems(payload.items)) },
-    { range: 'Master_Vendors!A1:F1000', values: sanitizeRows(serializeVendors(payload.vendors)) },
-    { range: 'Master_COA!A1:E1000', values: sanitizeRows(serializeCOAs(payload.coas)) },
-    { range: 'Master_CostCenters!A1:D1000', values: sanitizeRows(serializeCostCenters(payload.costCenters)) },
-    { range: 'Users_Accounts!A1:F1000', values: sanitizeRows(serializeUsers(payload.users)) }
+  // 2. Prepare serialized dataset for batchUpdate (sanitized to primitive values with exact matching ranges)
+  const tabEntries: Array<{ tab: string; values: any[][] }> = [
+    { tab: 'PR_Requisitions', values: sanitizeRows(serializePRs(effectivePrs)) },
+    { tab: 'PO_PurchaseOrders', values: sanitizeRows(serializePOs(effectivePos)) },
+    { tab: 'GRN_GoodsReceipts', values: sanitizeRows(serializeGRNs(effectiveGrns)) },
+    { tab: 'PettyCash_Expenses', values: sanitizeRows(serializePettyCash(payload.pettyCashPeriods)) },
+    { tab: 'PettyCash_BillingFiles', values: sanitizeRows(serializeBillingFiles(payload.billingFiles)) },
+    { tab: 'Master_Items', values: sanitizeRows(serializeItems(payload.items)) },
+    { tab: 'Master_Vendors', values: sanitizeRows(serializeVendors(payload.vendors)) },
+    { tab: 'Master_COA', values: sanitizeRows(serializeCOAs(payload.coas)) },
+    { tab: 'Master_CostCenters', values: sanitizeRows(serializeCostCenters(payload.costCenters)) },
+    { tab: 'Users_Accounts', values: sanitizeRows(serializeUsers(payload.users)) }
   ];
 
-  // 3. Clear existing values and overwrite cleanly
+  const data = tabEntries.map(entry => ({
+    range: buildSheetWriteRange(entry.tab, entry.values),
+    values: entry.values
+  }));
+
+  // 3. Safely clear old trailing rows before writing fresh dataset
+  try {
+    await fetch(
+      `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values:batchClear`,
+      {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          'Content-Type': 'application/json'
+        },
+        body: JSON.stringify({
+          ranges: data.map(d => d.range)
+        })
+      }
+    );
+  } catch (clearErr) {
+    console.warn('Google Sheets pre-clear skipped:', clearErr);
+  }
+
+  // 4. Write all tabs cleanly
   const updateRes = await fetch(
     `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values:batchUpdate`,
     {
@@ -452,15 +562,38 @@ export const syncAllModulesToGoogleSheets = async (
  */
 export const purgeDummyDataInGoogleSheets = async (accessToken: string) => {
   const { id: spreadsheetId } = await createOrGetSpreadsheet(accessToken);
+  await ensureSpreadsheetGridCapacity(accessToken, spreadsheetId);
 
-  // Overwrite with empty rows (headers only, sanitized)
-  const emptyData = [
-    { range: 'PR_Requisitions!A1:K1000', values: sanitizeRows(serializePRs([])) },
-    { range: 'PO_PurchaseOrders!A1:L1000', values: sanitizeRows(serializePOs([])) },
-    { range: 'GRN_GoodsReceipts!A1:I1000', values: sanitizeRows(serializeGRNs([])) },
-    { range: 'PettyCash_Expenses!A1:L1000', values: sanitizeRows(serializePettyCash([])) },
-    { range: 'PettyCash_BillingFiles!A1:K1000', values: sanitizeRows(serializeBillingFiles([])) }
+  const emptyEntries: Array<{ tab: string; values: any[][] }> = [
+    { tab: 'PR_Requisitions', values: sanitizeRows(serializePRs([])) },
+    { tab: 'PO_PurchaseOrders', values: sanitizeRows(serializePOs([])) },
+    { tab: 'GRN_GoodsReceipts', values: sanitizeRows(serializeGRNs([])) },
+    { tab: 'PettyCash_Expenses', values: sanitizeRows(serializePettyCash([])) },
+    { tab: 'PettyCash_BillingFiles', values: sanitizeRows(serializeBillingFiles([])) }
   ];
+
+  const emptyData = emptyEntries.map(entry => ({
+    range: buildSheetWriteRange(entry.tab, entry.values),
+    values: entry.values
+  }));
+
+  try {
+    await fetch(
+      `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values:batchClear`,
+      {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          'Content-Type': 'application/json'
+        },
+        body: JSON.stringify({
+          ranges: emptyData.map(d => d.range)
+        })
+      }
+    );
+  } catch (clearErr) {
+    console.warn('Google Sheets purge pre-clear skipped:', clearErr);
+  }
 
   const res = await fetch(
     `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values:batchUpdate`,

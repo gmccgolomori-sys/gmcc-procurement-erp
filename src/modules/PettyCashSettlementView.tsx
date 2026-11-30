@@ -2012,14 +2012,14 @@ export const PettyCashSettlementView: React.FC<PettyCashSettlementViewProps> = (
           <div className="flex flex-wrap items-center gap-2">
             {/* No. Invoice ITDC (Wajib) — Track Record Link */}
             {isEditingPeriodItdc ? (
-              <form onSubmit={handleSavePeriodItdcInvoiceNumber} className="flex items-center gap-1.5 bg-emerald-50 border border-emerald-400 px-2.5 py-1 rounded-xl shadow-sm">
+              <form onSubmit={handleSavePeriodItdcInvoiceNumber} className="flex flex-wrap items-center gap-1.5 w-full sm:w-auto bg-emerald-50 border border-emerald-400 px-2.5 py-1.5 rounded-xl shadow-sm">
                 <span className="text-[10px] font-bold text-emerald-900 whitespace-nowrap">No. Invoice ITDC (Wajib):</span>
                 <input
                   type="text"
                   value={periodItdcInput}
                   onChange={(e) => setPeriodItdcInput(e.target.value.toUpperCase())}
                   placeholder="INV/GMCC-ITDC/2026/X-XXX"
-                  className="w-52 px-2 py-1 rounded-lg bg-white border border-emerald-400 text-xs font-mono font-bold text-slate-900 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                  className="w-full sm:w-52 px-2 py-1.5 rounded-lg bg-white border border-emerald-400 text-xs font-mono font-bold text-slate-900 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-emerald-500"
                   required
                 />
                 <button
