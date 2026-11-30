@@ -26,7 +26,8 @@ import {
   Plus,
   Trash2,
   Layers,
-  Image as ImageIcon
+  Image as ImageIcon,
+  ClipboardPaste
 } from 'lucide-react';
 
 interface GoodsReceivingViewProps {
@@ -185,6 +186,14 @@ export const GoodsReceivingView: React.FC<GoodsReceivingViewProps> = ({
   // Editable receiving items state
   const [auditItems, setAuditItems] = useState<GoodsReceiptItem[]>([]);
   const [receivingFormError, setReceivingFormError] = useState<string | null>(null);
+  const [pasteNotice, setPasteNotice] = useState<{ type: 'success' | 'info'; text: string } | null>(null);
+
+  const showPasteNotice = (type: 'success' | 'info', text: string) => {
+    setPasteNotice({ type, text });
+    window.setTimeout(() => {
+      setPasteNotice(prev => (prev?.text === text ? null : prev));
+    }, 3500);
+  };
 
   const formatRupiah = (val?: number) => {
     const num = typeof val === 'number' && !isNaN(val) ? val : 0;
@@ -281,16 +290,15 @@ export const GoodsReceivingView: React.FC<GoodsReceivingViewProps> = ({
     setAuditItems(initialItems);
   };
 
-  const handleMultipleProofImagesUpload = async (files: FileList | null, isEdit = false) => {
-    if (!files || files.length === 0) return;
+  const handleProofFilesUpload = async (fileArr: File[], isEdit = false, sourceLabel?: string) => {
+    if (!fileArr || fileArr.length === 0) return;
     const baseNo = isEdit
       ? (editProofNumber || editDoNumber || 'NOTA')
       : (receiptProofNumber || deliveryOrderNumber || 'NOTA');
 
-    const fileArr = Array.from(files);
     const optimizedResults = await Promise.all(
-      fileArr.map(async (file) => ({
-        name: file.name,
+      fileArr.map(async (file, idx) => ({
+        name: file.name || `Clipboard_Nota_${idx + 1}.png`,
         dataUrl: await optimizeReceiptImage(file, {
           maxDimension: 1400,
           targetMaxBytes: 185_000,
@@ -343,6 +351,71 @@ export const GoodsReceivingView: React.FC<GoodsReceivingViewProps> = ({
         });
       }
     });
+
+    if (sourceLabel === 'clipboard') {
+      showPasteNotice('success', `✓ ${optimizedResults.length} foto nota berhasil ditempel (paste) dari clipboard!`);
+    }
+  };
+
+  const handleMultipleProofImagesUpload = async (files: FileList | null, isEdit = false) => {
+    if (!files || files.length === 0) return;
+    await handleProofFilesUpload(Array.from(files), isEdit);
+  };
+
+  const handleNotaImagePaste = (e: React.ClipboardEvent, isEdit = false) => {
+    const clipboardData = e.clipboardData;
+    if (!clipboardData) return;
+
+    const imageFiles: File[] = [];
+    if (clipboardData.items && clipboardData.items.length > 0) {
+      for (let i = 0; i < clipboardData.items.length; i++) {
+        const item = clipboardData.items[i];
+        if (item.type && item.type.startsWith('image/')) {
+          const blob = item.getAsFile();
+          if (blob) {
+            const ext = (item.type.split('/')[1] || 'png').replace(/[^a-z0-9]/gi, '');
+            imageFiles.push(new File([blob], `Paste_Nota_${Date.now()}_${i + 1}.${ext}`, { type: item.type }));
+          }
+        }
+      }
+    } else if (clipboardData.files && clipboardData.files.length > 0) {
+      Array.from(clipboardData.files).forEach((f, idx) => {
+        if (f.type && f.type.startsWith('image/')) {
+          imageFiles.push(f.name ? f : new File([f], `Paste_Nota_${Date.now()}_${idx + 1}.png`, { type: f.type }));
+        }
+      });
+    }
+
+    if (imageFiles.length > 0) {
+      e.preventDefault();
+      void handleProofFilesUpload(imageFiles, isEdit, 'clipboard');
+    }
+  };
+
+  const handleReadClipboardImage = async (isEdit = false) => {
+    try {
+      if (typeof navigator === 'undefined' || !navigator.clipboard || typeof navigator.clipboard.read !== 'function') {
+        showPasteNotice('info', 'Tekan Ctrl+V (atau Cmd+V) langsung di kolom Nomor Nota / kotak foto nota untuk menempel gambar.');
+        return;
+      }
+      const items = await navigator.clipboard.read();
+      const imageFiles: File[] = [];
+      for (let i = 0; i < items.length; i++) {
+        const imgType = items[i].types.find(t => t.startsWith('image/'));
+        if (imgType) {
+          const blob = await items[i].getType(imgType);
+          const ext = (imgType.split('/')[1] || 'png').replace(/[^a-z0-9]/gi, '');
+          imageFiles.push(new File([blob], `Paste_Nota_${Date.now()}_${i + 1}.${ext}`, { type: imgType }));
+        }
+      }
+      if (imageFiles.length === 0) {
+        showPasteNotice('info', 'Tidak ditemukan gambar di clipboard. Salin gambar/screenshot nota terlebih dahulu lalu tekan Ctrl+V.');
+        return;
+      }
+      await handleProofFilesUpload(imageFiles, isEdit, 'clipboard');
+    } catch {
+      showPasteNotice('info', 'Browser meminta tempel langsung: klik di kolom Nota lalu tekan Ctrl+V (atau Cmd+V).');
+    }
   };
 
   const handleRemoveProofItem = (id: string, isEdit = false) => {
@@ -388,10 +461,14 @@ export const GoodsReceivingView: React.FC<GoodsReceivingViewProps> = ({
   const handleItemAuditChange = (index: number, field: keyof GoodsReceiptItem, value: any) => {
     setAuditItems(prev => prev.map((item, idx) => {
       if (idx === index) {
-        const updated = { ...item, [field]: value };
+        const numericFields: Array<keyof GoodsReceiptItem> = ['qtyReceived', 'qtyRejected', 'unitPriceNota'];
+        const normalizedVal = numericFields.includes(field)
+          ? Math.max(0, Number(value) || 0)
+          : value;
+        const updated = { ...item, [field]: normalizedVal };
         if (field === 'qtyReceived' || field === 'unitPriceNota') {
-          const qty = field === 'qtyReceived' ? (Number(value) || 0) : item.qtyReceived;
-          const price = field === 'unitPriceNota' ? (Number(value) || 0) : item.unitPriceNota;
+          const qty = field === 'qtyReceived' ? Math.max(0, Number(value) || 0) : (Number(item.qtyReceived) || 0);
+          const price = field === 'unitPriceNota' ? Math.max(0, Number(value) || 0) : (Number(item.unitPriceNota) || 0);
           updated.totalPriceNota = qty * price;
         }
         return updated;
@@ -489,17 +566,17 @@ export const GoodsReceivingView: React.FC<GoodsReceivingViewProps> = ({
       invoiceNumber: vendorInvoiceNo.trim() || cleanProofNumber
     };
 
-    // Update quantities in PO
+    // Update quantities in PO (supports over-delivery where qtyReceived > qtyOrdered)
     const updatedPOItems = targetPoForReceiving.items.map(it => {
       const match = auditItems.find(a => a.itemId === it.itemId);
-      const addedQty = match ? match.qtyReceived : 0;
+      const addedQty = match ? (Number(match.qtyReceived) || 0) : 0;
       return {
         ...it,
-        quantityReceived: it.quantityReceived + addedQty
+        quantityReceived: (Number(it.quantityReceived) || 0) + addedQty
       };
     });
 
-    const isAllCompleted = updatedPOItems.every(it => it.quantityReceived >= it.quantityOrdered);
+    const isAllCompleted = updatedPOItems.every(it => (Number(it.quantityReceived) || 0) >= (Number(it.quantityOrdered) || 0));
 
     const updatedPO: PurchaseOrder = {
       ...targetPoForReceiving,
@@ -784,7 +861,11 @@ export const GoodsReceivingView: React.FC<GoodsReceivingViewProps> = ({
               </button>
             </div>
 
-            <form onSubmit={handleSubmitGRN} className="flex flex-col flex-1 overflow-hidden">
+            <form
+              onSubmit={handleSubmitGRN}
+              onPaste={(e) => handleNotaImagePaste(e, false)}
+              className="flex flex-col flex-1 overflow-hidden"
+            >
               <div className="p-5 sm:p-6 overflow-y-auto flex-1 space-y-4 text-xs">
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
@@ -858,16 +939,25 @@ export const GoodsReceivingView: React.FC<GoodsReceivingViewProps> = ({
                           <td className="px-3 py-2 text-center font-mono text-slate-400">{it.unit}</td>
                           <td className="px-3 py-2 text-center font-mono">{it.qtyOrdered}</td>
                           
-                          {/* Qty Received Input */}
+                          {/* Qty Received Input (Mendukung penerimaan lebih dari Qty PO / over-delivery) */}
                           <td className="px-3 py-2">
                             <input
                               type="number"
                               min="0"
-                              max={it.qtyOrdered}
+                              step="any"
                               value={it.qtyReceived}
                               onChange={(e) => handleItemAuditChange(idx, 'qtyReceived', e.target.value)}
-                              className="w-full text-center px-2 py-1 rounded bg-slate-800 border border-emerald-500/50 text-white font-mono font-bold focus:outline-none focus:border-emerald-400"
+                              className={`w-full text-center px-2 py-1 rounded bg-slate-800 border text-white font-mono font-bold focus:outline-none ${
+                                Number(it.qtyReceived) > Number(it.qtyOrdered)
+                                  ? 'border-amber-400 text-amber-200 focus:border-amber-300'
+                                  : 'border-emerald-500/50 focus:border-emerald-400'
+                              }`}
                             />
+                            {Number(it.qtyReceived) > Number(it.qtyOrdered) && (
+                              <span className="block text-center text-[9.5px] font-bold text-amber-300 mt-0.5 whitespace-nowrap">
+                                +{Number((Number(it.qtyReceived) - Number(it.qtyOrdered)).toFixed(2))} lebih dari PO
+                              </span>
+                            )}
                           </td>
 
                           {/* Qty Reject Input */}
@@ -1218,7 +1308,7 @@ export const GoodsReceivingView: React.FC<GoodsReceivingViewProps> = ({
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                   <div>
                     <label className="block text-slate-400 text-[10px] uppercase font-bold mb-1">
-                      Nomor Nota / Kwitansi Fisik *
+                      Nomor Nota / Kwitansi Fisik * <span className="text-cyan-400 normal-case font-normal">(Bisa Ctrl+V gambar nota di sini)</span>
                     </label>
                     <input
                       type="text"
@@ -1227,7 +1317,8 @@ export const GoodsReceivingView: React.FC<GoodsReceivingViewProps> = ({
                         setReceiptProofNumber(e.target.value);
                         if (receivingFormError) setReceivingFormError(null);
                       }}
-                      placeholder="Masukkan nomor nota fisik manual..."
+                      onPaste={(e) => handleNotaImagePaste(e, false)}
+                      placeholder="Masukkan no. nota atau Ctrl+V gambar nota..."
                       className={`w-full px-3 py-1.5 rounded-xl bg-slate-800 border text-white font-mono focus:outline-none ${
                         !receiptProofNumber.trim()
                           ? 'border-amber-500/70 focus:border-amber-400'
@@ -1267,8 +1358,12 @@ export const GoodsReceivingView: React.FC<GoodsReceivingViewProps> = ({
                   </div>
                 </div>
 
-                {/* Upload & Preview Foto Nota Fisik (Bisa Lebih dari 1 Foto dengan Penomoran Urut) */}
-                <div className="space-y-3 pt-2 border-t border-slate-800/80">
+                {/* Upload & Paste Foto Nota Fisik (Bisa Lebih dari 1 Foto dengan Penomoran Urut) */}
+                <div
+                  tabIndex={0}
+                  onPaste={(e) => handleNotaImagePaste(e, false)}
+                  className="space-y-3 pt-2 border-t border-slate-800/80 outline-none focus:ring-1 focus:ring-cyan-500/40 rounded-xl"
+                >
                   <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-2">
                     <div>
                       <div className="font-bold text-white text-xs flex items-center gap-2">
@@ -1276,22 +1371,48 @@ export const GoodsReceivingView: React.FC<GoodsReceivingViewProps> = ({
                         <span>Foto Nota &amp; Bukti Fisik Penerimaan ({receiptProofItems.length} Foto Terdaftar)</span>
                       </div>
                       <p className="text-[10px] text-slate-400 mt-0.5">
-                        Dapat mengunggah lebih dari 1 foto nota/kuitansi/struk. Penomoran urut otomatis disinkronkan ke Kas Kecil.
+                        Bisa pilih berkas (multi-foto) atau langsung tempel gambar nota via <b>Ctrl+V</b> di kolom nota / tombol Tempel Gambar.
                       </p>
                     </div>
 
-                    <label className="px-3.5 py-2 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-white font-bold text-xs flex items-center gap-2 cursor-pointer transition-all shadow-md shadow-cyan-600/20 shrink-0">
-                      <Plus className="w-3.5 h-3.5" />
-                      <span>Tambah Foto Nota (Bisa Multi)</span>
-                      <input
-                        type="file"
-                        accept="image/*"
-                        multiple
-                        onChange={handleProofImageUpload}
-                        className="hidden"
-                      />
-                    </label>
+                    <div className="flex flex-wrap items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => void handleReadClipboardImage(false)}
+                        className="px-3 py-2 rounded-xl bg-emerald-600/20 hover:bg-emerald-600/35 border border-emerald-500/40 text-emerald-300 font-bold text-xs flex items-center gap-1.5 transition-all"
+                        title="Tempel gambar nota langsung dari clipboard (Ctrl+V)"
+                      >
+                        <ClipboardPaste className="w-3.5 h-3.5" />
+                        <span>Tempel Gambar (Ctrl+V)</span>
+                      </button>
+
+                      <label className="px-3.5 py-2 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-white font-bold text-xs flex items-center gap-2 cursor-pointer transition-all shadow-md shadow-cyan-600/20">
+                        <Plus className="w-3.5 h-3.5" />
+                        <span>Tambah Foto Nota (File)</span>
+                        <input
+                          type="file"
+                          accept="image/*"
+                          multiple
+                          onChange={(e) => {
+                            handleProofImageUpload(e);
+                            e.target.value = '';
+                          }}
+                          className="hidden"
+                        />
+                      </label>
+                    </div>
                   </div>
+
+                  {pasteNotice && (
+                    <div className={`px-3 py-2 rounded-xl border text-[11px] font-semibold flex items-center gap-2 ${
+                      pasteNotice.type === 'success'
+                        ? 'bg-emerald-500/15 border-emerald-500/35 text-emerald-300'
+                        : 'bg-cyan-500/10 border-cyan-500/30 text-cyan-200'
+                    }`}>
+                      <ClipboardPaste className="w-3.5 h-3.5 shrink-0" />
+                      <span>{pasteNotice.text}</span>
+                    </div>
+                  )}
 
                   {/* List / Grid of Sequential Receipt Photos */}
                   {receiptProofItems.length > 0 ? (
@@ -1346,13 +1467,17 @@ export const GoodsReceivingView: React.FC<GoodsReceivingViewProps> = ({
                       ))}
                     </div>
                   ) : (
-                    <div className="p-4 rounded-xl bg-amber-950/30 border border-dashed border-amber-500/50 text-center text-xs text-amber-200 space-y-1">
+                    <div
+                      tabIndex={0}
+                      onPaste={(e) => handleNotaImagePaste(e, false)}
+                      className="p-4 rounded-xl bg-amber-950/30 border border-dashed border-amber-500/50 hover:border-cyan-400/70 focus:border-cyan-400 outline-none text-center text-xs text-amber-200 space-y-1 cursor-pointer transition-colors"
+                    >
                       <div className="font-bold text-amber-300 flex items-center justify-center gap-1.5">
                         <AlertTriangle className="w-4 h-4 shrink-0" />
-                        <span>Bukti Nota Fisik Masih Kosong (Wajib Diunggah)</span>
+                        <span>Bukti Nota Fisik Masih Kosong (Wajib Diunggah atau Di-Paste)</span>
                       </div>
                       <p className="text-[11px] text-amber-200/80">
-                        Masukkan foto/scan nota fisik menggunakan tombol <b>&quot;Tambah Foto Nota&quot;</b> di atas. Penerimaan barang tidak dapat dilanjutkan sebelum nomor nota dan foto nota diunggah.
+                        Klik tombol <b>&quot;Tambah Foto Nota&quot;</b>, klik <b>&quot;Tempel Gambar (Ctrl+V)&quot;</b>, atau langsung tekan <b>Ctrl+V</b> di kotak/kolom nota ini untuk menempel screenshot/foto nota.
                       </p>
                     </div>
                   )}
@@ -1608,7 +1733,10 @@ export const GoodsReceivingView: React.FC<GoodsReceivingViewProps> = ({
             </div>
 
             {/* Content Form */}
-            <div className="p-6 overflow-y-auto space-y-5 text-xs">
+            <div
+              onPaste={(e) => handleNotaImagePaste(e, true)}
+              className="p-6 overflow-y-auto space-y-5 text-xs"
+            >
               {/* Info Box */}
               <div className="p-3.5 rounded-xl bg-amber-500/10 border border-amber-500/20 text-amber-200 text-xs flex items-center justify-between">
                 <span>
@@ -1646,6 +1774,7 @@ export const GoodsReceivingView: React.FC<GoodsReceivingViewProps> = ({
                     type="text"
                     value={editProofNumber}
                     onChange={(e) => setEditProofNumber(e.target.value)}
+                    onPaste={(e) => handleNotaImagePaste(e, true)}
                     className="w-full px-3 py-2 rounded-xl bg-slate-800 border border-slate-700 text-white font-mono focus:outline-none focus:border-amber-400"
                   />
                 </div>
@@ -1702,32 +1831,46 @@ export const GoodsReceivingView: React.FC<GoodsReceivingViewProps> = ({
                 </div>
               </div>
 
-              {/* Bukti Foto Nota Fisik (Mendukung Multi-Foto & Penomoran Urut) */}
-              <div className="p-3.5 rounded-xl bg-slate-950 border border-slate-800 space-y-3">
-                <div className="flex items-center justify-between">
+              {/* Bukti Foto Nota Fisik (Mendukung Multi-Foto, File Upload & Paste Ctrl+V) */}
+              <div
+                tabIndex={0}
+                onPaste={(e) => handleNotaImagePaste(e, true)}
+                className="p-3.5 rounded-xl bg-slate-950 border border-slate-800 space-y-3 outline-none focus:border-cyan-500/50"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
                   <div>
                     <span className="font-semibold text-slate-300 flex items-center gap-1.5">
                       <Receipt className="w-4 h-4 text-emerald-400" />
                       Lampiran Foto Bukti Nota Fisik ({editProofItems.length} Foto Terlampir)
                     </span>
                     <p className="text-[10px] text-slate-400 mt-0.5">
-                      Setiap foto otomatis memiliki penomoran urut resmi dan disinkronkan ke dokumen PO/GRN serta modul Petty Cash.
+                      Dukung pilih berkas atau tempel gambar langsung via <b>Ctrl+V</b> di kolom nota.
                     </p>
                   </div>
-                  <label className="cursor-pointer px-3 py-1.5 rounded-lg bg-emerald-600/30 hover:bg-emerald-600/40 text-emerald-300 font-bold border border-emerald-500/40 flex items-center gap-1.5 text-xs transition-all shadow-sm">
-                    <Plus className="w-3.5 h-3.5" />
-                    <span>+ Tambah Foto Nota</span>
-                    <input
-                      type="file"
-                      accept="image/*"
-                      multiple
-                      className="hidden"
-                      onChange={(e) => {
-                        handleMultipleProofImagesUpload(e.target.files, true);
-                        e.target.value = '';
-                      }}
-                    />
-                  </label>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => void handleReadClipboardImage(true)}
+                      className="px-3 py-1.5 rounded-lg bg-cyan-600/20 hover:bg-cyan-600/35 text-cyan-300 font-bold border border-cyan-500/40 flex items-center gap-1.5 text-xs transition-all"
+                    >
+                      <ClipboardPaste className="w-3.5 h-3.5" />
+                      <span>Tempel (Ctrl+V)</span>
+                    </button>
+                    <label className="cursor-pointer px-3 py-1.5 rounded-lg bg-emerald-600/30 hover:bg-emerald-600/40 text-emerald-300 font-bold border border-emerald-500/40 flex items-center gap-1.5 text-xs transition-all shadow-sm">
+                      <Plus className="w-3.5 h-3.5" />
+                      <span>+ Tambah Foto Nota</span>
+                      <input
+                        type="file"
+                        accept="image/*"
+                        multiple
+                        className="hidden"
+                        onChange={(e) => {
+                          handleMultipleProofImagesUpload(e.target.files, true);
+                          e.target.value = '';
+                        }}
+                      />
+                    </label>
+                  </div>
                 </div>
 
                 {editProofItems.length > 0 ? (

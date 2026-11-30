@@ -46,7 +46,8 @@ import {
   Lock,
   AlertTriangle,
   Smartphone,
-  PenTool
+  PenTool,
+  ClipboardPaste
 } from 'lucide-react';
 import { getSpecimenSignature } from '../utils/signatureUtils';
 import {
@@ -646,6 +647,8 @@ export const PettyCashSettlementView: React.FC<PettyCashSettlementViewProps> = (
     // Setelah dikonfirmasi & dipindahkan ke Berkas Tagihan Kas Kecil, kosongkan data kerja Petty Cash Settlement agar siap untuk penarikan data selanjutnya
     const clearedPeriod: PettyCashSettlementPeriod = {
       ...activePeriod,
+      startDate: '',
+      endDate: '',
       itdcInvoiceNumber: '',
       items: [],
       totalDebit: 0,
@@ -690,6 +693,7 @@ export const PettyCashSettlementView: React.FC<PettyCashSettlementViewProps> = (
   const [newPaidBy, setNewPaidBy] = useState('Agus');
   const [newProofImage, setNewProofImage] = useState<string>('');
   const [manualExpenseError, setManualExpenseError] = useState<string | null>(null);
+  const [manualPasteNotice, setManualPasteNotice] = useState<{ type: 'success' | 'info'; text: string } | null>(null);
 
   // Distinct departments in active period
   const departmentsList = useMemo(() => {
@@ -1719,10 +1723,9 @@ export const PettyCashSettlementView: React.FC<PettyCashSettlementViewProps> = (
     showStatusBanner('info', 'Baris transaksi pengeluaran berhasil dihapus dari periode aktif.');
   };
 
-  // Handle image upload from computer with sharp high-clarity pixel & size optimization
-  const handleUploadReceiptImage = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
+  // Shared sharp high-clarity pixel & size optimization for uploaded or pasted receipt images
+  const processReceiptImageFile = async (file: File, fromClipboard = false) => {
+    setManualExpenseError(null);
     try {
       const optimized = await optimizeReceiptImage(file, {
         maxDimension: 1400,
@@ -1730,14 +1733,81 @@ export const PettyCashSettlementView: React.FC<PettyCashSettlementViewProps> = (
         initialQuality: 0.88
       });
       setNewProofImage(optimized);
+      if (fromClipboard) {
+        setManualPasteNotice({ type: 'success', text: '✓ Gambar bukti nota berhasil ditempel (paste) dari clipboard!' });
+      }
     } catch {
       const reader = new FileReader();
       reader.onloadend = () => {
         setNewProofImage(String(reader.result || ''));
+        if (fromClipboard) {
+          setManualPasteNotice({ type: 'success', text: '✓ Gambar bukti nota berhasil ditempel (paste) dari clipboard!' });
+        }
       };
       reader.readAsDataURL(file);
+    }
+  };
+
+  // Handle image upload from computer with sharp high-clarity pixel & size optimization
+  const handleUploadReceiptImage = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      await processReceiptImageFile(file, false);
     } finally {
       e.target.value = '';
+    }
+  };
+
+  // Handle direct Ctrl+V / Cmd+V paste of receipt image inside modal or Nomor Nota input
+  const handleManualNotaImagePaste = (e: React.ClipboardEvent) => {
+    const clipboardData = e.clipboardData;
+    if (!clipboardData) return;
+
+    let imageFile: File | null = null;
+    if (clipboardData.items && clipboardData.items.length > 0) {
+      for (let i = 0; i < clipboardData.items.length; i++) {
+        const item = clipboardData.items[i];
+        if (item.type && item.type.startsWith('image/')) {
+          const blob = item.getAsFile();
+          if (blob) {
+            const ext = (item.type.split('/')[1] || 'png').replace(/[^a-z0-9]/gi, '');
+            imageFile = new File([blob], `Paste_Nota_${Date.now()}.${ext}`, { type: item.type });
+            break;
+          }
+        }
+      }
+    } else if (clipboardData.files && clipboardData.files.length > 0) {
+      const f = Array.from(clipboardData.files).find(file => file.type && file.type.startsWith('image/'));
+      if (f) imageFile = f;
+    }
+
+    if (imageFile) {
+      e.preventDefault();
+      void processReceiptImageFile(imageFile, true);
+    }
+  };
+
+  const handleReadManualClipboardImage = async () => {
+    try {
+      if (typeof navigator === 'undefined' || !navigator.clipboard || typeof navigator.clipboard.read !== 'function') {
+        setManualPasteNotice({ type: 'info', text: 'Klik di kolom Nomor Nota atau kotak bukti nota lalu tekan Ctrl+V (Cmd+V) untuk menempel gambar.' });
+        return;
+      }
+      const items = await navigator.clipboard.read();
+      for (let i = 0; i < items.length; i++) {
+        const imgType = items[i].types.find(t => t.startsWith('image/'));
+        if (imgType) {
+          const blob = await items[i].getType(imgType);
+          const ext = (imgType.split('/')[1] || 'png').replace(/[^a-z0-9]/gi, '');
+          const file = new File([blob], `Paste_Nota_${Date.now()}.${ext}`, { type: imgType });
+          await processReceiptImageFile(file, true);
+          return;
+        }
+      }
+      setManualPasteNotice({ type: 'info', text: 'Tidak ditemukan gambar di clipboard. Salin gambar/screenshot nota terlebih dahulu lalu tekan Ctrl+V.' });
+    } catch {
+      setManualPasteNotice({ type: 'info', text: 'Browser meminta tempel langsung: klik di kolom Nota lalu tekan Ctrl+V (atau Cmd+V).' });
     }
   };
 
@@ -2906,7 +2976,11 @@ export const PettyCashSettlementView: React.FC<PettyCashSettlementViewProps> = (
               </button>
             </div>
 
-            <form onSubmit={handleSaveNewExpense} className="p-5 overflow-y-auto space-y-4 text-xs">
+            <form
+              onSubmit={handleSaveNewExpense}
+              onPaste={handleManualNotaImagePaste}
+              className="p-5 overflow-y-auto space-y-4 text-xs"
+            >
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className="block text-slate-300 font-semibold mb-1">Tanggal Transaksi (DD/MM/YYYY) *</label>
@@ -2920,7 +2994,9 @@ export const PettyCashSettlementView: React.FC<PettyCashSettlementViewProps> = (
                   />
                 </div>
                 <div>
-                  <label className="block text-slate-300 font-semibold mb-1">Nomor Nota / Kwitansi Fisik *</label>
+                  <label className="block text-slate-300 font-semibold mb-1">
+                    Nomor Nota / Kwitansi Fisik * <span className="text-[10px] text-cyan-400 font-normal">(Bisa Ctrl+V foto nota)</span>
+                  </label>
                   <input
                     type="text"
                     value={newReceiptNumber}
@@ -2928,7 +3004,8 @@ export const PettyCashSettlementView: React.FC<PettyCashSettlementViewProps> = (
                       setNewReceiptNumber(e.target.value);
                       if (manualExpenseError) setManualExpenseError(null);
                     }}
-                    placeholder="Masukkan nomor nota fisik manual..."
+                    onPaste={handleManualNotaImagePaste}
+                    placeholder="Masukkan no. nota atau Ctrl+V gambar nota..."
                     className={`w-full px-3 py-2 rounded-xl bg-slate-800 border text-white font-mono focus:outline-none ${
                       !newReceiptNumber.trim()
                         ? 'border-amber-500/70 focus:border-amber-400'
@@ -3026,35 +3103,49 @@ export const PettyCashSettlementView: React.FC<PettyCashSettlementViewProps> = (
                 </div>
               </div>
 
-              {/* Upload Bukti Nota Fisik (Wajib) */}
-              <div className="pt-2 border-t border-slate-800 space-y-2.5">
+              {/* Upload atau Paste Bukti Nota Fisik (Wajib) */}
+              <div
+                tabIndex={0}
+                onPaste={handleManualNotaImagePaste}
+                className="pt-2 border-t border-slate-800 space-y-2.5 outline-none rounded-xl"
+              >
                 <div className="flex items-center justify-between gap-2">
                   <label className="block text-slate-300 font-semibold">
-                    Unggah Foto / Scan Bukti Nota Fisik *
+                    Unggah / Tempel (Paste) Foto Bukti Nota Fisik *
                   </label>
                   <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full border ${
                     newProofImage
                       ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
                       : 'bg-amber-500/15 text-amber-300 border-amber-500/40'
                   }`}>
-                    {newProofImage ? '✓ Foto Nota Siap' : 'Wajib Diunggah'}
+                    {newProofImage ? '✓ Foto Nota Siap' : 'Wajib Diunggah / Paste'}
                   </span>
                 </div>
 
-                <div className="flex flex-wrap items-center gap-3">
+                <div className="flex flex-wrap items-center gap-2.5">
                   <label className="px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-cyan-400 font-bold text-xs flex items-center gap-2 cursor-pointer transition-colors">
                     <Upload className="w-3.5 h-3.5" />
-                    <span>{newProofImage ? 'Ganti Foto Nota...' : 'Pilih Berkas Foto Nota...'}</span>
+                    <span>{newProofImage ? 'Ganti Berkas Nota...' : 'Pilih Berkas Foto Nota...'}</span>
                     <input
                       type="file"
                       accept="image/*"
                       onChange={(e) => {
                         setManualExpenseError(null);
+                        setManualPasteNotice(null);
                         handleUploadReceiptImage(e);
                       }}
                       className="hidden"
                     />
                   </label>
+                  <button
+                    type="button"
+                    onClick={() => void handleReadManualClipboardImage()}
+                    className="px-3.5 py-2 rounded-xl bg-emerald-600/20 hover:bg-emerald-600/35 border border-emerald-500/40 text-emerald-300 font-bold text-xs flex items-center gap-1.5 transition-colors"
+                    title="Tempel gambar nota dari clipboard (Ctrl+V)"
+                  >
+                    <ClipboardPaste className="w-3.5 h-3.5" />
+                    <span>Tempel Gambar (Ctrl+V)</span>
+                  </button>
                   {newProofImage ? (
                     <div className="flex items-center gap-2">
                       <img
@@ -3064,18 +3155,36 @@ export const PettyCashSettlementView: React.FC<PettyCashSettlementViewProps> = (
                       />
                       <button
                         type="button"
-                        onClick={() => setNewProofImage('')}
+                        onClick={() => {
+                          setNewProofImage('');
+                          setManualPasteNotice(null);
+                        }}
                         className="text-[11px] text-rose-400 hover:text-rose-300 font-semibold underline"
                       >
                         Hapus Foto
                       </button>
                     </div>
                   ) : (
-                    <span className="text-[11px] text-amber-300">
-                      Foto nota wajib diunggah terlebih dahulu agar transaksi bisa disimpan.
-                    </span>
+                    <div
+                      tabIndex={0}
+                      onPaste={handleManualNotaImagePaste}
+                      className="w-full p-2.5 rounded-xl bg-slate-950/70 border border-dashed border-amber-500/50 hover:border-cyan-400/70 focus:border-cyan-400 outline-none text-[11px] text-amber-200/90 cursor-pointer transition-colors"
+                    >
+                      Pilih file foto nota atau langsung tekan <b>Ctrl+V</b> di kolom Nomor Nota / area ini untuk menempel gambar nota.
+                    </div>
                   )}
                 </div>
+
+                {manualPasteNotice && (
+                  <div className={`px-3 py-1.5 rounded-xl border text-[11px] font-semibold flex items-center gap-2 ${
+                    manualPasteNotice.type === 'success'
+                      ? 'bg-emerald-500/15 border-emerald-500/35 text-emerald-300'
+                      : 'bg-cyan-500/10 border-cyan-500/30 text-cyan-200'
+                  }`}>
+                    <ClipboardPaste className="w-3.5 h-3.5 shrink-0" />
+                    <span>{manualPasteNotice.text}</span>
+                  </div>
+                )}
               </div>
 
               {(manualExpenseError || !newReceiptNumber.trim() || !newProofImage) && (
