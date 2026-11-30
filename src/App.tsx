@@ -1776,31 +1776,49 @@ export default function App() {
           )}
 
           {activeTab === 'google-sheets' && (
-            <GoogleSheetsSyncView
-              prs={prs}
-              pos={pos}
-              grns={grns}
-              pettyCashPeriods={pettyCashPeriods}
-              billingFiles={billingFiles}
-              items={items}
-              vendors={vendors}
-              coas={coas}
-              costCenters={costCenters}
-              users={users}
-              currentUser={currentUser}
-              onUpdatePrs={(updated) => {
-                setPrs(updated);
-                saveStoredPRs(updated);
-              }}
-              onUpdatePos={(updated) => {
-                setPos(updated);
-                saveStoredPOs(updated);
-              }}
-              onUpdateGrns={(updated) => {
-                setGrns(updated);
-                saveStoredGRNs(updated);
-              }}
-            />
+            (currentUser.role === 'ADMIN' || currentUser.role === 'GM') ? (
+              <GoogleSheetsSyncView
+                prs={prs}
+                pos={pos}
+                grns={grns}
+                pettyCashPeriods={pettyCashPeriods}
+                billingFiles={billingFiles}
+                items={items}
+                vendors={vendors}
+                coas={coas}
+                costCenters={costCenters}
+                users={users}
+                currentUser={currentUser}
+                onUpdatePrs={(updated) => {
+                  setPrs(updated);
+                  saveStoredPRs(updated);
+                }}
+                onUpdatePos={(updated) => {
+                  setPos(updated);
+                  saveStoredPOs(updated);
+                }}
+                onUpdateGrns={(updated) => {
+                  setGrns(updated);
+                  saveStoredGRNs(updated);
+                }}
+              />
+            ) : (
+              <div className="p-6 sm:p-8 rounded-2xl bg-slate-900 border border-slate-800 text-center max-w-lg mx-auto my-12 space-y-4 shadow-2xl">
+                <div className="w-12 h-12 rounded-full bg-amber-500/10 border border-amber-500/20 text-amber-400 flex items-center justify-center mx-auto">
+                  <ShieldAlert className="w-6 h-6" />
+                </div>
+                <h2 className="text-base font-bold text-white">Akses Google Sheets Database Terbatas</h2>
+                <p className="text-xs text-slate-400 leading-relaxed">
+                  Modul sinkronisasi Google Sheets Database hanya dapat diakses oleh Administrator dan General Manager (GM).
+                </p>
+                <button
+                  onClick={() => setActiveTab('dashboard')}
+                  className="px-4 py-2 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-white font-bold text-xs"
+                >
+                  Kembali ke Dashboard
+                </button>
+              </div>
+            )
           )}
 
           {activeTab === 'training-manual' && (

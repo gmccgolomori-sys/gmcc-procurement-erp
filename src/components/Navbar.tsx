@@ -179,7 +179,7 @@ export const Navbar: React.FC<NavbarProps> = ({
     {
       title: 'Data & Sistem',
       items: [
-        ...(canAccessRestricted
+        ...(isAdminOrGm
           ? [{ id: 'google-sheets', label: 'Google Sheets Database', icon: <FileSpreadsheet className="w-4 h-4 text-emerald-400" /> }]
           : []),
         ...(canAccessRestricted || currentUser.role === 'REQUESTOR'

@@ -146,11 +146,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
       label: 'Recipe Cost Center', 
       icon: <ChefHat className="w-4 h-4 text-cyan-400" />
     },
-    // Google Sheets Database (2-Way Sync)
-    ...(canAccessRestricted ? [{ 
+    // Google Sheets Database (2-Way Sync) — Khusus Admin & GM
+    ...(isAdminOrGm ? [{ 
       id: 'google-sheets' as ActiveTab, 
       label: 'Google Sheets Database', 
-      icon: <FileSpreadsheet className="w-4 h-4 text-emerald-400" /> 
+      icon: <FileSpreadsheet className="w-4 h-4 text-emerald-400" />,
+      adminOnly: true
     }] : []),
     // Master Data (Katalog Barang & Spesifikasi) - Requestor diizinkan membuka dan mengisi
     ...((canAccessRestricted || currentUserRole === 'REQUESTOR') ? [{ 

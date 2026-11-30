@@ -71,6 +71,15 @@ interface PettyCashSettlementViewProps {
   onNavigateToBillingFiles?: () => void;
 }
 
+const formatRupiah = (val?: number) => {
+  const num = typeof val === 'number' && !isNaN(val) ? val : 0;
+  return new Intl.NumberFormat('id-ID', {
+    style: 'currency',
+    currency: 'IDR',
+    maximumFractionDigits: 0
+  }).format(num);
+};
+
 export const PettyCashSettlementView: React.FC<PettyCashSettlementViewProps> = ({
   periods,
   onSavePeriod,
@@ -594,15 +603,6 @@ export const PettyCashSettlementView: React.FC<PettyCashSettlementViewProps> = (
   const [newProofType, setNewProofType] = useState<ExpenseReceiptProof['proofType']>('NOTA_KONTAN');
   const [newPaidBy, setNewPaidBy] = useState('Agus');
   const [newProofImage, setNewProofImage] = useState<string>('');
-
-  const formatRupiah = (val?: number) => {
-    const num = typeof val === 'number' && !isNaN(val) ? val : 0;
-    return new Intl.NumberFormat('id-ID', {
-      style: 'currency',
-      currency: 'IDR',
-      maximumFractionDigits: 0
-    }).format(num);
-  };
 
   // Distinct departments in active period
   const departmentsList = useMemo(() => {
