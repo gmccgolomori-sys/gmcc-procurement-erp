@@ -69,6 +69,10 @@
           "type": "array",
           "description": "Bounded allowlist (max 50) of verified staff email addresses authorized to query workspace records."
         },
+        "memberUids": {
+          "type": "array",
+          "description": "Optional bounded allowlist (max 50) of Admin-provisioned Firebase Auth UIDs authorized to query workspace records directly via Email/Password login."
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time",
@@ -228,6 +232,10 @@
           "type": "array",
           "description": "Bounded allowlist (max 50) of verified workspace emails permitted to list operational directory."
         },
+        "memberUids": {
+          "type": "array",
+          "description": "Optional bounded allowlist (max 50) of Admin-provisioned Firebase Auth UIDs permitted to list operational directory."
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time",
@@ -363,6 +371,10 @@
         "memberEmails": {
           "type": "array",
           "description": "Bounded allowlist (max 50) of verified workspace emails permitted to query this document."
+        },
+        "memberUids": {
+          "type": "array",
+          "description": "Optional bounded allowlist (max 50) of Admin-provisioned Firebase Auth UIDs permitted to query this document."
         },
         "payload": {
           "type": "object",

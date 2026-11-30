@@ -24,7 +24,7 @@ service cloud.firestore {
 
     function isAdmin() {
       return isBootstrapAdmin() || (
-        isVerifiedUser() &&
+        isSignedIn() &&
         exists(/databases/$(database)/documents/admins/$(request.auth.uid))
       );
     }
@@ -95,13 +95,19 @@ service cloud.firestore {
         listVal[0].size() <= 160;
     }
 
+    function isValidMemberUids(listVal) {
+      return listVal is list &&
+        listVal.size() <= 50 &&
+        (listVal.size() == 0 || isValidId(listVal[0]));
+    }
+
     // Pillar 1: Master Gate relational membership check (never called in allow list)
     function workspaceExists(workspaceId) {
       return exists(/databases/$(database)/documents/workspaces/$(workspaceId));
     }
 
     function isActiveWorkspaceMember(workspaceId) {
-      return isVerifiedUser() &&
+      return isSignedIn() &&
         exists(/databases/$(database)/documents/workspaces/$(workspaceId)/members/$(request.auth.uid)) &&
         get(/databases/$(database)/documents/workspaces/$(workspaceId)/members/$(request.auth.uid)).data.status == 'ACTIVE';
     }
@@ -122,12 +128,13 @@ service cloud.firestore {
 
     function isValidWorkspace(data, workspaceId) {
       return data.keys().hasAll(['id', 'name', 'ownerId', 'memberEmails', 'createdAt', 'updatedAt']) &&
-        data.keys().hasOnly(['id', 'name', 'ownerId', 'memberEmails', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'name', 'ownerId', 'memberEmails', 'memberUids', 'createdAt', 'updatedAt']) &&
         isValidId(data.id) &&
         data.id == workspaceId &&
         data.name is string && data.name.size() >= 1 && data.name.size() <= 160 &&
         isValidId(data.ownerId) &&
         isValidMemberEmails(data.memberEmails) &&
+        (!('memberUids' in data) || isValidMemberUids(data.memberUids)) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
     }
@@ -150,7 +157,7 @@ service cloud.firestore {
 
     function isValidStaffProfile(data, workspaceId, profileId) {
       return data.keys().hasAll(['id', 'workspaceId', 'username', 'name', 'role', 'department', 'status', 'ownerId', 'memberEmails', 'createdAt', 'updatedAt']) &&
-        data.keys().hasOnly(['id', 'workspaceId', 'username', 'name', 'role', 'department', 'jobTitle', 'status', 'avatarUrl', 'signatureUrl', 'lastLogin', 'ownerId', 'linkedAuthUid', 'memberEmails', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'workspaceId', 'username', 'name', 'role', 'department', 'jobTitle', 'status', 'avatarUrl', 'signatureUrl', 'lastLogin', 'ownerId', 'linkedAuthUid', 'memberEmails', 'memberUids', 'createdAt', 'updatedAt']) &&
         isValidId(data.id) &&
         data.id == profileId &&
         isValidId(data.workspaceId) &&
@@ -167,6 +174,7 @@ service cloud.firestore {
         isValidId(data.ownerId) &&
         (!('linkedAuthUid' in data) || (data.linkedAuthUid is string && data.linkedAuthUid.size() <= 128)) &&
         isValidMemberEmails(data.memberEmails) &&
+        (!('memberUids' in data) || isValidMemberUids(data.memberUids)) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
     }
@@ -190,7 +198,7 @@ service cloud.firestore {
 
     function isValidErpDocument(data, workspaceId, docId) {
       return data.keys().hasAll(['id', 'workspaceId', 'collectionType', 'status', 'ownerId', 'memberEmails', 'payload', 'createdAt', 'updatedAt']) &&
-        data.keys().hasOnly(['id', 'workspaceId', 'collectionType', 'status', 'ownerId', 'memberEmails', 'payload', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'workspaceId', 'collectionType', 'status', 'ownerId', 'memberEmails', 'memberUids', 'payload', 'createdAt', 'updatedAt']) &&
         isValidId(data.id) &&
         data.id == docId &&
         isValidId(data.workspaceId) &&
@@ -199,6 +207,7 @@ service cloud.firestore {
         isValidErpStatus(data.status) &&
         isValidId(data.ownerId) &&
         isValidMemberEmails(data.memberEmails) &&
+        (!('memberUids' in data) || isValidMemberUids(data.memberUids)) &&
         data.payload is map &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
@@ -208,13 +217,13 @@ service cloud.firestore {
     // Collection 1: /admins/{adminUid}
     // =========================================================================
     match /admins/{adminUid} {
-      allow get: if isVerifiedUser() &&
+      allow get: if isSignedIn() &&
         isValidId(adminUid) &&
         (request.auth.uid == adminUid || isAdmin());
 
       allow list: if isBootstrapAdmin();
 
-      allow create: if isVerifiedUser() &&
+      allow create: if isSignedIn() &&
         isValidId(adminUid) &&
         isValidAdminRecord(incoming(), adminUid) &&
         incoming().grantedBy == request.auth.uid &&
@@ -223,7 +232,7 @@ service cloud.firestore {
 
       allow update: if false;
 
-      allow delete: if isVerifiedUser() &&
+      allow delete: if isSignedIn() &&
         isValidId(adminUid) &&
         isAdmin() &&
         adminUid != request.auth.uid;
@@ -233,21 +242,23 @@ service cloud.firestore {
     // Collection 2: /workspaces/{workspaceId}
     // =========================================================================
     match /workspaces/{workspaceId} {
-      allow get: if isVerifiedUser() &&
+      allow get: if isSignedIn() &&
         isValidId(workspaceId) &&
         (
           isAdmin() ||
           existing().ownerId == request.auth.uid ||
-          request.auth.token.email in existing().memberEmails
+          (isVerifiedUser() && request.auth.token.email in existing().memberEmails) ||
+          ('memberUids' in existing() && request.auth.uid in existing().memberUids)
         );
 
-      allow list: if isVerifiedUser() && (
+      allow list: if isSignedIn() && (
         isBootstrapAdmin() ||
         existing().ownerId == request.auth.uid ||
-        request.auth.token.email in existing().memberEmails
+        (isVerifiedUser() && request.auth.token.email in existing().memberEmails) ||
+        ('memberUids' in existing() && request.auth.uid in existing().memberUids)
       );
 
-      allow create: if isVerifiedUser() &&
+      allow create: if isSignedIn() &&
         isValidId(workspaceId) &&
         isValidWorkspace(incoming(), workspaceId) &&
         incoming().ownerId == request.auth.uid &&
@@ -255,7 +266,7 @@ service cloud.firestore {
         incoming().updatedAt == request.time &&
         isAdmin();
 
-      allow update: if isVerifiedUser() &&
+      allow update: if isSignedIn() &&
         isValidId(workspaceId) &&
         isValidWorkspace(incoming(), workspaceId) &&
         incoming().ownerId == existing().ownerId &&
@@ -263,7 +274,7 @@ service cloud.firestore {
         incoming().updatedAt == request.time &&
         (
           isAdmin() &&
-          incoming().diff(existing()).affectedKeys().hasOnly(['name', 'memberEmails', 'updatedAt'])
+          incoming().diff(existing()).affectedKeys().hasOnly(['name', 'memberEmails', 'memberUids', 'updatedAt'])
         );
 
       allow delete: if false;
@@ -272,19 +283,19 @@ service cloud.firestore {
       // Subcollection 2A: /workspaces/{workspaceId}/members/{memberUid}
       // -----------------------------------------------------------------------
       match /members/{memberUid} {
-        allow get: if isVerifiedUser() &&
+        allow get: if isSignedIn() &&
           isValidId(workspaceId) &&
           isValidId(memberUid) &&
           workspaceExists(workspaceId) &&
           (request.auth.uid == memberUid || isAdmin());
 
-        allow list: if isVerifiedUser() && (
+        allow list: if isSignedIn() && (
           isBootstrapAdmin() ||
           existing().uid == request.auth.uid ||
           existing().ownerId == request.auth.uid
         );
 
-        allow create: if isVerifiedUser() &&
+        allow create: if isSignedIn() &&
           isValidId(workspaceId) &&
           isValidId(memberUid) &&
           isValidWorkspaceMember(incoming(), workspaceId, memberUid) &&
@@ -295,7 +306,8 @@ service cloud.firestore {
           (
             isAdmin() ||
             (
-              // Verified staff self-enrollment strictly bound to Admin-authored active StaffProfile & private credentials
+              // Verified Google staff self-enrollment strictly bound to Admin-authored active StaffProfile & private credentials
+              isVerifiedUser() &&
               memberUid == request.auth.uid &&
               incoming().email == request.auth.token.email &&
               incoming().status == 'ACTIVE' &&
@@ -307,7 +319,7 @@ service cloud.firestore {
             )
           );
 
-        allow update: if isVerifiedUser() &&
+        allow update: if isSignedIn() &&
           isValidId(workspaceId) &&
           isValidId(memberUid) &&
           isValidWorkspaceMember(incoming(), workspaceId, memberUid) &&
@@ -320,7 +332,7 @@ service cloud.firestore {
             incoming().diff(existing()).affectedKeys().hasOnly(['email', 'staffProfileId', 'role', 'status', 'updatedAt'])
           );
 
-        allow delete: if isVerifiedUser() &&
+        allow delete: if isSignedIn() &&
           isValidId(workspaceId) &&
           isValidId(memberUid) &&
           workspaceExists(workspaceId) &&
@@ -331,19 +343,20 @@ service cloud.firestore {
       // Subcollection 2B: /workspaces/{workspaceId}/staffProfiles/{profileId}
       // -----------------------------------------------------------------------
       match /staffProfiles/{profileId} {
-        allow get: if isVerifiedUser() &&
+        allow get: if isSignedIn() &&
           isValidId(workspaceId) &&
           isValidId(profileId) &&
           workspaceExists(workspaceId) &&
           (isAdmin() || isActiveWorkspaceMember(workspaceId));
 
-        allow list: if isVerifiedUser() && (
+        allow list: if isSignedIn() && (
           isBootstrapAdmin() ||
           existing().ownerId == request.auth.uid ||
-          request.auth.token.email in existing().memberEmails
+          (isVerifiedUser() && request.auth.token.email in existing().memberEmails) ||
+          ('memberUids' in existing() && request.auth.uid in existing().memberUids)
         );
 
-        allow create: if isVerifiedUser() &&
+        allow create: if isSignedIn() &&
           isValidId(workspaceId) &&
           isValidId(profileId) &&
           isValidStaffProfile(incoming(), workspaceId, profileId) &&
@@ -353,7 +366,7 @@ service cloud.firestore {
           workspaceExists(workspaceId) &&
           isAdmin();
 
-        allow update: if isVerifiedUser() &&
+        allow update: if isSignedIn() &&
           isValidId(workspaceId) &&
           isValidId(profileId) &&
           isValidStaffProfile(incoming(), workspaceId, profileId) &&
@@ -367,7 +380,7 @@ service cloud.firestore {
               isAdmin() &&
               incoming().diff(existing()).affectedKeys().hasOnly([
                 'username', 'name', 'role', 'department', 'jobTitle', 'status',
-                'avatarUrl', 'signatureUrl', 'lastLogin', 'linkedAuthUid', 'memberEmails', 'updatedAt'
+                'avatarUrl', 'signatureUrl', 'lastLogin', 'linkedAuthUid', 'memberEmails', 'memberUids', 'updatedAt'
               ])
             ) ||
             // Tier 2: Linked active staff self-update (non-RBAC fields only)
@@ -379,7 +392,7 @@ service cloud.firestore {
             )
           );
 
-        allow delete: if isVerifiedUser() &&
+        allow delete: if isSignedIn() &&
           isValidId(workspaceId) &&
           isValidId(profileId) &&
           workspaceExists(workspaceId) &&
@@ -390,7 +403,7 @@ service cloud.firestore {
         // /workspaces/{workspaceId}/staffProfiles/{profileId}/private/{docId}
         // ---------------------------------------------------------------------
         match /private/{docId} {
-          allow get: if isVerifiedUser() &&
+          allow get: if isSignedIn() &&
             isValidId(workspaceId) &&
             isValidId(profileId) &&
             isValidId(docId) &&
@@ -399,16 +412,16 @@ service cloud.firestore {
             (
               isAdmin() ||
               ('linkedAuthUid' in existing() && existing().linkedAuthUid == request.auth.uid) ||
-              existing().email == request.auth.token.email
+              (isVerifiedUser() && existing().email == request.auth.token.email)
             );
 
-          allow list: if isVerifiedUser() && (
+          allow list: if isSignedIn() && (
             isBootstrapAdmin() ||
-            existing().email == request.auth.token.email ||
+            (isVerifiedUser() && existing().email == request.auth.token.email) ||
             ('linkedAuthUid' in existing() && existing().linkedAuthUid == request.auth.uid)
           );
 
-          allow create: if isVerifiedUser() &&
+          allow create: if isSignedIn() &&
             isValidId(workspaceId) &&
             isValidId(profileId) &&
             isValidId(docId) &&
@@ -422,7 +435,7 @@ service cloud.firestore {
             existsAfter(/databases/$(database)/documents/workspaces/$(workspaceId)/staffProfiles/$(profileId)) &&
             isAdmin();
 
-          allow update: if isVerifiedUser() &&
+          allow update: if isSignedIn() &&
             isValidId(workspaceId) &&
             isValidId(profileId) &&
             isValidId(docId) &&
@@ -443,13 +456,13 @@ service cloud.firestore {
               // Tier 2: Owner updates own password hash or links own Auth UID
               (
                 (('linkedAuthUid' in existing() && existing().linkedAuthUid == request.auth.uid) ||
-                  existing().email == request.auth.token.email) &&
+                  (isVerifiedUser() && existing().email == request.auth.token.email)) &&
                 incoming().diff(existing()).affectedKeys().hasOnly(['passwordSalt', 'passwordHash', 'linkedAuthUid', 'updatedAt']) &&
                 (!('linkedAuthUid' in incoming()) || incoming().linkedAuthUid == request.auth.uid)
               )
             );
 
-          allow delete: if isVerifiedUser() &&
+          allow delete: if isSignedIn() &&
             isValidId(workspaceId) &&
             isValidId(profileId) &&
             isValidId(docId) &&
@@ -463,19 +476,20 @@ service cloud.firestore {
       // Subcollection 2C: /workspaces/{workspaceId}/erpDocuments/{docId}
       // -----------------------------------------------------------------------
       match /erpDocuments/{docId} {
-        allow get: if isVerifiedUser() &&
+        allow get: if isSignedIn() &&
           isValidId(workspaceId) &&
           isValidId(docId) &&
           workspaceExists(workspaceId) &&
           (isAdmin() || isActiveWorkspaceMember(workspaceId));
 
-        allow list: if isVerifiedUser() && (
+        allow list: if isSignedIn() && (
           isBootstrapAdmin() ||
           existing().ownerId == request.auth.uid ||
-          request.auth.token.email in existing().memberEmails
+          (isVerifiedUser() && request.auth.token.email in existing().memberEmails) ||
+          ('memberUids' in existing() && request.auth.uid in existing().memberUids)
         );
 
-        allow create: if isVerifiedUser() &&
+        allow create: if isSignedIn() &&
           isValidId(workspaceId) &&
           isValidId(docId) &&
           isValidErpDocument(incoming(), workspaceId, docId) &&
@@ -485,7 +499,7 @@ service cloud.firestore {
           workspaceExists(workspaceId) &&
           (isAdmin() || isActiveWorkspaceMember(workspaceId));
 
-        allow update: if isVerifiedUser() &&
+        allow update: if isSignedIn() &&
           isValidId(workspaceId) &&
           isValidId(docId) &&
           isValidErpDocument(incoming(), workspaceId, docId) &&
@@ -498,7 +512,7 @@ service cloud.firestore {
             // Tier 1: Admin override (can manage all mutable fields including archived/locked states)
             (
               isAdmin() &&
-              incoming().diff(existing()).affectedKeys().hasOnly(['payload', 'status', 'memberEmails', 'updatedAt'])
+              incoming().diff(existing()).affectedKeys().hasOnly(['payload', 'status', 'memberEmails', 'memberUids', 'updatedAt'])
             ) ||
             // Tier 2: Active workspace member operational update (Terminal State Locked)
             (
@@ -509,7 +523,7 @@ service cloud.firestore {
             )
           );
 
-        allow delete: if isVerifiedUser() &&
+        allow delete: if isSignedIn() &&
           isValidId(workspaceId) &&
           isValidId(docId) &&
           workspaceExists(workspaceId) &&

@@ -1,8 +1,11 @@
 import {
   User as FirebaseUser,
+  createUserWithEmailAndPassword,
   onAuthStateChanged,
+  signInWithEmailAndPassword,
   signInWithPopup,
-  signOut
+  signOut,
+  updatePassword
 } from 'firebase/auth';
 import {
   collection,
@@ -39,10 +42,18 @@ import {
 import { SequenceRegistry } from '../utils/documentNumbering';
 import { normalizeUserAccount } from '../utils/procurementStorage';
 import { deduplicateReceiptProofCopies, estimateJsonByteSize, repairSvgDataUrl } from '../utils/imageOptimizer';
-import { auth, cloudGoogleProvider, db, handleFirestoreError, OperationType } from '../firebase';
+import {
+  auth,
+  cloudGoogleProvider,
+  db,
+  getProvisionerAuth,
+  handleFirestoreError,
+  OperationType
+} from '../firebase';
 
 export const WORKSPACE_ID = 'gmcc_main';
 export const BOOTSTRAP_ADMIN_EMAIL = 'gmccgolomori@gmail.com';
+export const STAFF_AUTH_DOMAIN = 'staff.golomori.id';
 const VALID_ID_REGEX = /^[a-zA-Z0-9_-]+$/;
 const VALID_EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
@@ -247,6 +258,57 @@ export function buildBoundedMemberEmails(users: UserAccount[], extraEmail?: stri
   return Array.from(emailSet).slice(0, 50);
 }
 
+export function buildBoundedMemberUids(
+  users: UserAccount[],
+  extraUids: Array<string | null | undefined> = []
+): string[] {
+  const uidSet = new Set<string>();
+  for (const raw of extraUids) {
+    const clean = String(raw || '').trim();
+    if (clean && VALID_ID_REGEX.test(clean) && clean.length <= 128) {
+      uidSet.add(clean);
+    }
+  }
+  for (const u of users) {
+    if (u.status === 'INACTIVE') continue;
+    const clean = String(u.linkedAuthUid || '').trim();
+    if (clean && VALID_ID_REGEX.test(clean) && clean.length <= 128) {
+      uidSet.add(clean);
+    }
+    if (uidSet.size >= 50) break;
+  }
+  return Array.from(uidSet).slice(0, 50);
+}
+
+export function buildStaffAuthEmail(username: string): string {
+  const clean = String(username || '')
+    .trim()
+    .replace(/^@+/, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9._-]/g, '');
+  const safeLocal = clean.length >= 2 ? clean : `${clean || 'u'}gmcc`;
+  return `${safeLocal}@${STAFF_AUTH_DOMAIN}`;
+}
+
+export function toFirebaseAuthPassword(rawPassword: string): string {
+  const clean = String(rawPassword ?? '').trim();
+  return clean.length >= 6 ? clean : `${clean}#gmcc`;
+}
+
+function buildWorkspaceCollectionQuery(
+  fbUser: FirebaseUser,
+  subcollection: 'staffProfiles' | 'erpDocuments'
+) {
+  const colRef = collection(db, 'workspaces', WORKSPACE_ID, subcollection);
+  if (isBootstrapAdminUser(fbUser)) {
+    return colRef;
+  }
+  if (fbUser.emailVerified && fbUser.email) {
+    return query(colRef, where('memberEmails', 'array-contains', fbUser.email.trim().toLowerCase()));
+  }
+  return query(colRef, where('memberUids', 'array-contains', fbUser.uid));
+}
+
 // ============================================================================
 // Salted SHA-256 Staff Password Hashing (Zero Plaintext Passwords in Cloud)
 // ============================================================================
@@ -326,6 +388,229 @@ export async function signInCloudWithGoogle(): Promise<FirebaseUser> {
   return result.user;
 }
 
+export interface DirectCloudLoginResult {
+  ok: boolean;
+  user?: UserAccount;
+  providerDisabled?: boolean;
+  error?: string;
+}
+
+const DIRECT_ADMIN_ALIASES = new Set([
+  'admin',
+  'administrator',
+  'gmcc',
+  'gmccgolomori',
+  'gmccgolomori@gmail.com',
+  'admin.it@golomori.id',
+  'it',
+  'it_admin'
+]);
+
+/**
+ * Direct Username/Email + Password login into Firebase Auth (zero Google popup!).
+ * Works on any computer & static GitHub Pages once Email/Password provider is enabled in Firebase Console.
+ */
+export async function signInDirectWithCredentials(
+  identifier: string,
+  rawPassword: string
+): Promise<DirectCloudLoginResult> {
+  const rawInput = String(identifier || '').trim();
+  const cleanInput = rawInput.replace(/^@+/, '').trim().toLowerCase();
+  const cleanPass = String(rawPassword ?? '').trim();
+
+  if (!cleanInput || !cleanPass) {
+    return { ok: false, error: 'Masukkan username/email dan password.' };
+  }
+
+  const candidateEmails: string[] = [];
+  const pushEmail = (em: string) => {
+    const low = em.trim().toLowerCase();
+    if (VALID_EMAIL_REGEX.test(low) && !candidateEmails.includes(low)) {
+      candidateEmails.push(low);
+    }
+  };
+
+  if (cleanInput.includes('@')) {
+    pushEmail(cleanInput);
+    const localPart = cleanInput.split('@')[0] || '';
+    if (localPart) pushEmail(buildStaffAuthEmail(localPart));
+  } else {
+    pushEmail(buildStaffAuthEmail(cleanInput));
+    if (cleanInput.includes(' ')) {
+      pushEmail(buildStaffAuthEmail(cleanInput.replace(/\s+/g, '_')));
+      pushEmail(buildStaffAuthEmail(cleanInput.replace(/\s+/g, '')));
+    }
+  }
+
+  if (DIRECT_ADMIN_ALIASES.has(cleanInput)) {
+    pushEmail(buildStaffAuthEmail('admin'));
+  }
+
+  const candidatePasswords: string[] = [toFirebaseAuthPassword(cleanPass)];
+  if (cleanPass.length >= 6 && !candidatePasswords.includes(cleanPass)) {
+    candidatePasswords.push(cleanPass);
+  }
+
+  let signedInUser: FirebaseUser | null = null;
+  let lastErrorCode = '';
+
+  for (const email of candidateEmails) {
+    for (const pwd of candidatePasswords) {
+      try {
+        const res = await signInWithEmailAndPassword(auth, email, pwd);
+        signedInUser = res.user;
+        break;
+      } catch (err: unknown) {
+        const code = (err as { code?: string })?.code || '';
+        lastErrorCode = code;
+        if (code === 'auth/operation-not-allowed') {
+          return {
+            ok: false,
+            providerDisabled: true,
+            error:
+              'Metode login Email/Password belum diaktifkan di Firebase Console. Aktifkan 1 tombol "Email/Password" di Firebase Console -> Authentication -> Sign-in method agar staf bisa langsung login tanpa Gmail.'
+          };
+        }
+        if (code === 'auth/too-many-requests') {
+          return {
+            ok: false,
+            error: 'Terlalu banyak percobaan login. Tunggu sebentar lalu coba kembali.'
+          };
+        }
+      }
+    }
+    if (signedInUser) break;
+  }
+
+  if (!signedInUser) {
+    if (lastErrorCode === 'auth/wrong-password' || lastErrorCode === 'auth/invalid-credential') {
+      return { ok: false, error: 'Username atau password tidak cocok dengan akun Cloud.' };
+    }
+    return { ok: false, error: 'Akun belum terdaftar untuk login langsung Cloud.' };
+  }
+
+  // Hydrate staff profile from Firestore using the authenticated UID
+  try {
+    const memberSnap = await getDoc(
+      doc(db, 'workspaces', WORKSPACE_ID, 'members', signedInUser.uid)
+    );
+    if (!memberSnap.exists()) {
+      await signOut(auth).catch(() => {});
+      return {
+        ok: false,
+        error: 'Akun ini belum diaktifkan di workspace GMCC. Hubungi Admin untuk menyinkronkan akun Anda.'
+      };
+    }
+    const mData = memberSnap.data();
+    if (mData.status !== 'ACTIVE') {
+      await signOut(auth).catch(() => {});
+      return {
+        ok: false,
+        error: 'Akun ini sedang dinonaktifkan oleh Administrator.'
+      };
+    }
+
+    const profileId = String(mData.staffProfileId || '');
+    const profileSnap = profileId
+      ? await getDoc(doc(db, 'workspaces', WORKSPACE_ID, 'staffProfiles', profileId))
+      : null;
+
+    if (!profileSnap || !profileSnap.exists()) {
+      await signOut(auth).catch(() => {});
+      return { ok: false, error: 'Profil staf GMCC tidak ditemukan di Cloud.' };
+    }
+
+    const p = profileSnap.data();
+    if (p.status === 'INACTIVE') {
+      await signOut(auth).catch(() => {});
+      return { ok: false, error: `Akun "${p.name || cleanInput}" dinonaktifkan oleh Administrator.` };
+    }
+
+    let email = String(mData.email || signedInUser.email || `${p.username}@golomori.id`);
+    let phone: string | undefined;
+    let passwordSalt: string | undefined;
+    let passwordHash: string | undefined;
+
+    try {
+      const credSnap = await getDoc(
+        doc(db, 'workspaces', WORKSPACE_ID, 'staffProfiles', profileSnap.id, 'private', 'credentials')
+      );
+      if (credSnap.exists()) {
+        const c = credSnap.data();
+        if (c.email) email = String(c.email);
+        if (c.phone) phone = String(c.phone);
+        if (c.passwordSalt) passwordSalt = String(c.passwordSalt);
+        if (c.passwordHash) passwordHash = String(c.passwordHash);
+      }
+    } catch {
+      // Optional PII fetch
+    }
+
+    const hydratedUser = normalizeUserAccount({
+      id: String(p.id || profileSnap.id),
+      username: String(p.username || cleanInput),
+      name: String(p.name || cleanInput),
+      role: sanitizeRole(p.role),
+      department: String(p.department || 'General'),
+      jobTitle: p.jobTitle ? String(p.jobTitle) : undefined,
+      phone,
+      status: 'ACTIVE',
+      password: '',
+      passwordSalt,
+      passwordHash,
+      linkedAuthUid: signedInUser.uid,
+      email,
+      avatarUrl: p.avatarUrl ? String(p.avatarUrl) : undefined,
+      signatureUrl: p.signatureUrl ? String(p.signatureUrl) : undefined,
+      lastLogin: p.lastLogin ? String(p.lastLogin) : undefined
+    });
+
+    return { ok: true, user: hydratedUser };
+  } catch (err) {
+    console.error('Direct cloud login profile fetch error:', err);
+    return { ok: false, error: 'Gagal memuat profil akun dari Database Cloud.' };
+  }
+}
+
+/**
+ * Silently provisions a Firebase Email/Password auth account on an isolated secondary Auth app
+ * so Admin's primary Firebase session is NEVER logged out.
+ */
+export async function provisionStaffAuthAccount(
+  username: string,
+  rawPassword: string
+): Promise<{ uid?: string; authEmail: string; providerDisabled?: boolean }> {
+  const authEmail = buildStaffAuthEmail(username);
+  const cleanPass = String(rawPassword ?? '').trim();
+  if (!cleanPass) {
+    return { authEmail };
+  }
+  const fbPassword = toFirebaseAuthPassword(cleanPass);
+  const provAuth = getProvisionerAuth();
+
+  try {
+    const created = await createUserWithEmailAndPassword(provAuth, authEmail, fbPassword);
+    return { uid: created.user.uid, authEmail };
+  } catch (err: unknown) {
+    const code = (err as { code?: string })?.code || '';
+    if (code === 'auth/operation-not-allowed') {
+      return { authEmail, providerDisabled: true };
+    }
+    if (code === 'auth/email-already-in-use') {
+      try {
+        const signed = await signInWithEmailAndPassword(provAuth, authEmail, fbPassword);
+        return { uid: signed.user.uid, authEmail };
+      } catch {
+        // Account already exists in Firebase Auth with a previous password
+        return { authEmail };
+      }
+    }
+    return { authEmail };
+  } finally {
+    await signOut(provAuth).catch(() => {});
+  }
+}
+
 export async function signOutCloud(): Promise<void> {
   await signOut(auth);
 }
@@ -339,8 +624,6 @@ export function subscribeCloudAuth(cb: (user: FirebaseUser | null) => void): () 
 // ============================================================================
 export async function checkIsCloudAdmin(user: FirebaseUser): Promise<boolean> {
   if (isBootstrapAdminUser(user)) return true;
-  if (!user.emailVerified) return false;
-  const path = `admins/${user.uid}`;
   try {
     const snap = await getDoc(doc(db, 'admins', user.uid));
     return snap.exists();
@@ -358,22 +641,15 @@ export async function ensureCloudWorkspaceReady(
   linkedStaffProfileId?: string;
   seededInitialData: boolean;
   syncedLocalUsersCount?: number;
+  providerDisabled?: boolean;
   message?: string;
 }> {
-  if (!fbUser.emailVerified || !fbUser.email) {
-    return {
-      ready: false,
-      isAdmin: false,
-      seededInitialData: false,
-      message: 'Email akun Google belum terverifikasi.'
-    };
-  }
-
-  const userEmail = fbUser.email.trim().toLowerCase();
+  const userEmail = String(fbUser.email || '').trim().toLowerCase();
   const isAdmin = await checkIsCloudAdmin(fbUser);
   const wsPath = `workspaces/${WORKSPACE_ID}`;
   const wsRef = doc(db, 'workspaces', WORKSPACE_ID);
-  const memberEmails = buildBoundedMemberEmails(localBundle.users, userEmail);
+  const memberEmails = buildBoundedMemberEmails(localBundle.users, fbUser.emailVerified ? userEmail : null);
+  const memberUids = buildBoundedMemberUids(localBundle.users, [fbUser.uid]);
 
   if (isAdmin) {
     // 1. Ensure root workspace document exists
@@ -392,6 +668,7 @@ export async function ensureCloudWorkspaceReady(
           name: 'Golo Mori Convention Center — Procurement ERP',
           ownerId: sanitizeFirestoreId(fbUser.uid, 'uid'),
           memberEmails,
+          memberUids,
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp()
         });
@@ -411,7 +688,7 @@ export async function ensureCloudWorkspaceReady(
         await setDoc(memberRef, {
           uid: fbUser.uid,
           workspaceId: WORKSPACE_ID,
-          email: userEmail,
+          email: sanitizeEmail(userEmail, BOOTSTRAP_ADMIN_EMAIL),
           staffProfileId: sanitizeFirestoreId(adminStaff?.id || 'usr-admin', 'usr'),
           role: 'ADMIN',
           status: 'ACTIVE',
@@ -429,19 +706,28 @@ export async function ensureCloudWorkspaceReady(
     let existingCloudProfiles = 0;
     const cloudProfileIds = new Set<string>();
     const cloudUsernames = new Set<string>();
-    const cloudMemberEmailSet = new Set<string>([BOOTSTRAP_ADMIN_EMAIL, userEmail]);
+    const cloudMemberEmailSet = new Set<string>([BOOTSTRAP_ADMIN_EMAIL]);
+    if (fbUser.emailVerified && userEmail) cloudMemberEmailSet.add(userEmail);
+    const cloudMemberUidSet = new Set<string>([fbUser.uid]);
 
     try {
-      const existingStaff = await getDocs(collection(db, 'workspaces', WORKSPACE_ID, 'staffProfiles'));
+      const existingStaff = await getDocs(buildWorkspaceCollectionQuery(fbUser, 'staffProfiles'));
       existingCloudProfiles = existingStaff.size;
       existingStaff.forEach(d => {
         cloudProfileIds.add(d.id);
         const data = d.data();
         if (data.username) cloudUsernames.add(String(data.username).trim().toLowerCase());
+        if (data.linkedAuthUid) cloudMemberUidSet.add(String(data.linkedAuthUid).trim());
         if (Array.isArray(data.memberEmails)) {
           data.memberEmails.forEach((em: unknown) => {
             const clean = sanitizeEmail(em, '');
             if (clean) cloudMemberEmailSet.add(clean);
+          });
+        }
+        if (Array.isArray(data.memberUids)) {
+          data.memberUids.forEach((uid: unknown) => {
+            const clean = String(uid || '').trim();
+            if (clean && VALID_ID_REGEX.test(clean)) cloudMemberUidSet.add(clean);
           });
         }
       });
@@ -484,9 +770,10 @@ export async function ensureCloudWorkspaceReady(
 
     if (localOnlyUsers.length > 0) {
       for (const localUser of localOnlyUsers) {
-        await syncStaffUserToCloud(localUser, combinedUsersForEmails, { skipPropagate: true });
+        const syncRes = await syncStaffUserToCloud(localUser, combinedUsersForEmails, { skipPropagate: true });
+        if (syncRes?.linkedAuthUid) cloudMemberUidSet.add(syncRes.linkedAuthUid);
       }
-      await propagateMemberEmailsToWorkspace(fbUser, combinedUsersForEmails);
+      await propagateMemberEmailsToWorkspace(fbUser, combinedUsersForEmails, Array.from(cloudMemberUidSet));
       return {
         ready: true,
         isAdmin: true,
@@ -495,18 +782,17 @@ export async function ensureCloudWorkspaceReady(
       };
     }
 
-    // Ensure root workspace & docs have any newly added local emails propagated
-    const desiredEmails = buildBoundedMemberEmails(combinedUsersForEmails, userEmail);
+    // Ensure root workspace & docs have any newly added local emails/UIDs propagated
+    const desiredEmails = buildBoundedMemberEmails(combinedUsersForEmails, fbUser.emailVerified ? userEmail : null);
     const hasNewEmail = desiredEmails.some(em => !cloudMemberEmailSet.has(em));
     if (hasNewEmail) {
-      await propagateMemberEmailsToWorkspace(fbUser, combinedUsersForEmails);
+      await propagateMemberEmailsToWorkspace(fbUser, combinedUsersForEmails, Array.from(cloudMemberUidSet));
     }
 
     return { ready: true, isAdmin: true, seededInitialData: false, syncedLocalUsersCount: 0 };
   }
 
-  // Non-admin verified Google user: check membership or auto-enroll via Admin-authored StaffProfile email
-  const memberPath = `workspaces/${WORKSPACE_ID}/members/${fbUser.uid}`;
+  // Non-admin user (either Direct Email/Password staff OR verified Google staff): check Master Gate membership first
   const memberRef = doc(db, 'workspaces', WORKSPACE_ID, 'members', fbUser.uid);
   try {
     const mSnap = await getDoc(memberRef);
@@ -519,10 +805,20 @@ export async function ensureCloudWorkspaceReady(
       };
     }
   } catch {
-    // Proceed to check staff directory
+    // Proceed to verified Google auto-enrollment if applicable
   }
 
-  // Query staffProfiles allowed for this email
+  // Only verified Google users can auto-enroll by email; unverified Email/Password users require Admin provisioning
+  if (!fbUser.emailVerified || !userEmail) {
+    return {
+      ready: false,
+      isAdmin: false,
+      seededInitialData: false,
+      message: 'Akun ini belum diaktifkan di workspace GMCC. Minta Admin klik "Sinkronkan Semua Akun ke Cloud" di menu System Admin.'
+    };
+  }
+
+  // Query staffProfiles allowed for this verified Google email
   const staffColPath = `workspaces/${WORKSPACE_ID}/staffProfiles`;
   try {
     const q = query(
@@ -590,37 +886,57 @@ export async function ensureCloudWorkspaceReady(
 // ============================================================================
 export async function propagateMemberEmailsToWorkspace(
   fbUser: FirebaseUser,
-  allUsers: UserAccount[]
+  allUsers: UserAccount[],
+  extraUids: string[] = []
 ): Promise<void> {
-  if (!fbUser.emailVerified) return;
   const isAdmin = await checkIsCloudAdmin(fbUser);
   if (!isAdmin) return;
 
-  const memberEmails = buildBoundedMemberEmails(allUsers, fbUser.email);
-  const refsToUpdate: ReturnType<typeof doc>[] = [doc(db, 'workspaces', WORKSPACE_ID)];
+  const memberEmails = buildBoundedMemberEmails(allUsers, fbUser.emailVerified ? fbUser.email : null);
+  const uidSet = new Set<string>(buildBoundedMemberUids(allUsers, [fbUser.uid, ...extraUids]));
+
+  const staffDocsToCheck: Array<{ ref: ReturnType<typeof doc>; data: Record<string, unknown> }> = [];
+  const erpDocsToCheck: Array<{ ref: ReturnType<typeof doc>; data: Record<string, unknown> }> = [];
 
   try {
-    const staffSnap = await getDocs(collection(db, 'workspaces', WORKSPACE_ID, 'staffProfiles'));
+    const staffSnap = await getDocs(buildWorkspaceCollectionQuery(fbUser, 'staffProfiles'));
     staffSnap.forEach(d => {
-      const existingList = Array.isArray(d.data()?.memberEmails) ? (d.data().memberEmails as string[]) : [];
-      if (existingList.length !== memberEmails.length || memberEmails.some(em => !existingList.includes(em))) {
-        refsToUpdate.push(d.ref);
+      const data = d.data();
+      if (data.status !== 'INACTIVE' && data.linkedAuthUid) {
+        const uid = String(data.linkedAuthUid).trim();
+        if (VALID_ID_REGEX.test(uid)) uidSet.add(uid);
       }
+      staffDocsToCheck.push({ ref: d.ref, data });
     });
   } catch (err) {
-    console.warn('Propagate memberEmails staffProfiles scan skipped:', err);
+    console.warn('Propagate memberEmails/memberUids staffProfiles scan skipped:', err);
   }
 
   try {
-    const erpSnap = await getDocs(collection(db, 'workspaces', WORKSPACE_ID, 'erpDocuments'));
+    const erpSnap = await getDocs(buildWorkspaceCollectionQuery(fbUser, 'erpDocuments'));
     erpSnap.forEach(d => {
-      const existingList = Array.isArray(d.data()?.memberEmails) ? (d.data().memberEmails as string[]) : [];
-      if (existingList.length !== memberEmails.length || memberEmails.some(em => !existingList.includes(em))) {
-        refsToUpdate.push(d.ref);
-      }
+      erpDocsToCheck.push({ ref: d.ref, data: d.data() });
     });
   } catch (err) {
-    console.warn('Propagate memberEmails erpDocuments scan skipped:', err);
+    console.warn('Propagate memberEmails/memberUids erpDocuments scan skipped:', err);
+  }
+
+  const memberUids = Array.from(uidSet).slice(0, 50);
+  const arraysDiffer = (existing: unknown, desired: string[]) => {
+    const arr = Array.isArray(existing) ? (existing as string[]) : [];
+    return arr.length !== desired.length || desired.some(val => !arr.includes(val));
+  };
+
+  const refsToUpdate: ReturnType<typeof doc>[] = [doc(db, 'workspaces', WORKSPACE_ID)];
+  for (const item of staffDocsToCheck) {
+    if (arraysDiffer(item.data.memberEmails, memberEmails) || arraysDiffer(item.data.memberUids, memberUids)) {
+      refsToUpdate.push(item.ref);
+    }
+  }
+  for (const item of erpDocsToCheck) {
+    if (arraysDiffer(item.data.memberEmails, memberEmails) || arraysDiffer(item.data.memberUids, memberUids)) {
+      refsToUpdate.push(item.ref);
+    }
   }
 
   const CHUNK_SIZE = 180;
@@ -630,13 +946,14 @@ export async function propagateMemberEmailsToWorkspace(
     for (const ref of chunk) {
       batch.update(ref, {
         memberEmails,
+        memberUids,
         updatedAt: serverTimestamp()
       });
     }
     try {
       await batch.commit();
     } catch (err) {
-      console.warn('Propagate memberEmails batch commit warning:', err);
+      console.warn('Propagate memberEmails/memberUids batch commit warning:', err);
     }
   }
 }
@@ -645,13 +962,13 @@ export async function syncStaffUserToCloud(
   user: UserAccount,
   allUsers: UserAccount[],
   options?: { skipPropagate?: boolean }
-): Promise<void> {
+): Promise<{ linkedAuthUid?: string; providerDisabled?: boolean } | void> {
   const fbUser = auth.currentUser;
-  if (!fbUser || !fbUser.emailVerified) return;
+  if (!fbUser) return;
 
   const norm = normalizeUserAccount(user);
   const profileId = sanitizeFirestoreId(norm.id, 'usr');
-  const memberEmails = buildBoundedMemberEmails(allUsers, fbUser.email);
+  const memberEmails = buildBoundedMemberEmails(allUsers, fbUser.emailVerified ? fbUser.email : null);
   const isAdmin = await checkIsCloudAdmin(fbUser);
 
   const profilePath = `workspaces/${WORKSPACE_ID}/staffProfiles/${profileId}`;
@@ -680,11 +997,18 @@ export async function syncStaffUserToCloud(
 
     // Non-admin staff Tier 2 self-update path (strictly respects firestore.rules Tier 2 affectedKeys)
     if (!isAdmin) {
+      if (norm.password && norm.password.trim().length > 0 && !fbUser.emailVerified) {
+        try {
+          await updatePassword(fbUser, toFirebaseAuthPassword(norm.password.trim()));
+        } catch (pwErr) {
+          console.warn('Firebase Auth self updatePassword warning:', pwErr);
+        }
+      }
       if (existingCred.exists()) {
         const oldCred = existingCred.data();
         const isOwnCred =
           oldCred.linkedAuthUid === fbUser.uid ||
-          String(oldCred.email || '').toLowerCase() === String(fbUser.email || '').toLowerCase();
+          (fbUser.emailVerified && String(oldCred.email || '').toLowerCase() === String(fbUser.email || '').toLowerCase());
         if (isOwnCred && passwordSalt && passwordHash) {
           await updateDoc(credRef, {
             passwordSalt: clampString(passwordSalt, 64, generateSalt()),
@@ -712,7 +1036,7 @@ export async function syncStaffUserToCloud(
       safeUsername = `${safeUsername || 'u'}_gmcc`;
     }
 
-    const preservedLinkedUid =
+    let preservedLinkedUid =
       norm.linkedAuthUid ||
       (existingProfile.exists() && existingProfile.data()?.linkedAuthUid
         ? String(existingProfile.data().linkedAuthUid)
@@ -720,6 +1044,20 @@ export async function syncStaffUserToCloud(
       (existingCred.exists() && existingCred.data()?.linkedAuthUid
         ? String(existingCred.data().linkedAuthUid)
         : undefined);
+
+    let providerDisabled = false;
+    // Silently provision Firebase Email/Password auth account so staff can log in directly on any computer without Gmail popup
+    if (norm.password && norm.password.trim().length > 0) {
+      const prov = await provisionStaffAuthAccount(safeUsername, norm.password.trim());
+      if (prov.uid) {
+        preservedLinkedUid = prov.uid;
+      }
+      if (prov.providerDisabled) {
+        providerDisabled = true;
+      }
+    }
+
+    const memberUids = buildBoundedMemberUids(allUsers, [fbUser.uid, preservedLinkedUid]);
 
     const batch = writeBatch(db);
 
@@ -732,6 +1070,7 @@ export async function syncStaffUserToCloud(
       department: clampString(norm.department, 120, 'General'),
       status: norm.status === 'INACTIVE' ? 'INACTIVE' : 'ACTIVE',
       memberEmails,
+      memberUids,
       updatedAt: serverTimestamp()
     };
 
@@ -755,7 +1094,7 @@ export async function syncStaffUserToCloud(
     const credPayload: Record<string, unknown> = {
       profileId,
       workspaceId: WORKSPACE_ID,
-      email: sanitizeEmail(norm.email, `${profileId}@golomori.id`),
+      email: sanitizeEmail(norm.email, buildStaffAuthEmail(safeUsername)),
       passwordSalt: clampString(passwordSalt, 64),
       passwordHash: clampString(passwordHash, 128),
       updatedAt: serverTimestamp()
@@ -774,19 +1113,69 @@ export async function syncStaffUserToCloud(
       batch.set(credRef, credPayload);
     }
 
-    // Keep root workspace memberEmails updated when Admin modifies users
+    // Admin-provisioned Master Gate membership doc for direct UID-based login & instant revocation
+    if (preservedLinkedUid && VALID_ID_REGEX.test(preservedLinkedUid)) {
+      const memberRef = doc(db, 'workspaces', WORKSPACE_ID, 'members', preservedLinkedUid);
+      const existingMember = await getDoc(memberRef);
+      const staffStatus = norm.status === 'INACTIVE' ? 'INACTIVE' : 'ACTIVE';
+      if (existingMember.exists()) {
+        batch.update(memberRef, {
+          email: sanitizeEmail(norm.email, buildStaffAuthEmail(safeUsername)),
+          staffProfileId: profileId,
+          role: sanitizeRole(norm.role),
+          status: staffStatus,
+          updatedAt: serverTimestamp()
+        });
+      } else {
+        batch.set(memberRef, {
+          uid: preservedLinkedUid,
+          workspaceId: WORKSPACE_ID,
+          email: sanitizeEmail(norm.email, buildStaffAuthEmail(safeUsername)),
+          staffProfileId: profileId,
+          role: sanitizeRole(norm.role),
+          status: staffStatus,
+          ownerId: fbUser.uid,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp()
+        });
+      }
+
+      // Grant Admin record for role === 'ADMIN' so direct 'admin' login works on any PC
+      if (sanitizeRole(norm.role) === 'ADMIN' && staffStatus === 'ACTIVE') {
+        const adminRecRef = doc(db, 'admins', preservedLinkedUid);
+        const existingAdminRec = await getDoc(adminRecRef);
+        if (!existingAdminRec.exists()) {
+          batch.set(adminRecRef, {
+            uid: preservedLinkedUid,
+            email: sanitizeEmail(norm.email, buildStaffAuthEmail(safeUsername)),
+            displayName: clampString(norm.name, 120, 'Admin GMCC'),
+            grantedBy: fbUser.uid,
+            createdAt: serverTimestamp()
+          });
+        }
+      }
+    }
+
+    // Keep root workspace memberEmails & memberUids updated when Admin modifies users
     const wsRef = doc(db, 'workspaces', WORKSPACE_ID);
     batch.update(wsRef, {
       memberEmails,
+      memberUids,
       updatedAt: serverTimestamp()
     });
 
     await batch.commit();
 
-    // Propagate updated memberEmails across all staffProfiles & erpDocuments so newly added Gmail staff see everything
+    // Propagate updated memberEmails & memberUids across all staffProfiles & erpDocuments
     if (!options?.skipPropagate) {
-      await propagateMemberEmailsToWorkspace(fbUser, allUsers);
+      await propagateMemberEmailsToWorkspace(
+        fbUser,
+        allUsers,
+        preservedLinkedUid ? [preservedLinkedUid] : []
+      );
     }
+
+    return { linkedAuthUid: preservedLinkedUid, providerDisabled };
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, credPath);
   }
@@ -797,7 +1186,7 @@ export async function deleteStaffUserFromCloud(
   remainingUsers: UserAccount[]
 ): Promise<void> {
   const fbUser = auth.currentUser;
-  if (!fbUser || !fbUser.emailVerified) return;
+  if (!fbUser) return;
 
   const profileId = sanitizeFirestoreId(userId, 'usr');
   const profilePath = `workspaces/${WORKSPACE_ID}/staffProfiles/${profileId}`;
@@ -805,13 +1194,22 @@ export async function deleteStaffUserFromCloud(
   const credRef = doc(db, 'workspaces', WORKSPACE_ID, 'staffProfiles', profileId, 'private', 'credentials');
 
   try {
+    const existingProfile = await getDoc(profileRef);
+    const linkedUid = existingProfile.exists() && existingProfile.data()?.linkedAuthUid
+      ? String(existingProfile.data().linkedAuthUid)
+      : undefined;
+
     const batch = writeBatch(db);
     batch.delete(credRef);
     batch.delete(profileRef);
     const isAdmin = await checkIsCloudAdmin(fbUser);
     if (isAdmin) {
+      if (linkedUid && VALID_ID_REGEX.test(linkedUid) && linkedUid !== fbUser.uid) {
+        batch.delete(doc(db, 'workspaces', WORKSPACE_ID, 'members', linkedUid));
+      }
       batch.update(doc(db, 'workspaces', WORKSPACE_ID), {
-        memberEmails: buildBoundedMemberEmails(remainingUsers, fbUser.email),
+        memberEmails: buildBoundedMemberEmails(remainingUsers, fbUser.emailVerified ? fbUser.email : null),
+        memberUids: buildBoundedMemberUids(remainingUsers, [fbUser.uid]),
         updatedAt: serverTimestamp()
       });
     }
@@ -842,12 +1240,13 @@ export async function syncErpRecordToCloud(
   status: ErpDocStatus = 'ACTIVE'
 ): Promise<void> {
   const fbUser = auth.currentUser;
-  if (!fbUser || !fbUser.emailVerified) return;
+  if (!fbUser) return;
 
   const docId = buildErpDocId(collectionType, recordId);
   const docPath = `workspaces/${WORKSPACE_ID}/erpDocuments/${docId}`;
   const docRef = doc(db, 'workspaces', WORKSPACE_ID, 'erpDocuments', docId);
-  const memberEmails = buildBoundedMemberEmails(allUsers, fbUser.email);
+  const memberEmails = buildBoundedMemberEmails(allUsers, fbUser.emailVerified ? fbUser.email : null);
+  const memberUids = buildBoundedMemberUids(allUsers, [fbUser.uid]);
   const cleanPayload = prepareErpPayloadForFirestore(collectionType, payload);
 
   try {
@@ -861,6 +1260,7 @@ export async function syncErpRecordToCloud(
       };
       if (isAdmin) {
         updateFields.memberEmails = memberEmails;
+        updateFields.memberUids = memberUids;
       }
       await updateDoc(docRef, updateFields);
     } else {
@@ -871,6 +1271,7 @@ export async function syncErpRecordToCloud(
         status,
         ownerId: fbUser.uid,
         memberEmails,
+        memberUids,
         payload: cleanPayload,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp()
@@ -886,7 +1287,7 @@ export async function deleteErpRecordFromCloud(
   recordId: string
 ): Promise<void> {
   const fbUser = auth.currentUser;
-  if (!fbUser || !fbUser.emailVerified) return;
+  if (!fbUser) return;
 
   const docId = buildErpDocId(collectionType, recordId);
   const docPath = `workspaces/${WORKSPACE_ID}/erpDocuments/${docId}`;
@@ -916,18 +1317,25 @@ export async function syncSequenceRegistryToCloud(
 export async function pushFullLocalBundleToCloud(
   fbUser: FirebaseUser,
   bundle: LocalErpBundle
-): Promise<{ syncedUsers: number; syncedRecords: number }> {
-  if (!fbUser.emailVerified) {
-    throw new Error('Email akun Google belum terverifikasi.');
-  }
+): Promise<{ syncedUsers: number; syncedRecords: number; provisionedDirectCount: number; providerDisabled?: boolean }> {
+  const memberEmails = buildBoundedMemberEmails(bundle.users, fbUser.emailVerified ? fbUser.email : null);
+  const provisionedUids: string[] = [fbUser.uid];
+  let provisionedDirectCount = 0;
+  let providerDisabled = false;
 
-  const memberEmails = buildBoundedMemberEmails(bundle.users, fbUser.email);
-
-  // 1. Sync all staff accounts atomically (profile + isolated private/credentials)
+  // 1. Sync all staff accounts atomically (profile + isolated private/credentials + direct Email/Password provisioning)
   for (const u of bundle.users) {
-    await syncStaffUserToCloud(u, bundle.users, { skipPropagate: true });
+    const syncRes = await syncStaffUserToCloud(u, bundle.users, { skipPropagate: true });
+    if (syncRes?.linkedAuthUid) {
+      provisionedUids.push(syncRes.linkedAuthUid);
+      provisionedDirectCount++;
+    }
+    if (syncRes?.providerDisabled) {
+      providerDisabled = true;
+    }
   }
-  await propagateMemberEmailsToWorkspace(fbUser, bundle.users);
+  await propagateMemberEmailsToWorkspace(fbUser, bundle.users, provisionedUids);
+  const memberUids = buildBoundedMemberUids(bundle.users, provisionedUids);
 
   // 2. Collect all ERP records into chunks of <= 180 writes per batch
   type PendingRecord = {
@@ -961,7 +1369,7 @@ export async function pushFullLocalBundleToCloud(
   const existingMap = new Map<string, { ownerId: string; createdAt: unknown }>();
   const erpColPath = `workspaces/${WORKSPACE_ID}/erpDocuments`;
   try {
-    const existingSnap = await getDocs(collection(db, 'workspaces', WORKSPACE_ID, 'erpDocuments'));
+    const existingSnap = await getDocs(buildWorkspaceCollectionQuery(fbUser, 'erpDocuments'));
     existingSnap.forEach(d => {
       const data = d.data();
       existingMap.set(d.id, { ownerId: String(data.ownerId || fbUser.uid), createdAt: data.createdAt });
@@ -984,6 +1392,7 @@ export async function pushFullLocalBundleToCloud(
           payload: safePayload,
           status: 'ACTIVE',
           memberEmails,
+          memberUids,
           updatedAt: serverTimestamp()
         });
       } else {
@@ -994,6 +1403,7 @@ export async function pushFullLocalBundleToCloud(
           status: 'ACTIVE',
           ownerId: fbUser.uid,
           memberEmails,
+          memberUids,
           payload: safePayload,
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp()
@@ -1007,7 +1417,7 @@ export async function pushFullLocalBundleToCloud(
     }
   }
 
-  return { syncedUsers: bundle.users.length, syncedRecords: pending.length };
+  return { syncedUsers: bundle.users.length, syncedRecords: pending.length, provisionedDirectCount, providerDisabled };
 }
 
 // ============================================================================
@@ -1019,13 +1429,7 @@ export function subscribeCloudStaffUsers(
   onError?: (err: Error) => void
 ): () => void {
   const path = `workspaces/${WORKSPACE_ID}/staffProfiles`;
-  const userEmail = String(fbUser.email || '').trim().toLowerCase();
-  const q = isBootstrapAdminUser(fbUser)
-    ? collection(db, 'workspaces', WORKSPACE_ID, 'staffProfiles')
-    : query(
-        collection(db, 'workspaces', WORKSPACE_ID, 'staffProfiles'),
-        where('memberEmails', 'array-contains', userEmail)
-      );
+  const q = buildWorkspaceCollectionQuery(fbUser, 'staffProfiles');
 
   return onSnapshot(
     q,
@@ -1097,13 +1501,7 @@ export function subscribeCloudErpDocuments(
   onError?: (err: Error) => void
 ): () => void {
   const path = `workspaces/${WORKSPACE_ID}/erpDocuments`;
-  const userEmail = String(fbUser.email || '').trim().toLowerCase();
-  const q = isBootstrapAdminUser(fbUser)
-    ? collection(db, 'workspaces', WORKSPACE_ID, 'erpDocuments')
-    : query(
-        collection(db, 'workspaces', WORKSPACE_ID, 'erpDocuments'),
-        where('memberEmails', 'array-contains', userEmail)
-      );
+  const q = buildWorkspaceCollectionQuery(fbUser, 'erpDocuments');
 
   return onSnapshot(
     q,

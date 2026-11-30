@@ -1,5 +1,5 @@
 import { initializeApp, getApps, getApp } from 'firebase/app';
-import { getAuth, GoogleAuthProvider } from 'firebase/auth';
+import { getAuth, GoogleAuthProvider, Auth } from 'firebase/auth';
 import { getFirestore, doc, getDocFromServer } from 'firebase/firestore';
 import firebaseConfig from '../firebase-applet-config.json';
 
@@ -8,6 +8,21 @@ const app = getApps().length > 0 ? getApp() : initializeApp(firebaseConfig);
 export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
 export const auth = getAuth(app);
 export const firebaseApp = app;
+
+const PROVISIONER_APP_NAME = 'gmcc-staff-provisioner';
+let cachedProvisionerAuth: Auth | null = null;
+
+/**
+ * Secondary isolated Firebase Auth instance used solely by Admin when
+ * provisioning Email/Password staff login accounts so Admin's active session is never signed out.
+ */
+export function getProvisionerAuth(): Auth {
+  if (cachedProvisionerAuth) return cachedProvisionerAuth;
+  const existing = getApps().find(a => a.name === PROVISIONER_APP_NAME);
+  const provApp = existing || initializeApp(firebaseConfig, PROVISIONER_APP_NAME);
+  cachedProvisionerAuth = getAuth(provApp);
+  return cachedProvisionerAuth;
+}
 
 export const cloudGoogleProvider = new GoogleAuthProvider();
 cloudGoogleProvider.setCustomParameters({

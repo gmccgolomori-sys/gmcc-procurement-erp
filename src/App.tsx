@@ -69,6 +69,7 @@ import {
   ensureCloudWorkspaceReady,
   pushFullLocalBundleToCloud,
   signInCloudWithGoogle,
+  signInDirectWithCredentials,
   signOutCloud,
   subscribeCloudAuth,
   subscribeCloudErpDocuments,
@@ -536,9 +537,15 @@ export default function App() {
     setCloudStatusMessage(null);
     try {
       const res = await pushFullLocalBundleToCloud(cloudUser, buildLocalBundle());
-      setCloudStatusMessage(
-        `Sinkronisasi Cloud selesai: ${res.syncedUsers} akun staf & ${res.syncedRecords} data ERP aktif di Firestore.`
-      );
+      if (res.providerDisabled) {
+        setCloudStatusMessage(
+          `Sinkronisasi ${res.syncedUsers} akun & ${res.syncedRecords} data selesai, tetapi metode "Email/Password" belum diaktifkan di Firebase Console -> Authentication -> Sign-in method (aktifkan sekali saja agar staf bisa langsung login tanpa Gmail).`
+        );
+      } else {
+        setCloudStatusMessage(
+          `Sinkronisasi Cloud selesai: ${res.syncedUsers} akun staf (${res.provisionedDirectCount} siap login langsung tanpa Gmail) & ${res.syncedRecords} data ERP aktif di Firestore.`
+        );
+      }
     } catch (err) {
       const rawMsg = err instanceof Error ? err.message : String(err);
       setCloudStatusMessage(`Gagal sinkronisasi ke Cloud: ${rawMsg}`);
@@ -619,6 +626,10 @@ export default function App() {
         window.localStorage.setItem('gmcc_erp_logged_out', 'true');
       }
     } catch {}
+    // If logged in via direct Email/Password staff session, also sign out Firebase Auth so next staff starts fresh
+    if (cloudUser && !cloudUser.emailVerified) {
+      void signOutCloud().catch(() => {});
+    }
     setIsGitHubDrawerOpen(false);
     setShowChangePasswordModal(false);
     setIsAuthenticated(false);
@@ -1021,10 +1032,16 @@ export default function App() {
     saveStoredUsers(updated);
     if (cloudConnected) {
       void syncStaffUserToCloud(normalized, updated)
-        .then(() => {
-          setCloudStatusMessage(
-            `Akun "${normalized.name}" (@${normalized.username}) berhasil disinkronkan ke Database Cloud dan siap login di komputer lain.`
-          );
+        .then(res => {
+          if (res?.providerDisabled) {
+            setCloudStatusMessage(
+              `Akun "${normalized.name}" tersimpan di Cloud, namun aktifkan tombol "Email/Password" di Firebase Console -> Authentication -> Sign-in method agar staf bisa langsung login tanpa Gmail.`
+            );
+          } else {
+            setCloudStatusMessage(
+              `Akun "${normalized.name}" (@${normalized.username}) berhasil disinkronkan ke Cloud & siap login langsung di komputer lain tanpa Gmail.`
+            );
+          }
         })
         .catch(err => {
           console.error('Cloud add user error:', err);
@@ -1294,6 +1311,7 @@ export default function App() {
             setIdleLogoutNotice(null);
             handleLoginSuccess(u);
           }}
+          onDirectCloudLogin={signInDirectWithCredentials}
           onResetUsers={() => {
             const reset = resetUsersToDefault();
             setUsers(reset);

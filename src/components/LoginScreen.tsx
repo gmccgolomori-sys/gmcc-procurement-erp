@@ -2,7 +2,7 @@ import React, { useState } from 'react';
 import { UserAccount } from '../types/procurement';
 import { GMCC_LOGO_WHITE } from '../data/gmccLogo';
 import { getStoredUsers } from '../utils/procurementStorage';
-import { verifyStaffPasswordHash } from '../services/firestoreSync';
+import { DirectCloudLoginResult, verifyStaffPasswordHash } from '../services/firestoreSync';
 import { 
   Lock, 
   User, 
@@ -21,6 +21,7 @@ import {
 interface LoginScreenProps {
   users: UserAccount[];
   onLoginSuccess: (user: UserAccount) => void;
+  onDirectCloudLogin?: (identifier: string, password: string) => Promise<DirectCloudLoginResult>;
   onResetUsers?: () => void;
   cloudConnected?: boolean;
   cloudConnecting?: boolean;
@@ -276,6 +277,7 @@ export async function authenticateUserCredentialsAsync(
 export const LoginScreen: React.FC<LoginScreenProps> = ({ 
   users, 
   onLoginSuccess,
+  onDirectCloudLogin,
   cloudConnected = false,
   cloudConnecting = false,
   cloudUserEmail = null,
@@ -287,6 +289,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [errorMessage, setErrorMessage] = useState('');
+  const [providerDisabledNotice, setProviderDisabledNotice] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
 
   const matchedCloudStaff = cloudConnected && cloudUserEmail
@@ -301,10 +304,24 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMessage('');
+    setProviderDisabledNotice(false);
     setIsSubmitting(true);
 
     try {
-      // Merge latest localStorage users with React/Cloud state so newly synced accounts work immediately
+      // 1. Direct Cloud Login (Username/Email + Password directly via Firebase Auth — zero Google popup!)
+      let directRes: DirectCloudLoginResult | null = null;
+      if (onDirectCloudLogin) {
+        directRes = await onDirectCloudLogin(username, password);
+        if (directRes.ok && directRes.user) {
+          onLoginSuccess(directRes.user);
+          return;
+        }
+        if (directRes.providerDisabled) {
+          setProviderDisabledNotice(true);
+        }
+      }
+
+      // 2. Fallback to already-synced Cloud/Local user list (supports offline mode & shared PCs)
       const storedLatest = getStoredUsers();
       const mergedMap = new Map<string, UserAccount>();
       storedLatest.forEach(u => mergedMap.set(u.id, u));
@@ -323,17 +340,21 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
 
       const result = await authenticateUserCredentialsAsync(mergedUsers, username, password);
       if (!result.ok || !result.user) {
-        const isNotFound = Boolean(result.error && result.error.includes('tidak ditemukan'));
-        if (isNotFound && !cloudConnected) {
+        if (directRes?.providerDisabled) {
           setErrorMessage(
-            `Akun "${username.trim()}" belum ada di komputer ini karena Database Cloud belum terhubung. Klik tombol "Hubungkan Database Cloud (Google)" di atas terlebih dahulu (dengan Gmail Admin gmccgolomori@gmail.com atau Gmail staf yang terdaftar di System Admin) untuk menarik daftar akun terbaru.`
+            directRes.error ||
+              'Metode Email/Password belum diaktifkan di Firebase Console -> Authentication -> Sign-in method.'
           );
-        } else if (isNotFound && cloudConnected) {
+          return;
+        }
+
+        const isNotFound = Boolean(result.error && result.error.includes('tidak ditemukan'));
+        if (isNotFound) {
           setErrorMessage(
-            `Akun "${username.trim()}" belum ditemukan di Database Cloud (${mergedUsers.length} akun tersinkronisasi). Pastikan di komputer asal tempat akun dibuat, status Cloud sudah Aktif lalu klik "Sinkronkan Semua Akun ke Cloud" di menu System Admin.`
+            `Akun "${username.trim()}" belum aktif untuk login langsung Cloud. Pastikan Admin sudah mengaktifkan metode Email/Password di Firebase Console dan klik "Sinkronkan Semua Akun ke Cloud" di menu System Admin.`
           );
         } else {
-          setErrorMessage(result.error || 'Login gagal. Silakan periksa kembali akun dan password Anda.');
+          setErrorMessage(result.error || 'Login gagal. Silakan periksa kembali username dan password Anda.');
         }
         return;
       }
@@ -385,118 +406,33 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
             </div>
           </div>
 
-          {/* Firebase Cloud Sync Panel */}
-          {onConnectCloudGoogle && (
-            <div className={`p-3.5 rounded-2xl border text-xs space-y-2.5 ${
-              cloudConnected
-                ? 'bg-emerald-950/30 border-emerald-500/30 text-emerald-200'
-                : 'bg-slate-800/60 border-slate-700/80 text-slate-300'
-            }`}>
-              <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-2 font-semibold">
-                  {cloudConnected ? (
-                    <Cloud className="w-4 h-4 text-emerald-400 shrink-0" />
-                  ) : (
-                    <CloudOff className="w-4 h-4 text-amber-400 shrink-0" />
-                  )}
-                  <span>
-                    {cloudConnected ? 'Database Cloud Tersinkronisasi' : 'Sinkronisasi Database Cloud'}
-                  </span>
-                </div>
-                {cloudConnected && onSignOutCloud && (
-                  <button
-                    type="button"
-                    onClick={() => void onSignOutCloud()}
-                    className="text-[11px] text-slate-400 hover:text-rose-300 underline"
-                  >
-                    Putuskan
-                  </button>
-                )}
-              </div>
-
-              {cloudConnected ? (
-                <div className="space-y-2">
-                  <div className="text-[11px] text-emerald-300/90 flex items-center gap-1.5">
-                    <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
-                    <span className="truncate">
-                      {cloudUserEmail} • {users.length} akun staf tersedia
-                    </span>
-                  </div>
-                  {matchedCloudStaff && (
-                    <button
-                      type="button"
-                      onClick={() => onLoginSuccess(matchedCloudStaff)}
-                      className="w-full py-2 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs flex items-center justify-center gap-2 transition-colors"
-                    >
-                      <span>Lanjutkan sebagai {matchedCloudStaff.name}</span>
-                      <ArrowRight className="w-3.5 h-3.5" />
-                    </button>
-                  )}
-                </div>
-              ) : (
-                <div className="space-y-2">
-                  <button
-                    type="button"
-                    disabled={cloudConnecting}
-                    onClick={() => void onConnectCloudGoogle()}
-                    className="w-full py-2.5 px-3 rounded-xl bg-slate-900 hover:bg-slate-800 border border-cyan-500/40 text-cyan-300 font-bold text-xs flex items-center justify-center gap-2 transition-colors disabled:opacity-60"
-                  >
-                    {cloudConnecting ? (
-                      <Loader2 className="w-4 h-4 animate-spin" />
-                    ) : (
-                      <Cloud className="w-4 h-4" />
-                    )}
-                    <span>{cloudConnecting ? 'Menghubungkan Cloud...' : 'Hubungkan Database Cloud (Google)'}</span>
-                  </button>
-                  <p className="text-[10.5px] text-slate-400 leading-relaxed">
-                    Wajib klik sekali di komputer baru untuk menarik akun staf dari Cloud (gunakan Gmail Admin <span className="text-slate-200 font-mono">gmccgolomori@gmail.com</span> atau Gmail staf yang terdaftar di System Admin).
-                  </p>
-                </div>
-              )}
-
-              {cloudStatusMessage && (
-                <div className="space-y-1.5">
-                  <p className="text-[11px] text-amber-300 leading-relaxed">
-                    {cloudStatusMessage}
-                  </p>
-                  {(cloudStatusMessage.includes('Authorized domains') || cloudStatusMessage.includes('unauthorized-domain')) && (
-                    <div className="flex flex-wrap gap-2 pt-0.5">
-                      <a
-                        href="https://console.firebase.google.com/project/gen-lang-client-0216397388/authentication/settings"
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amber-500/15 border border-amber-500/40 text-amber-200 hover:bg-amber-500/25 text-[10.5px] font-bold transition-colors"
-                      >
-                        Buka Firebase Authorized Domains
-                      </a>
-                      <a
-                        href="https://ais-pre-fwkwo5vykzwnaw564byill-971488898504.asia-southeast1.run.app"
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-cyan-500/15 border border-cyan-500/40 text-cyan-200 hover:bg-cyan-500/25 text-[10.5px] font-bold transition-colors"
-                      >
-                        Buka Link Cloud Siap Pakai
-                      </a>
-                    </div>
-                  )}
-                </div>
-              )}
-            </div>
-          )}
-
           {/* Error Message */}
           {errorMessage && (
-            <div className="p-3.5 rounded-2xl bg-rose-500/10 border border-rose-500/30 text-rose-300 text-xs flex items-start gap-2.5 animate-in fade-in">
-              <AlertCircle className="w-4 h-4 shrink-0 text-rose-400 mt-0.5" />
-              <div className="flex-1">{errorMessage}</div>
+            <div className="p-3.5 rounded-2xl bg-rose-500/10 border border-rose-500/30 text-rose-300 text-xs space-y-2 animate-in fade-in">
+              <div className="flex items-start gap-2.5">
+                <AlertCircle className="w-4 h-4 shrink-0 text-rose-400 mt-0.5" />
+                <div className="flex-1 leading-relaxed">{errorMessage}</div>
+              </div>
+              {providerDisabledNotice && (
+                <div className="pl-6">
+                  <a
+                    href="https://console.firebase.google.com/project/gen-lang-client-0216397388/authentication/providers"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-500/20 border border-amber-500/40 text-amber-200 hover:bg-amber-500/30 font-bold text-[11px] transition-colors"
+                  >
+                    Aktifkan Email/Password di Firebase Console
+                  </a>
+                </div>
+              )}
             </div>
           )}
 
-          {/* Secure Login Form */}
+          {/* Primary Direct Login Form (Username + Password — Tanpa Pop-up Gmail!) */}
           <form onSubmit={handleLogin} className="space-y-4">
             <div>
               <label className="block text-xs font-semibold text-slate-300 mb-1.5">
-                Username, Nama Lengkap, atau Email
+                Username atau Email
               </label>
               <div className="relative">
                 <input
@@ -506,7 +442,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                     setUsername(e.target.value);
                     setErrorMessage('');
                   }}
-                  placeholder="Contoh: agus, arya, purchasing, atau email"
+                  placeholder="Contoh: arya, agus_finance, purchasing, admin"
                   className="w-full pl-10 pr-3 py-2.5 rounded-xl bg-slate-800/90 border border-slate-700 text-white text-xs font-medium placeholder:text-slate-500 focus:outline-none focus:border-cyan-500 focus:ring-1 focus:ring-cyan-500 transition-all font-mono"
                   required
                   autoFocus
@@ -549,10 +485,84 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
               disabled={isSubmitting}
               className="w-full py-3 rounded-xl bg-gradient-to-r from-cyan-600 via-sky-600 to-indigo-600 hover:from-cyan-500 hover:to-indigo-500 text-white font-bold text-xs shadow-lg shadow-cyan-600/30 flex items-center justify-center gap-2 transition-all hover:scale-[1.01] active:scale-[0.99] disabled:opacity-60"
             >
-              <span>{isSubmitting ? 'Memverifikasi...' : 'Masuk ke Sistem'}</span>
-              <ArrowRight className="w-4 h-4" />
+              {isSubmitting ? <Loader2 className="w-4 h-4 animate-spin" /> : null}
+              <span>{isSubmitting ? 'Masuk & Menghubungkan Cloud...' : 'Masuk ke Sistem'}</span>
+              {!isSubmitting && <ArrowRight className="w-4 h-4" />}
             </button>
           </form>
+
+          {/* Secondary Optional Google Cloud Panel (Khusus Admin Setup / Alternatif Login) */}
+          {onConnectCloudGoogle && (
+            <div className={`p-3 rounded-2xl border text-xs space-y-2 ${
+              cloudConnected
+                ? 'bg-emerald-950/30 border-emerald-500/30 text-emerald-200'
+                : 'bg-slate-800/40 border-slate-800 text-slate-400'
+            }`}>
+              {cloudConnected ? (
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="text-[11px] text-emerald-300 flex items-center gap-1.5 font-semibold truncate">
+                      <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                      <span className="truncate">Cloud Aktif • {cloudUserEmail}</span>
+                    </div>
+                    {onSignOutCloud && (
+                      <button
+                        type="button"
+                        onClick={() => void onSignOutCloud()}
+                        className="text-[10.5px] text-slate-400 hover:text-rose-300 underline shrink-0"
+                      >
+                        Putuskan
+                      </button>
+                    )}
+                  </div>
+                  {matchedCloudStaff && (
+                    <button
+                      type="button"
+                      onClick={() => onLoginSuccess(matchedCloudStaff)}
+                      className="w-full py-2 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs flex items-center justify-center gap-2 transition-colors"
+                    >
+                      <span>Lanjutkan sebagai {matchedCloudStaff.name}</span>
+                      <ArrowRight className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  disabled={cloudConnecting}
+                  onClick={() => void onConnectCloudGoogle()}
+                  className="w-full py-2 px-3 rounded-xl bg-slate-900/80 hover:bg-slate-800 border border-slate-700/80 text-slate-300 hover:text-cyan-300 font-semibold text-[11px] flex items-center justify-center gap-2 transition-colors disabled:opacity-60"
+                >
+                  {cloudConnecting ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Cloud className="w-3.5 h-3.5 text-cyan-400" />
+                  )}
+                  <span>{cloudConnecting ? 'Menghubungkan...' : 'Opsional: Login Admin via Google'}</span>
+                </button>
+              )}
+
+              {cloudStatusMessage && (
+                <div className="space-y-1.5">
+                  <p className="text-[11px] text-amber-300 leading-relaxed">
+                    {cloudStatusMessage}
+                  </p>
+                  {(cloudStatusMessage.includes('Authorized domains') || cloudStatusMessage.includes('unauthorized-domain')) && (
+                    <div className="flex flex-wrap gap-2 pt-0.5">
+                      <a
+                        href="https://console.firebase.google.com/project/gen-lang-client-0216397388/authentication/settings"
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amber-500/15 border border-amber-500/40 text-amber-200 hover:bg-amber-500/25 text-[10.5px] font-bold transition-colors"
+                      >
+                        Firebase Authorized Domains
+                      </a>
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
 
           {/* Footer Notice */}
           <div className="pt-2 text-center border-t border-slate-800/80">

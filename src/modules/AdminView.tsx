@@ -448,13 +448,13 @@ export const AdminView: React.FC<AdminViewProps> = ({
             <div className="space-y-0.5 text-xs">
               <div className="font-bold text-white">
                 {cloudConnected
-                  ? `Database Cloud Aktif (${cloudUserEmail || 'Terhubung'}) — Login Lintas Komputer Aktif`
+                  ? `Database Cloud Aktif (${cloudUserEmail || 'Terhubung'}) — Login Langsung Lintas Komputer Aktif`
                   : 'Database Cloud Belum Aktif — Akun Baru Hanya Tersimpan di Komputer Ini'}
               </div>
               <p className="text-[11px] text-slate-300 leading-relaxed">
                 {cloudConnected
-                  ? 'Setiap akun baru, perubahan password, dan email Gmail staf otomatis disinkronkan ke Firestore. Di komputer lain, staf cukup klik "Hubungkan Database Cloud (Google)" lalu login.'
-                  : 'Agar akun seperti Arya/Agus bisa login di komputer lain, klik "Aktifkan Cloud (Google)" dengan Gmail Admin (gmccgolomori@gmail.com) untuk mengunggah seluruh akun ke Cloud.'}
+                  ? 'Setiap akun baru & perubahan password otomatis dibuatkan akses Login Langsung di Cloud. Staf di komputer lain cukup masukkan Username + Password (tanpa pop-up Gmail!).'
+                  : 'Agar akun seperti Arya/Agus bisa langsung login dengan Username + Password di komputer lain, aktifkan Cloud sekali lalu klik "Sinkronkan Semua Akun ke Cloud".'}
               </p>
             </div>
           </div>
