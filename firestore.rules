@@ -1,0 +1,528 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Pillar 4.1: Global Safety Net (Default Deny Catch-All)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // =========================================================================
+    // Phase 3: Primitive Helpers (Hardened Zero-Trust Primitives)
+    // =========================================================================
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isBootstrapAdmin() {
+      return isVerifiedUser() && request.auth.token.email == 'gmccgolomori@gmail.com';
+    }
+
+    function isAdmin() {
+      return isBootstrapAdmin() || (
+        isVerifiedUser() &&
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidEmail(val) {
+      return val is string && val.size() >= 3 && val.size() <= 160 && val.matches('^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$');
+    }
+
+    function isValidRole(role) {
+      return role is string && role in [
+        'ADMIN',
+        'REQUESTOR',
+        'PURCHASING',
+        'DEPT_HEAD',
+        'GM',
+        'RECEIVING',
+        'MICE_OP',
+        'NUKA_OP'
+      ];
+    }
+
+    function isValidStatus(status) {
+      return status is string && status in ['ACTIVE', 'INACTIVE'];
+    }
+
+    function isValidCollectionType(t) {
+      return t is string && t in [
+        'DEPARTMENT',
+        'COST_CENTER',
+        'COA',
+        'VENDOR',
+        'ITEM',
+        'PR',
+        'PO',
+        'GRN',
+        'FOOD_FLASH',
+        'RECIPE',
+        'PETTY_CASH',
+        'BILLING_FILE',
+        'AUDIT_LOG',
+        'DOC_SEQUENCE'
+      ];
+    }
+
+    function isValidErpStatus(s) {
+      return s is string && s in ['ACTIVE', 'DRAFT', 'PENDING', 'APPROVED', 'REJECTED', 'ARCHIVED', 'LOCKED'];
+    }
+
+    // Pillar 5: Total Array Guarding (bounded <= 50 + element type check)
+    function isValidMemberEmails(listVal) {
+      return listVal is list &&
+        listVal.size() >= 1 &&
+        listVal.size() <= 50 &&
+        listVal[0] is string &&
+        listVal[0].size() >= 3 &&
+        listVal[0].size() <= 160;
+    }
+
+    // Pillar 1: Master Gate relational membership check (never called in allow list)
+    function workspaceExists(workspaceId) {
+      return exists(/databases/$(database)/documents/workspaces/$(workspaceId));
+    }
+
+    function isActiveWorkspaceMember(workspaceId) {
+      return isVerifiedUser() &&
+        exists(/databases/$(database)/documents/workspaces/$(workspaceId)/members/$(request.auth.uid)) &&
+        get(/databases/$(database)/documents/workspaces/$(workspaceId)/members/$(request.auth.uid)).data.status == 'ACTIVE';
+    }
+
+    // =========================================================================
+    // Pillar 2: Validation Blueprints (Anti-Update-Gap Helpers)
+    // =========================================================================
+    function isValidAdminRecord(data, adminUid) {
+      return data.keys().hasAll(['uid', 'email', 'displayName', 'grantedBy', 'createdAt']) &&
+        data.keys().hasOnly(['uid', 'email', 'displayName', 'grantedBy', 'createdAt']) &&
+        isValidId(data.uid) &&
+        data.uid == adminUid &&
+        isValidEmail(data.email) &&
+        data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120 &&
+        isValidId(data.grantedBy) &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidWorkspace(data, workspaceId) {
+      return data.keys().hasAll(['id', 'name', 'ownerId', 'memberEmails', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'name', 'ownerId', 'memberEmails', 'createdAt', 'updatedAt']) &&
+        isValidId(data.id) &&
+        data.id == workspaceId &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 160 &&
+        isValidId(data.ownerId) &&
+        isValidMemberEmails(data.memberEmails) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidWorkspaceMember(data, workspaceId, memberUid) {
+      return data.keys().hasAll(['uid', 'workspaceId', 'email', 'staffProfileId', 'role', 'status', 'ownerId', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'workspaceId', 'email', 'staffProfileId', 'role', 'status', 'ownerId', 'createdAt', 'updatedAt']) &&
+        isValidId(data.uid) &&
+        data.uid == memberUid &&
+        isValidId(data.workspaceId) &&
+        data.workspaceId == workspaceId &&
+        isValidEmail(data.email) &&
+        isValidId(data.staffProfileId) &&
+        isValidRole(data.role) &&
+        isValidStatus(data.status) &&
+        isValidId(data.ownerId) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidStaffProfile(data, workspaceId, profileId) {
+      return data.keys().hasAll(['id', 'workspaceId', 'username', 'name', 'role', 'department', 'status', 'ownerId', 'memberEmails', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'workspaceId', 'username', 'name', 'role', 'department', 'jobTitle', 'status', 'avatarUrl', 'signatureUrl', 'lastLogin', 'ownerId', 'linkedAuthUid', 'memberEmails', 'createdAt', 'updatedAt']) &&
+        isValidId(data.id) &&
+        data.id == profileId &&
+        isValidId(data.workspaceId) &&
+        data.workspaceId == workspaceId &&
+        data.username is string && data.username.size() >= 2 && data.username.size() <= 64 &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 120 &&
+        isValidRole(data.role) &&
+        data.department is string && data.department.size() >= 1 && data.department.size() <= 120 &&
+        (!('jobTitle' in data) || (data.jobTitle is string && data.jobTitle.size() <= 120)) &&
+        isValidStatus(data.status) &&
+        (!('avatarUrl' in data) || (data.avatarUrl is string && data.avatarUrl.size() <= 60000)) &&
+        (!('signatureUrl' in data) || (data.signatureUrl is string && data.signatureUrl.size() <= 120000)) &&
+        (!('lastLogin' in data) || (data.lastLogin is string && data.lastLogin.size() <= 80)) &&
+        isValidId(data.ownerId) &&
+        (!('linkedAuthUid' in data) || (data.linkedAuthUid is string && data.linkedAuthUid.size() <= 128)) &&
+        isValidMemberEmails(data.memberEmails) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidStaffCredentials(data, workspaceId, profileId) {
+      return data.keys().hasAll(['profileId', 'workspaceId', 'email', 'passwordSalt', 'passwordHash', 'ownerId', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['profileId', 'workspaceId', 'email', 'phone', 'passwordSalt', 'passwordHash', 'linkedAuthUid', 'ownerId', 'createdAt', 'updatedAt']) &&
+        isValidId(data.profileId) &&
+        data.profileId == profileId &&
+        isValidId(data.workspaceId) &&
+        data.workspaceId == workspaceId &&
+        isValidEmail(data.email) &&
+        (!('phone' in data) || (data.phone is string && data.phone.size() <= 40)) &&
+        data.passwordSalt is string && data.passwordSalt.size() >= 8 && data.passwordSalt.size() <= 64 &&
+        data.passwordHash is string && data.passwordHash.size() >= 32 && data.passwordHash.size() <= 128 &&
+        (!('linkedAuthUid' in data) || (data.linkedAuthUid is string && data.linkedAuthUid.size() <= 128)) &&
+        isValidId(data.ownerId) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidErpDocument(data, workspaceId, docId) {
+      return data.keys().hasAll(['id', 'workspaceId', 'collectionType', 'status', 'ownerId', 'memberEmails', 'payload', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'workspaceId', 'collectionType', 'status', 'ownerId', 'memberEmails', 'payload', 'createdAt', 'updatedAt']) &&
+        isValidId(data.id) &&
+        data.id == docId &&
+        isValidId(data.workspaceId) &&
+        data.workspaceId == workspaceId &&
+        isValidCollectionType(data.collectionType) &&
+        isValidErpStatus(data.status) &&
+        isValidId(data.ownerId) &&
+        isValidMemberEmails(data.memberEmails) &&
+        data.payload is map &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    // =========================================================================
+    // Collection 1: /admins/{adminUid}
+    // =========================================================================
+    match /admins/{adminUid} {
+      allow get: if isVerifiedUser() &&
+        isValidId(adminUid) &&
+        (request.auth.uid == adminUid || isAdmin());
+
+      allow list: if isBootstrapAdmin();
+
+      allow create: if isVerifiedUser() &&
+        isValidId(adminUid) &&
+        isValidAdminRecord(incoming(), adminUid) &&
+        incoming().grantedBy == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        isAdmin();
+
+      allow update: if false;
+
+      allow delete: if isVerifiedUser() &&
+        isValidId(adminUid) &&
+        isAdmin() &&
+        adminUid != request.auth.uid;
+    }
+
+    // =========================================================================
+    // Collection 2: /workspaces/{workspaceId}
+    // =========================================================================
+    match /workspaces/{workspaceId} {
+      allow get: if isVerifiedUser() &&
+        isValidId(workspaceId) &&
+        (
+          isAdmin() ||
+          existing().ownerId == request.auth.uid ||
+          request.auth.token.email in existing().memberEmails
+        );
+
+      allow list: if isVerifiedUser() && (
+        isBootstrapAdmin() ||
+        existing().ownerId == request.auth.uid ||
+        request.auth.token.email in existing().memberEmails
+      );
+
+      allow create: if isVerifiedUser() &&
+        isValidId(workspaceId) &&
+        isValidWorkspace(incoming(), workspaceId) &&
+        incoming().ownerId == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        isAdmin();
+
+      allow update: if isVerifiedUser() &&
+        isValidId(workspaceId) &&
+        isValidWorkspace(incoming(), workspaceId) &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          isAdmin() &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['name', 'memberEmails', 'updatedAt'])
+        );
+
+      allow delete: if false;
+
+      // -----------------------------------------------------------------------
+      // Subcollection 2A: /workspaces/{workspaceId}/members/{memberUid}
+      // -----------------------------------------------------------------------
+      match /members/{memberUid} {
+        allow get: if isVerifiedUser() &&
+          isValidId(workspaceId) &&
+          isValidId(memberUid) &&
+          workspaceExists(workspaceId) &&
+          (request.auth.uid == memberUid || isAdmin());
+
+        allow list: if isVerifiedUser() && (
+          isBootstrapAdmin() ||
+          existing().uid == request.auth.uid ||
+          existing().ownerId == request.auth.uid
+        );
+
+        allow create: if isVerifiedUser() &&
+          isValidId(workspaceId) &&
+          isValidId(memberUid) &&
+          isValidWorkspaceMember(incoming(), workspaceId, memberUid) &&
+          incoming().ownerId == request.auth.uid &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          workspaceExists(workspaceId) &&
+          (
+            isAdmin() ||
+            (
+              // Verified staff self-enrollment strictly bound to Admin-authored active StaffProfile & private credentials
+              memberUid == request.auth.uid &&
+              incoming().email == request.auth.token.email &&
+              incoming().status == 'ACTIVE' &&
+              exists(/databases/$(database)/documents/workspaces/$(workspaceId)/staffProfiles/$(incoming().staffProfileId)) &&
+              get(/databases/$(database)/documents/workspaces/$(workspaceId)/staffProfiles/$(incoming().staffProfileId)).data.status == 'ACTIVE' &&
+              get(/databases/$(database)/documents/workspaces/$(workspaceId)/staffProfiles/$(incoming().staffProfileId)).data.role == incoming().role &&
+              exists(/databases/$(database)/documents/workspaces/$(workspaceId)/staffProfiles/$(incoming().staffProfileId)/private/credentials) &&
+              get(/databases/$(database)/documents/workspaces/$(workspaceId)/staffProfiles/$(incoming().staffProfileId)/private/credentials).data.email == request.auth.token.email
+            )
+          );
+
+        allow update: if isVerifiedUser() &&
+          isValidId(workspaceId) &&
+          isValidId(memberUid) &&
+          isValidWorkspaceMember(incoming(), workspaceId, memberUid) &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          workspaceExists(workspaceId) &&
+          (
+            isAdmin() &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['email', 'staffProfileId', 'role', 'status', 'updatedAt'])
+          );
+
+        allow delete: if isVerifiedUser() &&
+          isValidId(workspaceId) &&
+          isValidId(memberUid) &&
+          workspaceExists(workspaceId) &&
+          isAdmin();
+      }
+
+      // -----------------------------------------------------------------------
+      // Subcollection 2B: /workspaces/{workspaceId}/staffProfiles/{profileId}
+      // -----------------------------------------------------------------------
+      match /staffProfiles/{profileId} {
+        allow get: if isVerifiedUser() &&
+          isValidId(workspaceId) &&
+          isValidId(profileId) &&
+          workspaceExists(workspaceId) &&
+          (isAdmin() || isActiveWorkspaceMember(workspaceId));
+
+        allow list: if isVerifiedUser() && (
+          isBootstrapAdmin() ||
+          existing().ownerId == request.auth.uid ||
+          request.auth.token.email in existing().memberEmails
+        );
+
+        allow create: if isVerifiedUser() &&
+          isValidId(workspaceId) &&
+          isValidId(profileId) &&
+          isValidStaffProfile(incoming(), workspaceId, profileId) &&
+          incoming().ownerId == request.auth.uid &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          workspaceExists(workspaceId) &&
+          isAdmin();
+
+        allow update: if isVerifiedUser() &&
+          isValidId(workspaceId) &&
+          isValidId(profileId) &&
+          isValidStaffProfile(incoming(), workspaceId, profileId) &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          workspaceExists(workspaceId) &&
+          (
+            // Tier 1: Admin full staff profile management
+            (
+              isAdmin() &&
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'username', 'name', 'role', 'department', 'jobTitle', 'status',
+                'avatarUrl', 'signatureUrl', 'lastLogin', 'linkedAuthUid', 'memberEmails', 'updatedAt'
+              ])
+            ) ||
+            // Tier 2: Linked active staff self-update (non-RBAC fields only)
+            (
+              isActiveWorkspaceMember(workspaceId) &&
+              'linkedAuthUid' in existing() &&
+              existing().linkedAuthUid == request.auth.uid &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['lastLogin', 'signatureUrl', 'avatarUrl', 'updatedAt'])
+            )
+          );
+
+        allow delete: if isVerifiedUser() &&
+          isValidId(workspaceId) &&
+          isValidId(profileId) &&
+          workspaceExists(workspaceId) &&
+          isAdmin();
+
+        // ---------------------------------------------------------------------
+        // Subcollection 2B-i: PII & Credentials Isolation (Pillar 6)
+        // /workspaces/{workspaceId}/staffProfiles/{profileId}/private/{docId}
+        // ---------------------------------------------------------------------
+        match /private/{docId} {
+          allow get: if isVerifiedUser() &&
+            isValidId(workspaceId) &&
+            isValidId(profileId) &&
+            isValidId(docId) &&
+            docId == 'credentials' &&
+            workspaceExists(workspaceId) &&
+            (
+              isAdmin() ||
+              ('linkedAuthUid' in existing() && existing().linkedAuthUid == request.auth.uid) ||
+              existing().email == request.auth.token.email
+            );
+
+          allow list: if isVerifiedUser() && (
+            isBootstrapAdmin() ||
+            existing().email == request.auth.token.email ||
+            ('linkedAuthUid' in existing() && existing().linkedAuthUid == request.auth.uid)
+          );
+
+          allow create: if isVerifiedUser() &&
+            isValidId(workspaceId) &&
+            isValidId(profileId) &&
+            isValidId(docId) &&
+            docId == 'credentials' &&
+            isValidStaffCredentials(incoming(), workspaceId, profileId) &&
+            incoming().ownerId == request.auth.uid &&
+            incoming().createdAt == request.time &&
+            incoming().updatedAt == request.time &&
+            workspaceExists(workspaceId) &&
+            // Pillar 7: Atomicity Guarantee (parent staffProfile must exist after batch)
+            existsAfter(/databases/$(database)/documents/workspaces/$(workspaceId)/staffProfiles/$(profileId)) &&
+            isAdmin();
+
+          allow update: if isVerifiedUser() &&
+            isValidId(workspaceId) &&
+            isValidId(profileId) &&
+            isValidId(docId) &&
+            docId == 'credentials' &&
+            isValidStaffCredentials(incoming(), workspaceId, profileId) &&
+            incoming().ownerId == existing().ownerId &&
+            incoming().createdAt == existing().createdAt &&
+            incoming().updatedAt == request.time &&
+            workspaceExists(workspaceId) &&
+            (
+              // Tier 1: Admin updates staff PII / resets password hash
+              (
+                isAdmin() &&
+                incoming().diff(existing()).affectedKeys().hasOnly([
+                  'email', 'phone', 'passwordSalt', 'passwordHash', 'linkedAuthUid', 'updatedAt'
+                ])
+              ) ||
+              // Tier 2: Owner updates own password hash or links own Auth UID
+              (
+                (('linkedAuthUid' in existing() && existing().linkedAuthUid == request.auth.uid) ||
+                  existing().email == request.auth.token.email) &&
+                incoming().diff(existing()).affectedKeys().hasOnly(['passwordSalt', 'passwordHash', 'linkedAuthUid', 'updatedAt']) &&
+                (!('linkedAuthUid' in incoming()) || incoming().linkedAuthUid == request.auth.uid)
+              )
+            );
+
+          allow delete: if isVerifiedUser() &&
+            isValidId(workspaceId) &&
+            isValidId(profileId) &&
+            isValidId(docId) &&
+            docId == 'credentials' &&
+            workspaceExists(workspaceId) &&
+            isAdmin();
+        }
+      }
+
+      // -----------------------------------------------------------------------
+      // Subcollection 2C: /workspaces/{workspaceId}/erpDocuments/{docId}
+      // -----------------------------------------------------------------------
+      match /erpDocuments/{docId} {
+        allow get: if isVerifiedUser() &&
+          isValidId(workspaceId) &&
+          isValidId(docId) &&
+          workspaceExists(workspaceId) &&
+          (isAdmin() || isActiveWorkspaceMember(workspaceId));
+
+        allow list: if isVerifiedUser() && (
+          isBootstrapAdmin() ||
+          existing().ownerId == request.auth.uid ||
+          request.auth.token.email in existing().memberEmails
+        );
+
+        allow create: if isVerifiedUser() &&
+          isValidId(workspaceId) &&
+          isValidId(docId) &&
+          isValidErpDocument(incoming(), workspaceId, docId) &&
+          incoming().ownerId == request.auth.uid &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          workspaceExists(workspaceId) &&
+          (isAdmin() || isActiveWorkspaceMember(workspaceId));
+
+        allow update: if isVerifiedUser() &&
+          isValidId(workspaceId) &&
+          isValidId(docId) &&
+          isValidErpDocument(incoming(), workspaceId, docId) &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().collectionType == existing().collectionType &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          workspaceExists(workspaceId) &&
+          (
+            // Tier 1: Admin override (can manage all mutable fields including archived/locked states)
+            (
+              isAdmin() &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['payload', 'status', 'memberEmails', 'updatedAt'])
+            ) ||
+            // Tier 2: Active workspace member operational update (Terminal State Locked)
+            (
+              isActiveWorkspaceMember(workspaceId) &&
+              existing().status != 'ARCHIVED' &&
+              existing().status != 'LOCKED' &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['payload', 'status', 'updatedAt'])
+            )
+          );
+
+        allow delete: if isVerifiedUser() &&
+          isValidId(workspaceId) &&
+          isValidId(docId) &&
+          workspaceExists(workspaceId) &&
+          (
+            isAdmin() ||
+            (
+              isActiveWorkspaceMember(workspaceId) &&
+              existing().status != 'ARCHIVED' &&
+              existing().status != 'LOCKED' &&
+              existing().ownerId == request.auth.uid
+            )
+          );
+      }
+    }
+  }
+}

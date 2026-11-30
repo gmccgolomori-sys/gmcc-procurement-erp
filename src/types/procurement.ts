@@ -17,7 +17,10 @@ export interface UserAccount {
   jobTitle?: string;
   phone?: string;
   status?: 'ACTIVE' | 'INACTIVE';
-  password: string; // Password authentication
+  password: string; // Password authentication (local fallback / transient input)
+  passwordSalt?: string; // Random salt for cloud SHA-256 verification
+  passwordHash?: string; // Salted SHA-256 hex hash stored in Firestore private/credentials
+  linkedAuthUid?: string; // Linked Firebase Auth UID for Google Cloud Sync
   pin?: string;
   email: string;
   signatureUrl?: string; // Digital signature image / data URL

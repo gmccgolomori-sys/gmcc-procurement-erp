@@ -58,8 +58,25 @@ import {
 } from './utils/procurementStorage';
 import {
   ensureUniqueDocumentNumber,
-  recordUsedDocumentNumber
+  recordUsedDocumentNumber,
+  getSequenceRegistrySnapshot,
+  mergeSequenceRegistry
 } from './utils/documentNumbering';
+import type { User as FirebaseUser } from 'firebase/auth';
+import {
+  deleteErpRecordFromCloud,
+  deleteStaffUserFromCloud,
+  ensureCloudWorkspaceReady,
+  pushFullLocalBundleToCloud,
+  signInCloudWithGoogle,
+  signOutCloud,
+  subscribeCloudAuth,
+  subscribeCloudErpDocuments,
+  subscribeCloudStaffUsers,
+  syncErpRecordToCloud,
+  syncSequenceRegistryToCloud,
+  syncStaffUserToCloud
+} from './services/firestoreSync';
 import { Navbar } from './components/Navbar';
 import { Sidebar, ActiveTab } from './components/Sidebar';
 import { LoginScreen } from './components/LoginScreen';
@@ -166,6 +183,266 @@ export default function App() {
     return () => window.removeEventListener('storage', handleStorageSync);
   }, []);
 
+  // =========================================================================
+  // Firebase Firestore Real-Time Cloud Sync State & Listeners
+  // =========================================================================
+  const [cloudUser, setCloudUser] = useState<FirebaseUser | null>(null);
+  const [cloudConnected, setCloudConnected] = useState(false);
+  const [cloudSyncing, setCloudSyncing] = useState(false);
+  const [cloudStatusMessage, setCloudStatusMessage] = useState<string | null>(null);
+
+  const buildLocalBundle = () => ({
+    users: getStoredUsers(),
+    departments: getStoredDepartments(),
+    costCenters: getStoredCostCenters(),
+    coas: getStoredCOAs(),
+    vendors: getStoredVendors(),
+    items: getStoredItems(),
+    prs: getStoredPRs(),
+    pos: getStoredPOs(),
+    grns: getStoredGRNs(),
+    foodFlash: getStoredFoodFlash(),
+    recipes: getStoredRecipes(),
+    pettyCashPeriods: getStoredPettyCashPeriods(),
+    billingFiles: getStoredBillingFiles(),
+    auditLogs: getStoredAuditLogs(),
+    docSequences: getSequenceRegistrySnapshot()
+  });
+
+  useEffect(() => {
+    let unsubStaff: (() => void) | null = null;
+    let unsubErp: (() => void) | null = null;
+    let cancelled = false;
+
+    const cleanupListeners = () => {
+      if (unsubStaff) {
+        unsubStaff();
+        unsubStaff = null;
+      }
+      if (unsubErp) {
+        unsubErp();
+        unsubErp = null;
+      }
+    };
+
+    const unsubAuth = subscribeCloudAuth(async fbUser => {
+      cleanupListeners();
+      setCloudUser(fbUser);
+
+      if (!fbUser) {
+        setCloudConnected(false);
+        return;
+      }
+
+      setCloudSyncing(true);
+      setCloudStatusMessage(null);
+      try {
+        const prep = await ensureCloudWorkspaceReady(fbUser, buildLocalBundle());
+        if (cancelled) return;
+
+        if (!prep.ready) {
+          setCloudConnected(false);
+          setCloudStatusMessage(prep.message || 'Akun Google ini belum terdaftar di workspace GMCC.');
+          return;
+        }
+
+        setCloudConnected(true);
+        if (prep.seededInitialData) {
+          setCloudStatusMessage('Data awal & seluruh akun lokal berhasil diunggah ke Database Cloud Firestore.');
+        }
+
+        unsubStaff = subscribeCloudStaffUsers(
+          fbUser,
+          cloudUsers => {
+            if (cancelled || cloudUsers.length === 0) return;
+            setUsers(prev => {
+              const prevById = new Map<string, UserAccount>(prev.map(u => [u.id, u]));
+              const merged = cloudUsers.map(cu => {
+                const localMatch = prevById.get(cu.id);
+                return normalizeUserAccount({
+                  ...localMatch,
+                  ...cu,
+                  password: cu.password || localMatch?.password || '',
+                  passwordHash: cu.passwordHash || localMatch?.passwordHash,
+                  passwordSalt: cu.passwordSalt || localMatch?.passwordSalt
+                });
+              });
+              saveStoredUsers(merged);
+              return merged;
+            });
+          },
+          err => {
+            console.error('Cloud staff listener error:', err);
+          }
+        );
+
+        unsubErp = subscribeCloudErpDocuments(
+          fbUser,
+          snap => {
+            if (cancelled) return;
+            if (snap.departments) {
+              setDepartments(snap.departments);
+              saveStoredDepartments(snap.departments);
+            }
+            if (snap.costCenters) {
+              setCostCenters(snap.costCenters);
+              saveStoredCostCenters(snap.costCenters);
+            }
+            if (snap.coas) {
+              setCoas(snap.coas);
+              saveStoredCOAs(snap.coas);
+            }
+            if (snap.vendors) {
+              setVendors(snap.vendors);
+              saveStoredVendors(snap.vendors);
+            }
+            if (snap.items) {
+              setItems(snap.items);
+              saveStoredItems(snap.items);
+            }
+            if (snap.prs) {
+              setPrs(snap.prs);
+              saveStoredPRs(snap.prs);
+            }
+            if (snap.pos) {
+              setPos(snap.pos);
+              saveStoredPOs(snap.pos);
+            }
+            if (snap.grns) {
+              setGrns(snap.grns);
+              saveStoredGRNs(snap.grns);
+            }
+            if (snap.foodFlash) {
+              setFoodFlash(snap.foodFlash);
+              saveStoredFoodFlash(snap.foodFlash);
+            }
+            if (snap.recipes) {
+              setRecipes(snap.recipes);
+              saveStoredRecipes(snap.recipes);
+            }
+            if (snap.pettyCashPeriods) {
+              setPettyCashPeriods(snap.pettyCashPeriods);
+              saveStoredPettyCashPeriods(snap.pettyCashPeriods);
+            }
+            if (snap.billingFiles) {
+              setBillingFiles(snap.billingFiles);
+              saveStoredBillingFiles(snap.billingFiles);
+            }
+            if (snap.auditLogs) {
+              setAuditLogs(snap.auditLogs);
+              saveStoredAuditLogs(snap.auditLogs);
+            }
+            if (snap.docSequences) {
+              mergeSequenceRegistry(snap.docSequences);
+            }
+          },
+          err => {
+            console.error('Cloud ERP listener error:', err);
+          }
+        );
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        if (msg.includes('Quota exceeded')) {
+          setCloudStatusMessage('Kuota harian Firestore tercapai dan akan direset besok.');
+        } else {
+          setCloudStatusMessage('Gagal menghubungkan Database Cloud. Data tetap aman tersimpan lokal.');
+        }
+        setCloudConnected(false);
+      } finally {
+        if (!cancelled) setCloudSyncing(false);
+      }
+    });
+
+    return () => {
+      cancelled = true;
+      cleanupListeners();
+      unsubAuth();
+    };
+  }, []);
+
+  const handleConnectCloudGoogle = async () => {
+    setCloudSyncing(true);
+    setCloudStatusMessage(null);
+    try {
+      await signInCloudWithGoogle();
+    } catch (err: unknown) {
+      const code = (err as { code?: string })?.code || '';
+      const rawMsg = err instanceof Error ? err.message : String(err);
+      if (code === 'auth/unauthorized-domain' || rawMsg.includes('unauthorized-domain')) {
+        const host = typeof window !== 'undefined' ? window.location.hostname : 'domain ini';
+        setCloudStatusMessage(
+          `Domain "${host}" belum didaftarkan di Firebase Console -> Authentication -> Settings -> Authorized domains. Tambahkan domain tersebut agar Cloud Sync aktif di web ini.`
+        );
+      } else if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+        setCloudStatusMessage('Login Google dibatalkan.');
+      } else {
+        setCloudStatusMessage(`Gagal menghubungkan Google Cloud: ${rawMsg}`);
+      }
+    } finally {
+      setCloudSyncing(false);
+    }
+  };
+
+  const handleSignOutCloud = async () => {
+    try {
+      await signOutCloud();
+      setCloudConnected(false);
+      setCloudUser(null);
+      setCloudStatusMessage(null);
+    } catch (err) {
+      console.error('Cloud sign out error:', err);
+    }
+  };
+
+  const handlePushLocalToCloud = async () => {
+    if (!cloudUser) {
+      await handleConnectCloudGoogle();
+      return;
+    }
+    setCloudSyncing(true);
+    setCloudStatusMessage(null);
+    try {
+      const res = await pushFullLocalBundleToCloud(cloudUser, buildLocalBundle());
+      setCloudStatusMessage(
+        `Sinkronisasi Cloud selesai: ${res.syncedUsers} akun staf & ${res.syncedRecords} data ERP aktif di Firestore.`
+      );
+    } catch (err) {
+      const rawMsg = err instanceof Error ? err.message : String(err);
+      setCloudStatusMessage(`Gagal sinkronisasi ke Cloud: ${rawMsg}`);
+    } finally {
+      setCloudSyncing(false);
+    }
+  };
+
+  const safeCloudSyncRecord = (
+    type: Parameters<typeof syncErpRecordToCloud>[0],
+    id: string,
+    payload: unknown,
+    currentUsersList: UserAccount[] = users
+  ) => {
+    if (!cloudConnected) return;
+    void syncErpRecordToCloud(type, id, payload as Record<string, unknown>, currentUsersList).catch(err =>
+      console.error(`Cloud sync (${type}/${id}) error:`, err)
+    );
+  };
+
+  const safeCloudDeleteRecord = (
+    type: Parameters<typeof deleteErpRecordFromCloud>[0],
+    id: string
+  ) => {
+    if (!cloudConnected) return;
+    void deleteErpRecordFromCloud(type, id).catch(err =>
+      console.error(`Cloud delete (${type}/${id}) error:`, err)
+    );
+  };
+
+  const safeCloudSyncSequences = (currentUsersList: UserAccount[] = users) => {
+    if (!cloudConnected) return;
+    void syncSequenceRegistryToCloud(getSequenceRegistrySnapshot(), currentUsersList).catch(err =>
+      console.error('Cloud sequence sync error:', err)
+    );
+  };
+
   // Active navigation tab
   const [activeTab, setActiveTab] = useState<ActiveTab>('dashboard');
   const [showChangePasswordModal, setShowChangePasswordModal] = useState(false);
@@ -263,6 +540,8 @@ export default function App() {
     const updated = [safePR, ...prs];
     setPrs(updated);
     saveStoredPRs(updated);
+    safeCloudSyncRecord('PR', safePR.id, safePR);
+    safeCloudSyncSequences();
 
     const log: AuditLog = {
       id: `log-${Date.now()}`,
@@ -275,12 +554,14 @@ export default function App() {
     const updatedLogs = [log, ...auditLogs];
     setAuditLogs(updatedLogs);
     saveStoredAuditLogs(updatedLogs);
+    safeCloudSyncRecord('AUDIT_LOG', log.id, log);
   };
 
   const handleUpdatePRStatus = (updatedPR: PurchaseRequisition) => {
     const updated = prs.map(p => p.id === updatedPR.id ? updatedPR : p);
     setPrs(updated);
     saveStoredPRs(updated);
+    safeCloudSyncRecord('PR', updatedPR.id, updatedPR);
 
     const log: AuditLog = {
       id: `log-${Date.now()}`,
@@ -293,12 +574,14 @@ export default function App() {
     const updatedLogs = [log, ...auditLogs];
     setAuditLogs(updatedLogs);
     saveStoredAuditLogs(updatedLogs);
+    safeCloudSyncRecord('AUDIT_LOG', log.id, log);
   };
 
   const handleEditPR = (updatedPR: PurchaseRequisition) => {
     const updated = prs.map(p => p.id === updatedPR.id ? updatedPR : p);
     setPrs(updated);
     saveStoredPRs(updated);
+    safeCloudSyncRecord('PR', updatedPR.id, updatedPR);
 
     const log: AuditLog = {
       id: `log-${Date.now()}`,
@@ -311,16 +594,19 @@ export default function App() {
     const updatedLogs = [log, ...auditLogs];
     setAuditLogs(updatedLogs);
     saveStoredAuditLogs(updatedLogs);
+    safeCloudSyncRecord('AUDIT_LOG', log.id, log);
   };
 
   const handleDeletePR = (prId: string) => {
     const targetPr = prs.find(p => p.id === prId);
     if (targetPr?.prNumber) {
       recordUsedDocumentNumber('PR', targetPr.prNumber);
+      safeCloudSyncSequences();
     }
     const updated = prs.filter(p => p.id !== prId);
     setPrs(updated);
     saveStoredPRs(updated);
+    safeCloudDeleteRecord('PR', prId);
 
     const log: AuditLog = {
       id: `log-${Date.now()}`,
@@ -333,6 +619,7 @@ export default function App() {
     const updatedLogs = [log, ...auditLogs];
     setAuditLogs(updatedLogs);
     saveStoredAuditLogs(updatedLogs);
+    safeCloudSyncRecord('AUDIT_LOG', log.id, log);
   };
 
   const handleCreatePOFromApprovedPR = (newPO: PurchaseOrder) => {
@@ -341,6 +628,8 @@ export default function App() {
     const updatedPos = [safePO, ...pos];
     setPos(updatedPos);
     saveStoredPOs(updatedPos);
+    safeCloudSyncRecord('PO', safePO.id, safePO);
+    safeCloudSyncSequences();
 
     const log: AuditLog = {
       id: `log-${Date.now()}`,
@@ -353,12 +642,14 @@ export default function App() {
     const updatedLogs = [log, ...auditLogs];
     setAuditLogs(updatedLogs);
     saveStoredAuditLogs(updatedLogs);
+    safeCloudSyncRecord('AUDIT_LOG', log.id, log);
   };
 
   const handleUpdatePO = (updatedPO: PurchaseOrder) => {
     const updated = pos.map(p => p.id === updatedPO.id ? updatedPO : p);
     setPos(updated);
     saveStoredPOs(updated);
+    safeCloudSyncRecord('PO', updatedPO.id, updatedPO);
   };
 
   const handleSaveGRN = (newGRN: GoodsReceipt, updatedPO: PurchaseOrder) => {
@@ -371,10 +662,13 @@ export default function App() {
     const updatedGrns = [safeGRN, ...grns];
     setGrns(updatedGrns);
     saveStoredGRNs(updatedGrns);
+    safeCloudSyncRecord('GRN', safeGRN.id, safeGRN);
 
     const updatedPos = pos.map(p => p.id === updatedPO.id ? updatedPO : p);
     setPos(updatedPos);
     saveStoredPOs(updatedPos);
+    safeCloudSyncRecord('PO', updatedPO.id, updatedPO);
+    safeCloudSyncSequences();
 
     const log: AuditLog = {
       id: `log-${Date.now()}`,
@@ -387,24 +681,28 @@ export default function App() {
     const updatedLogs = [log, ...auditLogs];
     setAuditLogs(updatedLogs);
     saveStoredAuditLogs(updatedLogs);
+    safeCloudSyncRecord('AUDIT_LOG', log.id, log);
   };
 
   const handleUpdateGRN = (updatedGRN: GoodsReceipt) => {
     const updated = grns.map(g => g.id === updatedGRN.id ? updatedGRN : g);
     setGrns(updated);
     saveStoredGRNs(updated);
+    safeCloudSyncRecord('GRN', updatedGRN.id, updatedGRN);
   };
 
   const handleUpdateFoodFlash = (updatedRec: FoodFlashRecord) => {
     const updated = foodFlash.map(f => f.id === updatedRec.id ? updatedRec : f);
     setFoodFlash(updated);
     saveStoredFoodFlash(updated);
+    safeCloudSyncRecord('FOOD_FLASH', updatedRec.id, updatedRec);
   };
 
   const handleAddFoodFlash = (newRec: FoodFlashRecord) => {
     const updated = [newRec, ...foodFlash];
     setFoodFlash(updated);
     saveStoredFoodFlash(updated);
+    safeCloudSyncRecord('FOOD_FLASH', newRec.id, newRec);
   };
 
   const handleAddVendor = (newVendor: Vendor) => {
@@ -413,6 +711,8 @@ export default function App() {
     const updated = [safeVendor, ...vendors];
     setVendors(updated);
     saveStoredVendors(updated);
+    safeCloudSyncRecord('VENDOR', safeVendor.id, safeVendor);
+    safeCloudSyncSequences();
   };
 
   const handleEditVendor = (updatedVendor: Vendor) => {
@@ -420,6 +720,8 @@ export default function App() {
     const updated = vendors.map(v => v.id === updatedVendor.id ? updatedVendor : v);
     setVendors(updated);
     saveStoredVendors(updated);
+    safeCloudSyncRecord('VENDOR', updatedVendor.id, updatedVendor);
+    safeCloudSyncSequences();
   };
 
   const handleDeleteVendor = (vendorId: string) => {
@@ -428,6 +730,8 @@ export default function App() {
     const updated = vendors.filter(v => v.id !== vendorId);
     setVendors(updated);
     saveStoredVendors(updated);
+    safeCloudDeleteRecord('VENDOR', vendorId);
+    safeCloudSyncSequences();
   };
 
   const handleAddItem = (newItem: MasterItem) => {
@@ -436,6 +740,8 @@ export default function App() {
     const updated = [safeItem, ...items];
     setItems(updated);
     saveStoredItems(updated);
+    safeCloudSyncRecord('ITEM', safeItem.id, safeItem);
+    safeCloudSyncSequences();
   };
 
   const handleBatchAddItems = (newItems: MasterItem[]) => {
@@ -451,6 +757,8 @@ export default function App() {
     const updated = [...filteredNew, ...items];
     setItems(updated);
     saveStoredItems(updated);
+    filteredNew.forEach(item => safeCloudSyncRecord('ITEM', item.id, item));
+    safeCloudSyncSequences();
 
     const log: AuditLog = {
       id: `log-${Date.now()}`,
@@ -463,6 +771,7 @@ export default function App() {
     const updatedLogs = [log, ...auditLogs];
     setAuditLogs(updatedLogs);
     saveStoredAuditLogs(updatedLogs);
+    safeCloudSyncRecord('AUDIT_LOG', log.id, log);
   };
 
   const handleEditItem = (updatedItem: MasterItem) => {
@@ -470,6 +779,8 @@ export default function App() {
     const updated = items.map(i => i.id === updatedItem.id ? updatedItem : i);
     setItems(updated);
     saveStoredItems(updated);
+    safeCloudSyncRecord('ITEM', updatedItem.id, updatedItem);
+    safeCloudSyncSequences();
   };
 
   const handleDeleteItem = (itemId: string) => {
@@ -482,6 +793,8 @@ export default function App() {
     const updated = items.filter(i => i.id !== itemId);
     setItems(updated);
     saveStoredItems(updated);
+    safeCloudDeleteRecord('ITEM', itemId);
+    safeCloudSyncSequences();
   };
 
   // Department CRUD
@@ -489,18 +802,21 @@ export default function App() {
     const updated = [...departments, newDept];
     setDepartments(updated);
     saveStoredDepartments(updated);
+    safeCloudSyncRecord('DEPARTMENT', newDept.id, newDept);
   };
 
   const handleEditDepartment = (updatedDept: Department) => {
     const updated = departments.map(d => d.id === updatedDept.id ? updatedDept : d);
     setDepartments(updated);
     saveStoredDepartments(updated);
+    safeCloudSyncRecord('DEPARTMENT', updatedDept.id, updatedDept);
   };
 
   const handleDeleteDepartment = (deptId: string) => {
     const updated = departments.filter(d => d.id !== deptId);
     setDepartments(updated);
     saveStoredDepartments(updated);
+    safeCloudDeleteRecord('DEPARTMENT', deptId);
   };
 
   // Cost Center CRUD
@@ -510,6 +826,8 @@ export default function App() {
     const updated = [...costCenters, safeCc];
     setCostCenters(updated);
     saveStoredCostCenters(updated);
+    safeCloudSyncRecord('COST_CENTER', safeCc.id, safeCc);
+    safeCloudSyncSequences();
   };
 
   const handleEditCostCenter = (updatedCc: CostCenter) => {
@@ -517,6 +835,8 @@ export default function App() {
     const updated = costCenters.map(c => c.id === updatedCc.id ? updatedCc : c);
     setCostCenters(updated);
     saveStoredCostCenters(updated);
+    safeCloudSyncRecord('COST_CENTER', updatedCc.id, updatedCc);
+    safeCloudSyncSequences();
   };
 
   const handleDeleteCostCenter = (ccId: string) => {
@@ -525,6 +845,8 @@ export default function App() {
     const updated = costCenters.filter(c => c.id !== ccId);
     setCostCenters(updated);
     saveStoredCostCenters(updated);
+    safeCloudDeleteRecord('COST_CENTER', ccId);
+    safeCloudSyncSequences();
   };
 
   // Chart of Accounts (COA) CRUD
@@ -534,6 +856,8 @@ export default function App() {
     const updated = [...coas, safeCoa];
     setCoas(updated);
     saveStoredCOAs(updated);
+    safeCloudSyncRecord('COA', safeCoa.id, safeCoa);
+    safeCloudSyncSequences();
   };
 
   const handleEditCoa = (updatedCoa: ChartOfAccount) => {
@@ -541,6 +865,8 @@ export default function App() {
     const updated = coas.map(c => c.id === updatedCoa.id ? updatedCoa : c);
     setCoas(updated);
     saveStoredCOAs(updated);
+    safeCloudSyncRecord('COA', updatedCoa.id, updatedCoa);
+    safeCloudSyncSequences();
   };
 
   const handleDeleteCoa = (coaId: string) => {
@@ -549,14 +875,21 @@ export default function App() {
     const updated = coas.filter(c => c.id !== coaId);
     setCoas(updated);
     saveStoredCOAs(updated);
+    safeCloudDeleteRecord('COA', coaId);
+    safeCloudSyncSequences();
   };
 
-  // User Management CRUD
+  // User Management CRUD (Real-time Firestore Cloud Sync!)
   const handleAddUser = (newUser: UserAccount) => {
     const normalized = normalizeUserAccount(newUser);
     const updated = [...users, normalized];
     setUsers(updated);
     saveStoredUsers(updated);
+    if (cloudConnected) {
+      void syncStaffUserToCloud(normalized, updated).catch(err =>
+        console.error('Cloud add user error:', err)
+      );
+    }
   };
 
   const handleEditUser = (updatedUser: UserAccount) => {
@@ -568,6 +901,11 @@ export default function App() {
       setCurrentUser(normalized);
       saveStoredAuthUser(normalized);
     }
+    if (cloudConnected) {
+      void syncStaffUserToCloud(normalized, updated).catch(err =>
+        console.error('Cloud edit user error:', err)
+      );
+    }
   };
 
   const handleDeleteUser = (userId: string) => {
@@ -575,6 +913,11 @@ export default function App() {
     const updated = users.filter(u => u.id !== userId);
     setUsers(updated);
     saveStoredUsers(updated);
+    if (cloudConnected) {
+      void deleteStaffUserFromCloud(userId, updated).catch(err =>
+        console.error('Cloud delete user error:', err)
+      );
+    }
   };
 
   // Recipe Cost Center CRUD
@@ -584,6 +927,8 @@ export default function App() {
     const updated = [safeRecipe, ...recipes];
     setRecipes(updated);
     saveStoredRecipes(updated);
+    safeCloudSyncRecord('RECIPE', safeRecipe.id, safeRecipe);
+    safeCloudSyncSequences();
   };
 
   const handleEditRecipe = (updatedRecipe: RecipeCostRecord) => {
@@ -591,6 +936,8 @@ export default function App() {
     const updated = recipes.map(r => r.id === updatedRecipe.id ? updatedRecipe : r);
     setRecipes(updated);
     saveStoredRecipes(updated);
+    safeCloudSyncRecord('RECIPE', updatedRecipe.id, updatedRecipe);
+    safeCloudSyncSequences();
   };
 
   const handleDeleteRecipe = (recipeId: string) => {
@@ -599,6 +946,8 @@ export default function App() {
     const updated = recipes.filter(r => r.id !== recipeId);
     setRecipes(updated);
     saveStoredRecipes(updated);
+    safeCloudDeleteRecord('RECIPE', recipeId);
+    safeCloudSyncSequences();
   };
 
   // Petty Cash & Settlement CRUD
@@ -612,6 +961,8 @@ export default function App() {
       : [updatedPeriod, ...pettyCashPeriods];
     setPettyCashPeriods(updated);
     saveStoredPettyCashPeriods(updated);
+    safeCloudSyncRecord('PETTY_CASH', updatedPeriod.id, updatedPeriod);
+    safeCloudSyncSequences();
   };
 
   const handleDeletePettyCashPeriod = (periodId: string) => {
@@ -629,6 +980,8 @@ export default function App() {
     const updated = pettyCashPeriods.filter(p => p.id !== periodId);
     setPettyCashPeriods(updated);
     saveStoredPettyCashPeriods(updated);
+    safeCloudDeleteRecord('PETTY_CASH', periodId);
+    safeCloudSyncSequences();
   };
 
   const handleSaveBillingFile = (newFile: PettyCashBillingFile) => {
@@ -648,6 +1001,8 @@ export default function App() {
       : [safeFile, ...billingFiles];
     setBillingFiles(updated);
     saveStoredBillingFiles(updated);
+    safeCloudSyncRecord('BILLING_FILE', safeFile.id, safeFile);
+    safeCloudSyncSequences();
   };
 
   const handleUpdateBillingFile = (updatedFile: PettyCashBillingFile) => {
@@ -656,6 +1011,8 @@ export default function App() {
     const updated = billingFiles.map(f => f.id === updatedFile.id ? updatedFile : f);
     setBillingFiles(updated);
     saveStoredBillingFiles(updated);
+    safeCloudSyncRecord('BILLING_FILE', updatedFile.id, updatedFile);
+    safeCloudSyncSequences();
   };
 
   const handleDeleteBillingFile = (fileId: string) => {
@@ -665,6 +1022,8 @@ export default function App() {
     const updated = billingFiles.filter(f => f.id !== fileId);
     setBillingFiles(updated);
     saveStoredBillingFiles(updated);
+    safeCloudDeleteRecord('BILLING_FILE', fileId);
+    safeCloudSyncSequences();
   };
 
   const handleUpdateUserPassword = (userId: string, newPassword: string) => {
@@ -672,10 +1031,16 @@ export default function App() {
     const updated = users.map(u => u.id === userId ? normalizeUserAccount({ ...u, password: cleanPass }) : u);
     setUsers(updated);
     saveStoredUsers(updated);
+    const targetUser = updated.find(u => u.id === userId);
     if (currentUser.id === userId) {
       const updatedCurr = normalizeUserAccount({ ...currentUser, password: cleanPass });
       setCurrentUser(updatedCurr);
       saveStoredAuthUser(updatedCurr);
+    }
+    if (cloudConnected && targetUser) {
+      void syncStaffUserToCloud(targetUser, updated).catch(err =>
+        console.error('Cloud password sync error:', err)
+      );
     }
   };
 
@@ -683,10 +1048,16 @@ export default function App() {
     const updated = users.map(u => u.id === userId ? { ...u, signatureUrl } : u);
     setUsers(updated);
     saveStoredUsers(updated);
+    const targetUser = updated.find(u => u.id === userId);
     if (currentUser.id === userId) {
       const updatedCurr = { ...currentUser, signatureUrl };
       setCurrentUser(updatedCurr);
       saveStoredAuthUser(updatedCurr);
+    }
+    if (cloudConnected && targetUser) {
+      void syncStaffUserToCloud(targetUser, updated).catch(err =>
+        console.error('Cloud signature sync error:', err)
+      );
     }
   };
 
@@ -727,6 +1098,12 @@ export default function App() {
             const reset = resetUsersToDefault();
             setUsers(reset);
           }}
+          cloudConnected={cloudConnected}
+          cloudConnecting={cloudSyncing}
+          cloudUserEmail={cloudUser?.email || null}
+          cloudStatusMessage={cloudStatusMessage}
+          onConnectCloudGoogle={handleConnectCloudGoogle}
+          onSignOutCloud={handleSignOutCloud}
         />
       </div>
     );
@@ -757,7 +1134,25 @@ export default function App() {
           }
         }}
         activeTab={activeTab}
+        cloudConnected={cloudConnected}
+        cloudSyncing={cloudSyncing}
+        cloudUserEmail={cloudUser?.email || null}
+        onConnectCloud={() => void handleConnectCloudGoogle()}
+        onPushLocalToCloud={() => void handlePushLocalToCloud()}
       />
+
+      {cloudStatusMessage && (
+        <div className="px-4 lg:px-6 py-2 bg-cyan-950/70 border-b border-cyan-500/30 text-cyan-200 text-xs flex items-center justify-between gap-3">
+          <span>{cloudStatusMessage}</span>
+          <button
+            type="button"
+            onClick={() => setCloudStatusMessage(null)}
+            className="text-cyan-300 hover:text-white font-bold px-2 py-0.5 rounded hover:bg-cyan-900/50"
+          >
+            ✕
+          </button>
+        </div>
+      )}
 
       <div className="flex-1 flex overflow-hidden">
         {/* Desktop Sidebar (Top card removed as requested) */}

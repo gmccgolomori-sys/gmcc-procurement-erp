@@ -29,7 +29,10 @@ import {
   Scale,
   TrendingUp,
   FileSpreadsheet,
-  BookOpen
+  BookOpen,
+  Cloud,
+  CloudOff,
+  Loader2
 } from 'lucide-react';
 
 interface NavbarProps {
@@ -44,6 +47,11 @@ interface NavbarProps {
   onLogout?: () => void;
   onNavigateTab?: (tab: string) => void;
   activeTab?: string;
+  cloudConnected?: boolean;
+  cloudSyncing?: boolean;
+  cloudUserEmail?: string | null;
+  onConnectCloud?: () => void;
+  onPushLocalToCloud?: () => void;
 }
 
 export const Navbar: React.FC<NavbarProps> = ({
@@ -56,7 +64,12 @@ export const Navbar: React.FC<NavbarProps> = ({
   onOpenChangePassword,
   onLogout,
   onNavigateTab,
-  activeTab
+  activeTab,
+  cloudConnected,
+  cloudSyncing,
+  cloudUserEmail,
+  onConnectCloud,
+  onPushLocalToCloud
 }) => {
   const [witaTime, setWitaTime] = useState('');
   const [showRoleDropdown, setShowRoleDropdown] = useState(false);
@@ -134,6 +147,36 @@ export const Navbar: React.FC<NavbarProps> = ({
               </span>
             )}
           </button>
+
+          {/* Firebase Cloud Database Sync Trigger */}
+          {(onConnectCloud || onPushLocalToCloud) && (
+            <button
+              type="button"
+              onClick={cloudConnected ? onPushLocalToCloud : onConnectCloud}
+              disabled={cloudSyncing}
+              className={`flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-xl border text-xs font-semibold transition-all ${
+                cloudConnected
+                  ? 'border-emerald-500/40 bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-300'
+                  : 'border-amber-500/40 bg-amber-500/10 hover:bg-amber-500/20 text-amber-300'
+              }`}
+              title={
+                cloudConnected
+                  ? `Database Cloud Aktif (${cloudUserEmail || 'Firestore'}) — Klik untuk sinkronkan data lokal sekarang`
+                  : 'Hubungkan Database Cloud (Firebase Firestore) agar akun & data ERP tersinkronisasi di semua perangkat'
+              }
+            >
+              {cloudSyncing ? (
+                <Loader2 className="w-4 h-4 animate-spin" />
+              ) : cloudConnected ? (
+                <Cloud className="w-4 h-4 text-emerald-400" />
+              ) : (
+                <CloudOff className="w-4 h-4 text-amber-400" />
+              )}
+              <span className="hidden sm:inline">
+                {cloudSyncing ? 'Sync...' : cloudConnected ? 'Cloud Aktif' : 'Aktifkan Cloud'}
+              </span>
+            </button>
+          )}
 
           {/* GitHub Connection Right-Side Drawer Trigger */}
           {onOpenGitHubDrawer && (

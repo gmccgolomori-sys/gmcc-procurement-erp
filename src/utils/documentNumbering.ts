@@ -27,12 +27,12 @@ export type DocumentSequenceType =
   | 'CC'         // CC-001
   | 'COA';       // COA-001
 
-interface SequenceBucket {
+export interface SequenceBucket {
   lastSeq: number;
   usedNumbers: string[];
 }
 
-type SequenceRegistry = Record<string, SequenceBucket>;
+export type SequenceRegistry = Record<string, SequenceBucket>;
 
 const STORAGE_KEY_DOC_SEQUENCES = 'gmcc_erp_doc_sequences_v1';
 
@@ -66,6 +66,30 @@ function writeRegistry(registry: SequenceRegistry): void {
   } catch (err) {
     console.warn('Sequence registry write warning:', err);
   }
+}
+
+export function getSequenceRegistrySnapshot(): SequenceRegistry {
+  return { ...readRegistry() };
+}
+
+export function mergeSequenceRegistry(remoteRegistry?: SequenceRegistry | null): SequenceRegistry {
+  const local = readRegistry();
+  if (!remoteRegistry || typeof remoteRegistry !== 'object') return local;
+  const merged: SequenceRegistry = { ...local };
+  for (const [scopeKey, remoteBucket] of Object.entries(remoteRegistry)) {
+    if (!remoteBucket) continue;
+    const prev = merged[scopeKey] || { lastSeq: 0, usedNumbers: [] };
+    const usedSet = new Set<string>([
+      ...(prev.usedNumbers || []).map(n => String(n).trim().toUpperCase()),
+      ...(remoteBucket.usedNumbers || []).map(n => String(n).trim().toUpperCase())
+    ]);
+    merged[scopeKey] = {
+      lastSeq: Math.max(prev.lastSeq || 0, remoteBucket.lastSeq || 0),
+      usedNumbers: Array.from(usedSet)
+    };
+  }
+  writeRegistry(merged);
+  return merged;
 }
 
 export interface NumberingOptions {

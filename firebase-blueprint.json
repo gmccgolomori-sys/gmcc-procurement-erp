@@ -1,0 +1,411 @@
+{
+  "entities": {
+    "AdminRecord": {
+      "title": "AdminRecord",
+      "description": "Trusted Firebase Auth UID granted Administrator privileges for GMCC Procurement ERP.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the administrator."
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "minLength": 3,
+          "maxLength": 160,
+          "description": "Verified administrator email address."
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "description": "Administrator display name."
+        },
+        "grantedBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID that granted admin access."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when admin access was granted."
+        }
+      },
+      "required": ["uid", "email", "displayName", "grantedBy", "createdAt"]
+    },
+    "Workspace": {
+      "title": "Workspace",
+      "description": "Root GMCC Procurement ERP organization workspace container.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Workspace identifier."
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160,
+          "description": "Organization workspace name."
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the workspace creator."
+        },
+        "memberEmails": {
+          "type": "array",
+          "description": "Bounded allowlist (max 50) of verified staff email addresses authorized to query workspace records."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when workspace was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of latest update."
+        }
+      },
+      "required": ["id", "name", "ownerId", "memberEmails", "createdAt", "updatedAt"]
+    },
+    "WorkspaceMember": {
+      "title": "WorkspaceMember",
+      "description": "Active Firebase Auth membership gate for a GMCC workspace.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the workspace member."
+        },
+        "workspaceId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Parent workspace identifier."
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "minLength": 3,
+          "maxLength": 160,
+          "description": "Verified email address of the member."
+        },
+        "staffProfileId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Linked GMCC staff profile ID."
+        },
+        "role": {
+          "type": "string",
+          "enum": ["ADMIN", "REQUESTOR", "PURCHASING", "DEPT_HEAD", "GM", "RECEIVING", "MICE_OP", "NUKA_OP"],
+          "description": "GMCC ERP operational role."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["ACTIVE", "INACTIVE"],
+          "description": "Membership status."
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Creator or linked member UID."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of membership creation."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of latest update."
+        }
+      },
+      "required": ["uid", "workspaceId", "email", "staffProfileId", "role", "status", "ownerId", "createdAt", "updatedAt"]
+    },
+    "StaffProfile": {
+      "title": "StaffProfile",
+      "description": "Non-PII operational directory record for a GMCC ERP staff user (PII isolated in private subcollection).",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Staff profile identifier."
+        },
+        "workspaceId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Parent workspace identifier."
+        },
+        "username": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 64,
+          "description": "Normalized GMCC ERP username."
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "description": "Full display name of staff member."
+        },
+        "role": {
+          "type": "string",
+          "enum": ["ADMIN", "REQUESTOR", "PURCHASING", "DEPT_HEAD", "GM", "RECEIVING", "MICE_OP", "NUKA_OP"],
+          "description": "GMCC ERP operational role."
+        },
+        "department": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "description": "Department name."
+        },
+        "jobTitle": {
+          "type": "string",
+          "maxLength": 120,
+          "description": "Job title."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["ACTIVE", "INACTIVE"],
+          "description": "Account operational status."
+        },
+        "avatarUrl": {
+          "type": "string",
+          "maxLength": 60000,
+          "description": "Optional avatar image URL or compact data URI."
+        },
+        "signatureUrl": {
+          "type": "string",
+          "maxLength": 120000,
+          "description": "Optional digital signature image URL or compact data URI."
+        },
+        "lastLogin": {
+          "type": "string",
+          "maxLength": 80,
+          "description": "Latest login timestamp label."
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "UID of admin who created this profile."
+        },
+        "linkedAuthUid": {
+          "type": "string",
+          "maxLength": 128,
+          "description": "Optional Firebase Auth UID linked to this staff profile."
+        },
+        "memberEmails": {
+          "type": "array",
+          "description": "Bounded allowlist (max 50) of verified workspace emails permitted to list operational directory."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of profile creation."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of latest update."
+        }
+      },
+      "required": ["id", "workspaceId", "username", "name", "role", "department", "status", "ownerId", "memberEmails", "createdAt", "updatedAt"]
+    },
+    "StaffPrivateCredentials": {
+      "title": "StaffPrivateCredentials",
+      "description": "Strictly isolated PII and salted credential hash for a GMCC staff profile.",
+      "type": "object",
+      "properties": {
+        "profileId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Parent staff profile ID."
+        },
+        "workspaceId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Parent workspace ID."
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "minLength": 3,
+          "maxLength": 160,
+          "description": "Staff email address (PII)."
+        },
+        "phone": {
+          "type": "string",
+          "maxLength": 40,
+          "description": "Staff phone number (PII)."
+        },
+        "passwordSalt": {
+          "type": "string",
+          "minLength": 8,
+          "maxLength": 64,
+          "description": "Random salt for SHA-256 credential hashing."
+        },
+        "passwordHash": {
+          "type": "string",
+          "minLength": 32,
+          "maxLength": 128,
+          "description": "SHA-256 hex digest of salted staff password."
+        },
+        "linkedAuthUid": {
+          "type": "string",
+          "maxLength": 128,
+          "description": "Optional linked Firebase Auth UID."
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "UID of creator/admin."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of creation."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of update."
+        }
+      },
+      "required": ["profileId", "workspaceId", "email", "passwordSalt", "passwordHash", "ownerId", "createdAt", "updatedAt"]
+    },
+    "ErpDocument": {
+      "title": "ErpDocument",
+      "description": "Individual GMCC Procurement ERP operational or master data document stored with native Firestore Maps.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Unique document ID."
+        },
+        "workspaceId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Parent workspace ID."
+        },
+        "collectionType": {
+          "type": "string",
+          "enum": [
+            "DEPARTMENT",
+            "COST_CENTER",
+            "COA",
+            "VENDOR",
+            "ITEM",
+            "PR",
+            "PO",
+            "GRN",
+            "FOOD_FLASH",
+            "RECIPE",
+            "PETTY_CASH",
+            "BILLING_FILE",
+            "AUDIT_LOG",
+            "DOC_SEQUENCE"
+          ],
+          "description": "ERP entity domain category."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["ACTIVE", "DRAFT", "PENDING", "APPROVED", "REJECTED", "ARCHIVED", "LOCKED"],
+          "description": "Lifecycle status of the ERP document (ARCHIVED and LOCKED are terminal states)."
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the document creator."
+        },
+        "memberEmails": {
+          "type": "array",
+          "description": "Bounded allowlist (max 50) of verified workspace emails permitted to query this document."
+        },
+        "payload": {
+          "type": "object",
+          "description": "Native Firestore Map holding the structured ERP entity fields."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of document creation."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of latest modification."
+        }
+      },
+      "required": ["id", "workspaceId", "collectionType", "status", "ownerId", "memberEmails", "payload", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/admins/{adminUid}": {
+      "schema": { "$ref": "#/entities/AdminRecord" },
+      "description": "Trusted administrator UIDs for RBAC."
+    },
+    "/workspaces/{workspaceId}": {
+      "schema": { "$ref": "#/entities/Workspace" },
+      "description": "Root GMCC ERP workspace metadata."
+    },
+    "/workspaces/{workspaceId}/members/{memberUid}": {
+      "schema": { "$ref": "#/entities/WorkspaceMember" },
+      "description": "Master Gate active workspace membership records."
+    },
+    "/workspaces/{workspaceId}/staffProfiles/{profileId}": {
+      "schema": { "$ref": "#/entities/StaffProfile" },
+      "description": "Non-PII GMCC staff directory."
+    },
+    "/workspaces/{workspaceId}/staffProfiles/{profileId}/private/{docId}": {
+      "schema": { "$ref": "#/entities/StaffPrivateCredentials" },
+      "description": "PII-isolated staff email, phone, and salted SHA-256 credential hash."
+    },
+    "/workspaces/{workspaceId}/erpDocuments/{docId}": {
+      "schema": { "$ref": "#/entities/ErpDocument" },
+      "description": "Individual GMCC ERP master data, procurement transactions, petty cash, food flash, audit logs, and monotonic document numbering sequences."
+    }
+  }
+}

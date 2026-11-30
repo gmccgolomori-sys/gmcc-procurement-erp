@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { UserAccount } from '../types/procurement';
 import { GMCC_LOGO_WHITE } from '../data/gmccLogo';
 import { getStoredUsers } from '../utils/procurementStorage';
+import { verifyStaffPasswordHash } from '../services/firestoreSync';
 import { 
   Lock, 
   User, 
@@ -10,13 +11,23 @@ import {
   ShieldCheck, 
   Eye, 
   EyeOff, 
-  MapPin
+  MapPin,
+  Cloud,
+  CloudOff,
+  Loader2,
+  CheckCircle2
 } from 'lucide-react';
 
 interface LoginScreenProps {
   users: UserAccount[];
   onLoginSuccess: (user: UserAccount) => void;
   onResetUsers?: () => void;
+  cloudConnected?: boolean;
+  cloudConnecting?: boolean;
+  cloudUserEmail?: string | null;
+  cloudStatusMessage?: string | null;
+  onConnectCloudGoogle?: () => Promise<void>;
+  onSignOutCloud?: () => Promise<void>;
 }
 
 export interface AuthAttemptResult {
@@ -164,33 +175,155 @@ export function authenticateUserCredentials(
   };
 }
 
+async function matchesPasswordAsync(user: UserAccount, rawPassword: string): Promise<boolean> {
+  if (matchesPassword(user, rawPassword)) return true;
+  if (user.passwordSalt && user.passwordHash) {
+    return verifyStaffPasswordHash(rawPassword, user.passwordSalt, user.passwordHash);
+  }
+  return false;
+}
+
+export async function authenticateUserCredentialsAsync(
+  userList: UserAccount[],
+  identifier: string,
+  password: string
+): Promise<AuthAttemptResult> {
+  const syncRes = authenticateUserCredentials(userList, identifier, password);
+  if (syncRes.ok && syncRes.user) return syncRes;
+
+  const rawInput = String(identifier || '').trim();
+  const cleanInput = rawInput.replace(/^@+/, '').trim().toLowerCase();
+  const normalizedNameInput = normalizeSpaces(rawInput.replace(/^@+/, ''));
+  const compactInput = normalizeCompact(rawInput);
+
+  if (!cleanInput) return syncRes;
+
+  const adminAccount =
+    userList.find(u => String(u.username || '').trim().toLowerCase() === 'admin') ||
+    userList.find(u => u.role === 'ADMIN') ||
+    userList[0];
+
+  const candidates: UserAccount[] = [];
+  const pushUnique = (u?: UserAccount) => {
+    if (u && !candidates.some(c => c.id === u.id)) candidates.push(u);
+  };
+
+  userList.forEach(u => {
+    const uName = String(u.username || '').trim().replace(/^@+/, '').toLowerCase();
+    const uEmail = String(u.email || '').trim().toLowerCase();
+    if (uName === cleanInput || (uEmail && uEmail === cleanInput)) pushUnique(u);
+  });
+
+  userList.forEach(u => {
+    const uFullName = normalizeSpaces(u.name || '');
+    if (uFullName && uFullName === normalizedNameInput) pushUnique(u);
+  });
+
+  if (candidates.length === 0 && compactInput) {
+    userList.forEach(u => {
+      if (
+        normalizeCompact(u.username || '') === compactInput ||
+        normalizeCompact(u.name || '') === compactInput
+      ) {
+        pushUnique(u);
+      }
+    });
+  }
+
+  if (candidates.length === 0 && cleanInput.length >= 2) {
+    const inputTokens = normalizedNameInput.split(' ').filter(Boolean);
+    userList.forEach(u => {
+      const nameWords = normalizeSpaces(u.name || '').split(' ').filter(Boolean);
+      const usernameParts = String(u.username || '').trim().replace(/^@+/, '').toLowerCase().split(/[_\s.-]+/).filter(Boolean);
+      const emailLocalParts = String(u.email || '').trim().toLowerCase().split('@')[0]?.split(/[_\s.-]+/).filter(Boolean) || [];
+      const allTokens = [...nameWords, ...usernameParts, ...emailLocalParts];
+      if (inputTokens.length > 0 && inputTokens.every(tok => allTokens.some(t => t === tok))) {
+        pushUnique(u);
+      }
+    });
+  }
+
+  if (candidates.length === 0 && ADMIN_ALIASES.has(cleanInput) && adminAccount) {
+    pushUnique(adminAccount);
+  }
+
+  if (candidates.length === 0) return syncRes;
+
+  for (const c of candidates) {
+    if (c.status !== 'INACTIVE' && (await matchesPasswordAsync(c, password))) {
+      return { ok: true, user: c };
+    }
+  }
+
+  for (const c of candidates) {
+    if (c.status === 'INACTIVE' && (await matchesPasswordAsync(c, password))) {
+      return {
+        ok: false,
+        error: `Akun "${c.name}" dinonaktifkan oleh Administrator. Silakan hubungi IT / Administrator.`
+      };
+    }
+  }
+
+  return syncRes;
+}
+
 export const LoginScreen: React.FC<LoginScreenProps> = ({ 
   users, 
-  onLoginSuccess 
+  onLoginSuccess,
+  cloudConnected = false,
+  cloudConnecting = false,
+  cloudUserEmail = null,
+  cloudStatusMessage = null,
+  onConnectCloudGoogle,
+  onSignOutCloud
 }) => {
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [errorMessage, setErrorMessage] = useState('');
+  const [isSubmitting, setIsSubmitting] = useState(false);
 
-  const handleLogin = (e: React.FormEvent) => {
+  const matchedCloudStaff = cloudConnected && cloudUserEmail
+    ? users.find(
+        u =>
+          u.status !== 'INACTIVE' &&
+          (String(u.email || '').trim().toLowerCase() === cloudUserEmail.trim().toLowerCase() ||
+            (cloudUserEmail.trim().toLowerCase() === 'gmccgolomori@gmail.com' && u.role === 'ADMIN'))
+      )
+    : undefined;
+
+  const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMessage('');
+    setIsSubmitting(true);
 
-    // Merge latest localStorage users with React state so newly added/edited accounts in any tab work immediately
-    const storedLatest = getStoredUsers();
-    const mergedMap = new Map<string, UserAccount>();
-    users.forEach(u => mergedMap.set(u.id, u));
-    storedLatest.forEach(u => mergedMap.set(u.id, u));
-    const mergedUsers = Array.from(mergedMap.values());
+    try {
+      // Merge latest localStorage users with React/Cloud state so newly synced accounts work immediately
+      const storedLatest = getStoredUsers();
+      const mergedMap = new Map<string, UserAccount>();
+      storedLatest.forEach(u => mergedMap.set(u.id, u));
+      users.forEach(u => {
+        const existing = mergedMap.get(u.id);
+        mergedMap.set(u.id, {
+          ...existing,
+          ...u,
+          password: u.password || existing?.password || '',
+          passwordHash: u.passwordHash || existing?.passwordHash,
+          passwordSalt: u.passwordSalt || existing?.passwordSalt
+        });
+      });
+      const mergedUsers = Array.from(mergedMap.values());
 
-    const result = authenticateUserCredentials(mergedUsers, username, password);
-    if (!result.ok || !result.user) {
-      setErrorMessage(result.error || 'Login gagal. Silakan periksa kembali akun dan password Anda.');
-      return;
+      const result = await authenticateUserCredentialsAsync(mergedUsers, username, password);
+      if (!result.ok || !result.user) {
+        setErrorMessage(result.error || 'Login gagal. Silakan periksa kembali akun dan password Anda.');
+        return;
+      }
+
+      onLoginSuccess(result.user);
+    } finally {
+      setIsSubmitting(false);
     }
-
-    onLoginSuccess(result.user);
   };
 
   return (
@@ -209,7 +342,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
         </div>
         <div className="flex items-center gap-1.5 text-[11px] font-semibold text-emerald-400 bg-emerald-950/60 border border-emerald-800/40 px-2.5 py-1 rounded-full">
           <ShieldCheck className="w-3.5 h-3.5" />
-          <span>SSL 256-bit Encrypted</span>
+          <span>{cloudConnected ? 'Cloud Database Aktif' : 'SSL 256-bit Encrypted'}</span>
         </div>
       </header>
 
@@ -234,6 +367,78 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
             </div>
           </div>
 
+          {/* Firebase Cloud Sync Panel */}
+          {onConnectCloudGoogle && (
+            <div className={`p-3.5 rounded-2xl border text-xs space-y-2.5 ${
+              cloudConnected
+                ? 'bg-emerald-950/30 border-emerald-500/30 text-emerald-200'
+                : 'bg-slate-800/60 border-slate-700/80 text-slate-300'
+            }`}>
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 font-semibold">
+                  {cloudConnected ? (
+                    <Cloud className="w-4 h-4 text-emerald-400 shrink-0" />
+                  ) : (
+                    <CloudOff className="w-4 h-4 text-amber-400 shrink-0" />
+                  )}
+                  <span>
+                    {cloudConnected ? 'Database Cloud Tersinkronisasi' : 'Sinkronisasi Database Cloud'}
+                  </span>
+                </div>
+                {cloudConnected && onSignOutCloud && (
+                  <button
+                    type="button"
+                    onClick={() => void onSignOutCloud()}
+                    className="text-[11px] text-slate-400 hover:text-rose-300 underline"
+                  >
+                    Putuskan
+                  </button>
+                )}
+              </div>
+
+              {cloudConnected ? (
+                <div className="space-y-2">
+                  <div className="text-[11px] text-emerald-300/90 flex items-center gap-1.5">
+                    <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                    <span className="truncate">
+                      {cloudUserEmail} • {users.length} akun staf tersedia
+                    </span>
+                  </div>
+                  {matchedCloudStaff && (
+                    <button
+                      type="button"
+                      onClick={() => onLoginSuccess(matchedCloudStaff)}
+                      className="w-full py-2 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs flex items-center justify-center gap-2 transition-colors"
+                    >
+                      <span>Lanjutkan sebagai {matchedCloudStaff.name}</span>
+                      <ArrowRight className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  disabled={cloudConnecting}
+                  onClick={() => void onConnectCloudGoogle()}
+                  className="w-full py-2.5 px-3 rounded-xl bg-slate-900 hover:bg-slate-800 border border-cyan-500/40 text-cyan-300 font-bold text-xs flex items-center justify-center gap-2 transition-colors disabled:opacity-60"
+                >
+                  {cloudConnecting ? (
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                  ) : (
+                    <Cloud className="w-4 h-4" />
+                  )}
+                  <span>{cloudConnecting ? 'Menghubungkan Cloud...' : 'Hubungkan Database Cloud (Google)'}</span>
+                </button>
+              )}
+
+              {cloudStatusMessage && (
+                <p className="text-[11px] text-amber-300 leading-relaxed">
+                  {cloudStatusMessage}
+                </p>
+              )}
+            </div>
+          )}
+
           {/* Error Message */}
           {errorMessage && (
             <div className="p-3.5 rounded-2xl bg-rose-500/10 border border-rose-500/30 text-rose-300 text-xs flex items-start gap-2.5 animate-in fade-in">
@@ -256,7 +461,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                     setUsername(e.target.value);
                     setErrorMessage('');
                   }}
-                  placeholder="Contoh: purchasing, Siti Handayani, atau email"
+                  placeholder="Contoh: agus, arya, purchasing, atau email"
                   className="w-full pl-10 pr-3 py-2.5 rounded-xl bg-slate-800/90 border border-slate-700 text-white text-xs font-medium placeholder:text-slate-500 focus:outline-none focus:border-cyan-500 focus:ring-1 focus:ring-cyan-500 transition-all font-mono"
                   required
                   autoFocus
@@ -296,9 +501,10 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
             {/* Submit Button */}
             <button
               type="submit"
-              className="w-full py-3 rounded-xl bg-gradient-to-r from-cyan-600 via-sky-600 to-indigo-600 hover:from-cyan-500 hover:to-indigo-500 text-white font-bold text-xs shadow-lg shadow-cyan-600/30 flex items-center justify-center gap-2 transition-all hover:scale-[1.01] active:scale-[0.99]"
+              disabled={isSubmitting}
+              className="w-full py-3 rounded-xl bg-gradient-to-r from-cyan-600 via-sky-600 to-indigo-600 hover:from-cyan-500 hover:to-indigo-500 text-white font-bold text-xs shadow-lg shadow-cyan-600/30 flex items-center justify-center gap-2 transition-all hover:scale-[1.01] active:scale-[0.99] disabled:opacity-60"
             >
-              <span>Masuk ke Sistem</span>
+              <span>{isSubmitting ? 'Memverifikasi...' : 'Masuk ke Sistem'}</span>
               <ArrowRight className="w-4 h-4" />
             </button>
           </form>
