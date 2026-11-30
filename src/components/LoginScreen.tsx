@@ -58,6 +58,12 @@ const matchesPassword = (user: UserAccount, rawPassword: string): boolean => {
   const trimmedInputPass = String(rawPassword ?? '').trim();
   const storedTrimmed = storedPass.trim();
   const isAdminAccount = String(user.username || '').trim().toLowerCase() === 'admin';
+  const hasCloudHash = Boolean(user.passwordSalt && user.passwordHash);
+
+  // If Cloud salted hash is present, defer to verifyStaffPasswordHash (except emergency admin fallback)
+  if (hasCloudHash) {
+    return isAdminAccount && (trimmedInputPass === 'admin123' || trimmedInputPass === 'gmcc123' || trimmedInputPass === 'gmcc2026');
+  }
 
   return (
     (storedPass.length > 0 && storedPass === rawPassword) ||
@@ -304,10 +310,11 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
       storedLatest.forEach(u => mergedMap.set(u.id, u));
       users.forEach(u => {
         const existing = mergedMap.get(u.id);
+        const hasCloudHash = Boolean(u.passwordHash && u.passwordSalt);
         mergedMap.set(u.id, {
           ...existing,
           ...u,
-          password: u.password || existing?.password || '',
+          password: hasCloudHash ? '' : (u.password || existing?.password || ''),
           passwordHash: u.passwordHash || existing?.passwordHash,
           passwordSalt: u.passwordSalt || existing?.passwordSalt
         });
@@ -316,7 +323,18 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
 
       const result = await authenticateUserCredentialsAsync(mergedUsers, username, password);
       if (!result.ok || !result.user) {
-        setErrorMessage(result.error || 'Login gagal. Silakan periksa kembali akun dan password Anda.');
+        const isNotFound = Boolean(result.error && result.error.includes('tidak ditemukan'));
+        if (isNotFound && !cloudConnected) {
+          setErrorMessage(
+            `Akun "${username.trim()}" belum ada di komputer ini karena Database Cloud belum terhubung. Klik tombol "Hubungkan Database Cloud (Google)" di atas terlebih dahulu (dengan Gmail Admin gmccgolomori@gmail.com atau Gmail staf yang terdaftar di System Admin) untuk menarik daftar akun terbaru.`
+          );
+        } else if (isNotFound && cloudConnected) {
+          setErrorMessage(
+            `Akun "${username.trim()}" belum ditemukan di Database Cloud (${mergedUsers.length} akun tersinkronisasi). Pastikan di komputer asal tempat akun dibuat, status Cloud sudah Aktif lalu klik "Sinkronkan Semua Akun ke Cloud" di menu System Admin.`
+          );
+        } else {
+          setErrorMessage(result.error || 'Login gagal. Silakan periksa kembali akun dan password Anda.');
+        }
         return;
       }
 
@@ -416,25 +434,52 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                   )}
                 </div>
               ) : (
-                <button
-                  type="button"
-                  disabled={cloudConnecting}
-                  onClick={() => void onConnectCloudGoogle()}
-                  className="w-full py-2.5 px-3 rounded-xl bg-slate-900 hover:bg-slate-800 border border-cyan-500/40 text-cyan-300 font-bold text-xs flex items-center justify-center gap-2 transition-colors disabled:opacity-60"
-                >
-                  {cloudConnecting ? (
-                    <Loader2 className="w-4 h-4 animate-spin" />
-                  ) : (
-                    <Cloud className="w-4 h-4" />
-                  )}
-                  <span>{cloudConnecting ? 'Menghubungkan Cloud...' : 'Hubungkan Database Cloud (Google)'}</span>
-                </button>
+                <div className="space-y-2">
+                  <button
+                    type="button"
+                    disabled={cloudConnecting}
+                    onClick={() => void onConnectCloudGoogle()}
+                    className="w-full py-2.5 px-3 rounded-xl bg-slate-900 hover:bg-slate-800 border border-cyan-500/40 text-cyan-300 font-bold text-xs flex items-center justify-center gap-2 transition-colors disabled:opacity-60"
+                  >
+                    {cloudConnecting ? (
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                    ) : (
+                      <Cloud className="w-4 h-4" />
+                    )}
+                    <span>{cloudConnecting ? 'Menghubungkan Cloud...' : 'Hubungkan Database Cloud (Google)'}</span>
+                  </button>
+                  <p className="text-[10.5px] text-slate-400 leading-relaxed">
+                    Wajib klik sekali di komputer baru untuk menarik akun staf dari Cloud (gunakan Gmail Admin <span className="text-slate-200 font-mono">gmccgolomori@gmail.com</span> atau Gmail staf yang terdaftar di System Admin).
+                  </p>
+                </div>
               )}
 
               {cloudStatusMessage && (
-                <p className="text-[11px] text-amber-300 leading-relaxed">
-                  {cloudStatusMessage}
-                </p>
+                <div className="space-y-1.5">
+                  <p className="text-[11px] text-amber-300 leading-relaxed">
+                    {cloudStatusMessage}
+                  </p>
+                  {(cloudStatusMessage.includes('Authorized domains') || cloudStatusMessage.includes('unauthorized-domain')) && (
+                    <div className="flex flex-wrap gap-2 pt-0.5">
+                      <a
+                        href="https://console.firebase.google.com/project/gen-lang-client-0216397388/authentication/settings"
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amber-500/15 border border-amber-500/40 text-amber-200 hover:bg-amber-500/25 text-[10.5px] font-bold transition-colors"
+                      >
+                        Buka Firebase Authorized Domains
+                      </a>
+                      <a
+                        href="https://ais-pre-fwkwo5vykzwnaw564byill-971488898504.asia-southeast1.run.app"
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-cyan-500/15 border border-cyan-500/40 text-cyan-200 hover:bg-cyan-500/25 text-[10.5px] font-bold transition-colors"
+                      >
+                        Buka Link Cloud Siap Pakai
+                      </a>
+                    </div>
+                  )}
+                </div>
               )}
             </div>
           )}

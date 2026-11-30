@@ -26,7 +26,11 @@ import {
   UserX,
   Filter,
   Shield,
-  Building
+  Building,
+  Cloud,
+  CloudOff,
+  Loader2,
+  RefreshCw
 } from 'lucide-react';
 
 interface AdminViewProps {
@@ -40,6 +44,11 @@ interface AdminViewProps {
   onUpdateUserPassword: (userId: string, newPass: string) => void;
   onUpdateUserSignature: (userId: string, signatureUrl: string) => void;
   onResetAllData: () => void;
+  cloudConnected?: boolean;
+  cloudSyncing?: boolean;
+  cloudUserEmail?: string | null;
+  onConnectCloud?: () => void;
+  onPushLocalToCloud?: () => void;
 }
 
 export const AdminView: React.FC<AdminViewProps> = ({
@@ -52,7 +61,12 @@ export const AdminView: React.FC<AdminViewProps> = ({
   onDeleteUser,
   onUpdateUserPassword,
   onUpdateUserSignature,
-  onResetAllData
+  onResetAllData,
+  cloudConnected = false,
+  cloudSyncing = false,
+  cloudUserEmail = null,
+  onConnectCloud,
+  onPushLocalToCloud
 }) => {
   // Requirement: "system admin hanya diakses oleh admin dan GM"
   const isAuthorized = currentUser.role === 'ADMIN' || currentUser.role === 'GM';
@@ -254,14 +268,25 @@ export const AdminView: React.FC<AdminViewProps> = ({
     const cleanPassword = formPassword.trim();
     const cleanEmail = formEmail.trim().toLowerCase();
 
-    if (!cleanUsername || !cleanName || !cleanPassword) {
-      setFormError('Username, Nama Lengkap, dan Password wajib diisi.');
+    if (!cleanUsername || !cleanName) {
+      setFormError('Username dan Nama Lengkap wajib diisi.');
+      return;
+    }
+
+    if (cleanUsername.length < 2) {
+      setFormError('Username minimal 2 karakter.');
       return;
     }
 
     if (editingUserId) {
       const existing = users.find(u => u.id === editingUserId);
       if (!existing) return;
+
+      const hasExistingPassword = Boolean(existing.password || (existing.passwordHash && existing.passwordSalt));
+      if (!cleanPassword && !hasExistingPassword) {
+        setFormError('Password wajib diisi.');
+        return;
+      }
 
       if (users.some(u => u.id !== editingUserId && u.username.toLowerCase() === cleanUsername)) {
         setFormError(`Username "${cleanUsername}" sudah digunakan akun lain. Gunakan username lain.`);
@@ -277,7 +302,9 @@ export const AdminView: React.FC<AdminViewProps> = ({
         jobTitle: formJobTitle.trim() || undefined,
         phone: formPhone.trim() || undefined,
         status: formStatus,
-        password: cleanPassword,
+        password: cleanPassword || existing.password || '',
+        passwordHash: cleanPassword ? undefined : existing.passwordHash,
+        passwordSalt: cleanPassword ? undefined : existing.passwordSalt,
         email: cleanEmail || `${cleanUsername.replace(/\s+/g, '.')}@golomori.id`,
         signatureUrl: formSignatureUrl || existing.signatureUrl
       };
@@ -286,9 +313,16 @@ export const AdminView: React.FC<AdminViewProps> = ({
       setShowEditUserModal(false);
       setAdminNotice({
         type: 'success',
-        text: `Akun "${updated.name}" (@${updated.username}) berhasil diperbarui! Dapat login menggunakan Username "${updated.username}", Nama "${updated.name}", atau Email "${updated.email}".`
+        text: cloudConnected
+          ? `Akun "${updated.name}" (@${updated.username}) berhasil diperbarui & otomatis tersinkron ke Database Cloud (bisa login di komputer lain).`
+          : `Akun "${updated.name}" (@${updated.username}) berhasil diperbarui secara lokal. Klik "Aktifkan Cloud (Google)" di atas agar berlaku di komputer lain.`
       });
     } else {
+      if (!cleanPassword) {
+        setFormError('Password wajib diisi untuk akun baru.');
+        return;
+      }
+
       // Check duplicate username
       if (users.some(u => u.username.toLowerCase() === cleanUsername)) {
         setFormError(`Username "${cleanUsername}" sudah digunakan. Gunakan username lain.`);
@@ -315,7 +349,9 @@ export const AdminView: React.FC<AdminViewProps> = ({
       setShowAddUserModal(false);
       setAdminNotice({
         type: 'success',
-        text: `Akun baru "${newUser.name}" (@${newUser.username}) berhasil didaftarkan dan langsung aktif untuk login di browser ini!`
+        text: cloudConnected
+          ? `Akun baru "${newUser.name}" (@${newUser.username}) berhasil didaftarkan & disinkronkan ke Database Cloud agar dapat login di komputer lain.`
+          : `Akun baru "${newUser.name}" (@${newUser.username}) baru tersimpan di komputer ini. Klik "Aktifkan Cloud (Google)" di atas agar bisa login di komputer lain.`
       });
     }
   };
@@ -389,6 +425,65 @@ export const AdminView: React.FC<AdminViewProps> = ({
           </button>
         )}
       </div>
+
+      {/* CLOUD SYNC BANNER FOR CROSS-COMPUTER LOGIN */}
+      {(onConnectCloud || onPushLocalToCloud) && (
+        <div
+          className={`p-4 rounded-2xl border flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
+            cloudConnected
+              ? 'bg-emerald-950/30 border-emerald-500/30 text-emerald-200'
+              : 'bg-amber-950/35 border-amber-500/40 text-amber-200'
+          }`}
+        >
+          <div className="flex items-start gap-3">
+            <div
+              className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 border ${
+                cloudConnected
+                  ? 'bg-emerald-500/15 border-emerald-500/30 text-emerald-400'
+                  : 'bg-amber-500/15 border-amber-500/30 text-amber-400'
+              }`}
+            >
+              {cloudConnected ? <Cloud className="w-5 h-5" /> : <CloudOff className="w-5 h-5" />}
+            </div>
+            <div className="space-y-0.5 text-xs">
+              <div className="font-bold text-white">
+                {cloudConnected
+                  ? `Database Cloud Aktif (${cloudUserEmail || 'Terhubung'}) — Login Lintas Komputer Aktif`
+                  : 'Database Cloud Belum Aktif — Akun Baru Hanya Tersimpan di Komputer Ini'}
+              </div>
+              <p className="text-[11px] text-slate-300 leading-relaxed">
+                {cloudConnected
+                  ? 'Setiap akun baru, perubahan password, dan email Gmail staf otomatis disinkronkan ke Firestore. Di komputer lain, staf cukup klik "Hubungkan Database Cloud (Google)" lalu login.'
+                  : 'Agar akun seperti Arya/Agus bisa login di komputer lain, klik "Aktifkan Cloud (Google)" dengan Gmail Admin (gmccgolomori@gmail.com) untuk mengunggah seluruh akun ke Cloud.'}
+              </p>
+            </div>
+          </div>
+
+          <div className="shrink-0">
+            {cloudConnected && onPushLocalToCloud ? (
+              <button
+                type="button"
+                disabled={cloudSyncing}
+                onClick={onPushLocalToCloud}
+                className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold flex items-center gap-2 transition-colors disabled:opacity-60"
+              >
+                {cloudSyncing ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <RefreshCw className="w-3.5 h-3.5" />}
+                <span>{cloudSyncing ? 'Menyinkronkan...' : 'Sinkronkan Semua Akun ke Cloud'}</span>
+              </button>
+            ) : onConnectCloud ? (
+              <button
+                type="button"
+                disabled={cloudSyncing}
+                onClick={onConnectCloud}
+                className="px-3.5 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-bold flex items-center gap-2 transition-colors disabled:opacity-60"
+              >
+                {cloudSyncing ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Cloud className="w-3.5 h-3.5" />}
+                <span>{cloudSyncing ? 'Menghubungkan...' : 'Aktifkan Cloud (Google)'}</span>
+              </button>
+            ) : null}
+          </div>
+        </div>
+      )}
 
       {adminNotice && (
         <div
@@ -640,26 +735,33 @@ export const AdminView: React.FC<AdminViewProps> = ({
 
                           {/* Password Login */}
                           <td className="px-4 py-3">
-                            <div className="inline-flex items-center gap-1.5 px-2 py-1 rounded-lg bg-slate-800 border border-slate-700 font-mono text-xs">
-                              <Lock className="w-3 h-3 text-slate-400" />
-                              <span className="text-amber-300">
-                                {isPwdVisible ? u.password : '••••••••'}
-                              </span>
-                              <button
-                                onClick={() => togglePasswordVisibility(u.id)}
-                                className="text-slate-400 hover:text-white ml-1 p-0.5"
-                                title={isPwdVisible ? 'Sembunyikan password' : 'Lihat password'}
-                              >
-                                {isPwdVisible ? <EyeOff className="w-3 h-3" /> : <Eye className="w-3 h-3" />}
-                              </button>
-                              <button
-                                onClick={() => copyToClipboard(u.password, u.id)}
-                                className="text-slate-400 hover:text-cyan-400 p-0.5"
-                                title="Salin password"
-                              >
-                                {copiedId === u.id ? <Check className="w-3 h-3 text-emerald-400" /> : <Copy className="w-3 h-3" />}
-                              </button>
-                            </div>
+                            {u.password ? (
+                              <div className="inline-flex items-center gap-1.5 px-2 py-1 rounded-lg bg-slate-800 border border-slate-700 font-mono text-xs">
+                                <Lock className="w-3 h-3 text-slate-400" />
+                                <span className="text-amber-300">
+                                  {isPwdVisible ? u.password : '••••••••'}
+                                </span>
+                                <button
+                                  onClick={() => togglePasswordVisibility(u.id)}
+                                  className="text-slate-400 hover:text-white ml-1 p-0.5"
+                                  title={isPwdVisible ? 'Sembunyikan password' : 'Lihat password'}
+                                >
+                                  {isPwdVisible ? <EyeOff className="w-3 h-3" /> : <Eye className="w-3 h-3" />}
+                                </button>
+                                <button
+                                  onClick={() => copyToClipboard(u.password, u.id)}
+                                  className="text-slate-400 hover:text-cyan-400 p-0.5"
+                                  title="Salin password"
+                                >
+                                  {copiedId === u.id ? <Check className="w-3 h-3 text-emerald-400" /> : <Copy className="w-3 h-3" />}
+                                </button>
+                              </div>
+                            ) : (
+                              <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-950/40 border border-emerald-500/30 text-emerald-300 text-[11px] font-semibold">
+                                <ShieldCheck className="w-3.5 h-3.5 text-emerald-400" />
+                                <span>Terenkripsi Cloud</span>
+                              </div>
+                            )}
                           </td>
 
                           {/* Tanda Tangan */}
@@ -912,15 +1014,15 @@ export const AdminView: React.FC<AdminViewProps> = ({
                 <div>
                   <label className="block text-slate-300 font-semibold mb-1 flex items-center gap-1.5">
                     <KeyRound className="w-3.5 h-3.5 text-amber-400" />
-                    <span>Password (Akses Login) *</span>
+                    <span>{editingUserId ? 'Password Baru (Opsional)' : 'Password (Akses Login) *'}</span>
                   </label>
                   <input
                     type="text"
                     value={formPassword}
                     onChange={(e) => setFormPassword(e.target.value)}
-                    placeholder="Masukkan password login..."
+                    placeholder={editingUserId ? 'Kosongkan jika tidak ganti password' : 'Masukkan password login...'}
                     className="w-full px-3 py-2 rounded-xl bg-slate-800 border border-slate-700 text-white font-mono focus:outline-none focus:border-cyan-500"
-                    required
+                    required={!editingUserId}
                   />
                 </div>
               </div>
@@ -1014,14 +1116,19 @@ export const AdminView: React.FC<AdminViewProps> = ({
               </div>
 
               <div>
-                <label className="block text-slate-300 font-semibold mb-1">Email Resmi GMCC</label>
+                <label className="block text-slate-300 font-semibold mb-1">
+                  Email Google / Resmi GMCC (untuk Login Cloud di Komputer Lain)
+                </label>
                 <input
                   type="email"
                   value={formEmail}
                   onChange={(e) => setFormEmail(e.target.value)}
-                  placeholder="nama@golomori.id"
+                  placeholder="contoh: arya.gmcc@gmail.com atau nama@golomori.id"
                   className="w-full px-3 py-2 rounded-xl bg-slate-800 border border-slate-700 text-white focus:outline-none focus:border-cyan-500"
                 />
+                <p className="text-[10.5px] text-slate-400 mt-1">
+                  Isi alamat Gmail asli staf agar staf tersebut dapat menghubungkan Database Cloud langsung dari komputernya sendiri.
+                </p>
               </div>
 
               {/* Tanda Tangan */}

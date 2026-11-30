@@ -121,7 +121,8 @@ export function sanitizeFirestoreId(raw: string, prefix = 'doc'): string {
 }
 
 function clampString(val: unknown, maxLen: number, fallback = ''): string {
-  const s = String(val ?? fallback).trim();
+  const raw = val === null || val === undefined ? '' : String(val).trim();
+  const s = raw.length > 0 ? raw : String(fallback).trim();
   return s.length > maxLen ? s.slice(0, maxLen) : s;
 }
 
@@ -356,6 +357,7 @@ export async function ensureCloudWorkspaceReady(
   isAdmin: boolean;
   linkedStaffProfileId?: string;
   seededInitialData: boolean;
+  syncedLocalUsersCount?: number;
   message?: string;
 }> {
   if (!fbUser.emailVerified || !fbUser.email) {
@@ -422,22 +424,85 @@ export async function ensureCloudWorkspaceReady(
       handleFirestoreError(err, OperationType.WRITE, memberPath);
     }
 
-    // 3. Check if cloud staffProfiles is empty -> seed local data (including custom accounts like Arya!)
+    // 3. Check existing cloud staffProfiles -> seed if empty, OR auto-upload any local-only accounts (e.g. Arya/Agus created offline)
     const staffColPath = `workspaces/${WORKSPACE_ID}/staffProfiles`;
     let existingCloudProfiles = 0;
+    const cloudProfileIds = new Set<string>();
+    const cloudUsernames = new Set<string>();
+    const cloudMemberEmailSet = new Set<string>([BOOTSTRAP_ADMIN_EMAIL, userEmail]);
+
     try {
       const existingStaff = await getDocs(collection(db, 'workspaces', WORKSPACE_ID, 'staffProfiles'));
       existingCloudProfiles = existingStaff.size;
+      existingStaff.forEach(d => {
+        cloudProfileIds.add(d.id);
+        const data = d.data();
+        if (data.username) cloudUsernames.add(String(data.username).trim().toLowerCase());
+        if (Array.isArray(data.memberEmails)) {
+          data.memberEmails.forEach((em: unknown) => {
+            const clean = sanitizeEmail(em, '');
+            if (clean) cloudMemberEmailSet.add(clean);
+          });
+        }
+      });
     } catch (err) {
       handleFirestoreError(err, OperationType.LIST, staffColPath);
     }
 
     if (existingCloudProfiles === 0) {
       await pushFullLocalBundleToCloud(fbUser, localBundle);
-      return { ready: true, isAdmin: true, seededInitialData: true };
+      return {
+        ready: true,
+        isAdmin: true,
+        seededInitialData: true,
+        syncedLocalUsersCount: localBundle.users.length
+      };
     }
 
-    return { ready: true, isAdmin: true, seededInitialData: false };
+    // Find any local-only users created before connecting Cloud and upload them automatically
+    const localOnlyUsers = localBundle.users.filter(u => {
+      const norm = normalizeUserAccount(u);
+      const pid = sanitizeFirestoreId(norm.id, 'usr');
+      const uname = String(norm.username || '').trim().toLowerCase();
+      return !cloudProfileIds.has(pid) && (!uname || !cloudUsernames.has(uname));
+    });
+
+    // Combine all known emails so propagation never drops existing cloud staff emails
+    const combinedUsersForEmails: UserAccount[] = [
+      ...localBundle.users,
+      ...Array.from(cloudMemberEmailSet).map((em, idx) => ({
+        id: `cloud-em-${idx}`,
+        username: `cloud_${idx}`,
+        name: em,
+        role: 'REQUESTOR' as UserRole,
+        department: 'General',
+        password: '',
+        email: em,
+        status: 'ACTIVE' as const
+      }))
+    ];
+
+    if (localOnlyUsers.length > 0) {
+      for (const localUser of localOnlyUsers) {
+        await syncStaffUserToCloud(localUser, combinedUsersForEmails, { skipPropagate: true });
+      }
+      await propagateMemberEmailsToWorkspace(fbUser, combinedUsersForEmails);
+      return {
+        ready: true,
+        isAdmin: true,
+        seededInitialData: false,
+        syncedLocalUsersCount: localOnlyUsers.length
+      };
+    }
+
+    // Ensure root workspace & docs have any newly added local emails propagated
+    const desiredEmails = buildBoundedMemberEmails(combinedUsersForEmails, userEmail);
+    const hasNewEmail = desiredEmails.some(em => !cloudMemberEmailSet.has(em));
+    if (hasNewEmail) {
+      await propagateMemberEmailsToWorkspace(fbUser, combinedUsersForEmails);
+    }
+
+    return { ready: true, isAdmin: true, seededInitialData: false, syncedLocalUsersCount: 0 };
   }
 
   // Non-admin verified Google user: check membership or auto-enroll via Admin-authored StaffProfile email
@@ -523,9 +588,63 @@ export async function ensureCloudWorkspaceReady(
 // ============================================================================
 // Staff Profile + Isolated Private Credentials Sync (Atomic Batch - Pillar 7)
 // ============================================================================
+export async function propagateMemberEmailsToWorkspace(
+  fbUser: FirebaseUser,
+  allUsers: UserAccount[]
+): Promise<void> {
+  if (!fbUser.emailVerified) return;
+  const isAdmin = await checkIsCloudAdmin(fbUser);
+  if (!isAdmin) return;
+
+  const memberEmails = buildBoundedMemberEmails(allUsers, fbUser.email);
+  const refsToUpdate: ReturnType<typeof doc>[] = [doc(db, 'workspaces', WORKSPACE_ID)];
+
+  try {
+    const staffSnap = await getDocs(collection(db, 'workspaces', WORKSPACE_ID, 'staffProfiles'));
+    staffSnap.forEach(d => {
+      const existingList = Array.isArray(d.data()?.memberEmails) ? (d.data().memberEmails as string[]) : [];
+      if (existingList.length !== memberEmails.length || memberEmails.some(em => !existingList.includes(em))) {
+        refsToUpdate.push(d.ref);
+      }
+    });
+  } catch (err) {
+    console.warn('Propagate memberEmails staffProfiles scan skipped:', err);
+  }
+
+  try {
+    const erpSnap = await getDocs(collection(db, 'workspaces', WORKSPACE_ID, 'erpDocuments'));
+    erpSnap.forEach(d => {
+      const existingList = Array.isArray(d.data()?.memberEmails) ? (d.data().memberEmails as string[]) : [];
+      if (existingList.length !== memberEmails.length || memberEmails.some(em => !existingList.includes(em))) {
+        refsToUpdate.push(d.ref);
+      }
+    });
+  } catch (err) {
+    console.warn('Propagate memberEmails erpDocuments scan skipped:', err);
+  }
+
+  const CHUNK_SIZE = 180;
+  for (let i = 0; i < refsToUpdate.length; i += CHUNK_SIZE) {
+    const chunk = refsToUpdate.slice(i, i + CHUNK_SIZE);
+    const batch = writeBatch(db);
+    for (const ref of chunk) {
+      batch.update(ref, {
+        memberEmails,
+        updatedAt: serverTimestamp()
+      });
+    }
+    try {
+      await batch.commit();
+    } catch (err) {
+      console.warn('Propagate memberEmails batch commit warning:', err);
+    }
+  }
+}
+
 export async function syncStaffUserToCloud(
   user: UserAccount,
-  allUsers: UserAccount[]
+  allUsers: UserAccount[],
+  options?: { skipPropagate?: boolean }
 ): Promise<void> {
   const fbUser = auth.currentUser;
   if (!fbUser || !fbUser.emailVerified) return;
@@ -533,6 +652,7 @@ export async function syncStaffUserToCloud(
   const norm = normalizeUserAccount(user);
   const profileId = sanitizeFirestoreId(norm.id, 'usr');
   const memberEmails = buildBoundedMemberEmails(allUsers, fbUser.email);
+  const isAdmin = await checkIsCloudAdmin(fbUser);
 
   const profilePath = `workspaces/${WORKSPACE_ID}/staffProfiles/${profileId}`;
   const credPath = `${profilePath}/private/credentials`;
@@ -544,8 +664,10 @@ export async function syncStaffUserToCloud(
     const existingCred = await getDoc(credRef);
 
     // Compute salted SHA-256 hash whenever password is set or no hash exists yet
-    let passwordSalt = norm.passwordSalt || (existingCred.exists() ? String(existingCred.data()?.passwordSalt || '') : '');
-    let passwordHash = norm.passwordHash || (existingCred.exists() ? String(existingCred.data()?.passwordHash || '') : '');
+    let passwordSalt =
+      norm.passwordSalt || (existingCred.exists() ? String(existingCred.data()?.passwordSalt || '') : '');
+    let passwordHash =
+      norm.passwordHash || (existingCred.exists() ? String(existingCred.data()?.passwordHash || '') : '');
     if (norm.password && norm.password.trim().length > 0) {
       const hashed = await hashStaffPassword(norm.password.trim());
       passwordSalt = hashed.salt;
@@ -556,12 +678,55 @@ export async function syncStaffUserToCloud(
       passwordHash = hashed.hash;
     }
 
+    // Non-admin staff Tier 2 self-update path (strictly respects firestore.rules Tier 2 affectedKeys)
+    if (!isAdmin) {
+      if (existingCred.exists()) {
+        const oldCred = existingCred.data();
+        const isOwnCred =
+          oldCred.linkedAuthUid === fbUser.uid ||
+          String(oldCred.email || '').toLowerCase() === String(fbUser.email || '').toLowerCase();
+        if (isOwnCred && passwordSalt && passwordHash) {
+          await updateDoc(credRef, {
+            passwordSalt: clampString(passwordSalt, 64, generateSalt()),
+            passwordHash: clampString(passwordHash, 128),
+            linkedAuthUid: fbUser.uid,
+            updatedAt: serverTimestamp()
+          });
+        }
+      }
+      if (existingProfile.exists() && existingProfile.data()?.linkedAuthUid === fbUser.uid) {
+        const selfProfilePatch: Record<string, unknown> = { updatedAt: serverTimestamp() };
+        if (norm.signatureUrl && norm.signatureUrl.length <= 120000) selfProfilePatch.signatureUrl = norm.signatureUrl;
+        if (norm.avatarUrl && norm.avatarUrl.length <= 60000) selfProfilePatch.avatarUrl = norm.avatarUrl;
+        if (norm.lastLogin) selfProfilePatch.lastLogin = clampString(norm.lastLogin, 80);
+        if (Object.keys(selfProfilePatch).length > 1) {
+          await updateDoc(profileRef, selfProfilePatch);
+        }
+      }
+      return;
+    }
+
+    // Guarantee username >= 2 chars for Firestore rules (isValidStaffProfile)
+    let safeUsername = clampString(norm.username, 64, 'user');
+    if (safeUsername.length < 2) {
+      safeUsername = `${safeUsername || 'u'}_gmcc`;
+    }
+
+    const preservedLinkedUid =
+      norm.linkedAuthUid ||
+      (existingProfile.exists() && existingProfile.data()?.linkedAuthUid
+        ? String(existingProfile.data().linkedAuthUid)
+        : undefined) ||
+      (existingCred.exists() && existingCred.data()?.linkedAuthUid
+        ? String(existingCred.data().linkedAuthUid)
+        : undefined);
+
     const batch = writeBatch(db);
 
     const profilePayload: Record<string, unknown> = {
       id: profileId,
       workspaceId: WORKSPACE_ID,
-      username: clampString(norm.username, 64, 'user'),
+      username: safeUsername,
       name: clampString(norm.name, 120, 'Staff GMCC'),
       role: sanitizeRole(norm.role),
       department: clampString(norm.department, 120, 'General'),
@@ -570,11 +735,11 @@ export async function syncStaffUserToCloud(
       updatedAt: serverTimestamp()
     };
 
-    if (norm.jobTitle) profilePayload.jobTitle = clampString(norm.jobTitle, 120);
+    if (norm.jobTitle && norm.jobTitle.trim()) profilePayload.jobTitle = clampString(norm.jobTitle, 120);
     if (norm.avatarUrl && norm.avatarUrl.length <= 60000) profilePayload.avatarUrl = norm.avatarUrl;
     if (norm.signatureUrl && norm.signatureUrl.length <= 120000) profilePayload.signatureUrl = norm.signatureUrl;
-    if (norm.lastLogin) profilePayload.lastLogin = clampString(norm.lastLogin, 80);
-    if (norm.linkedAuthUid) profilePayload.linkedAuthUid = clampString(norm.linkedAuthUid, 128);
+    if (norm.lastLogin && norm.lastLogin.trim()) profilePayload.lastLogin = clampString(norm.lastLogin, 80);
+    if (preservedLinkedUid) profilePayload.linkedAuthUid = clampString(preservedLinkedUid, 128);
 
     if (existingProfile.exists()) {
       const oldData = existingProfile.data();
@@ -595,8 +760,8 @@ export async function syncStaffUserToCloud(
       passwordHash: clampString(passwordHash, 128),
       updatedAt: serverTimestamp()
     };
-    if (norm.phone) credPayload.phone = clampString(norm.phone, 40);
-    if (norm.linkedAuthUid) credPayload.linkedAuthUid = clampString(norm.linkedAuthUid, 128);
+    if (norm.phone && norm.phone.trim()) credPayload.phone = clampString(norm.phone, 40);
+    if (preservedLinkedUid) credPayload.linkedAuthUid = clampString(preservedLinkedUid, 128);
 
     if (existingCred.exists()) {
       const oldCred = existingCred.data();
@@ -610,16 +775,18 @@ export async function syncStaffUserToCloud(
     }
 
     // Keep root workspace memberEmails updated when Admin modifies users
-    const isAdmin = await checkIsCloudAdmin(fbUser);
-    if (isAdmin) {
-      const wsRef = doc(db, 'workspaces', WORKSPACE_ID);
-      batch.update(wsRef, {
-        memberEmails,
-        updatedAt: serverTimestamp()
-      });
-    }
+    const wsRef = doc(db, 'workspaces', WORKSPACE_ID);
+    batch.update(wsRef, {
+      memberEmails,
+      updatedAt: serverTimestamp()
+    });
 
     await batch.commit();
+
+    // Propagate updated memberEmails across all staffProfiles & erpDocuments so newly added Gmail staff see everything
+    if (!options?.skipPropagate) {
+      await propagateMemberEmailsToWorkspace(fbUser, allUsers);
+    }
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, credPath);
   }
@@ -649,6 +816,10 @@ export async function deleteStaffUserFromCloud(
       });
     }
     await batch.commit();
+
+    if (isAdmin) {
+      await propagateMemberEmailsToWorkspace(fbUser, remainingUsers);
+    }
   } catch (err) {
     handleFirestoreError(err, OperationType.DELETE, profilePath);
   }
@@ -754,8 +925,9 @@ export async function pushFullLocalBundleToCloud(
 
   // 1. Sync all staff accounts atomically (profile + isolated private/credentials)
   for (const u of bundle.users) {
-    await syncStaffUserToCloud(u, bundle.users);
+    await syncStaffUserToCloud(u, bundle.users, { skipPropagate: true });
   }
+  await propagateMemberEmailsToWorkspace(fbUser, bundle.users);
 
   // 2. Collect all ERP records into chunks of <= 180 writes per batch
   type PendingRecord = {

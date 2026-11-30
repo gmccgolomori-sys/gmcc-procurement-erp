@@ -327,6 +327,10 @@ export default function App() {
         setCloudConnected(true);
         if (prep.seededInitialData) {
           setCloudStatusMessage('Data awal & seluruh akun lokal berhasil diunggah ke Database Cloud Firestore.');
+        } else if (prep.syncedLocalUsersCount && prep.syncedLocalUsersCount > 0) {
+          setCloudStatusMessage(
+            `${prep.syncedLocalUsersCount} akun lokal baru otomatis diunggah ke Database Cloud dan siap digunakan di komputer lain.`
+          );
         }
 
         unsubStaff = subscribeCloudStaffUsers(
@@ -335,16 +339,32 @@ export default function App() {
             if (cancelled || cloudUsers.length === 0) return;
             setUsers(prev => {
               const prevById = new Map<string, UserAccount>(prev.map(u => [u.id, u]));
+              const cloudIds = new Set<string>();
               const merged = cloudUsers.map(cu => {
+                cloudIds.add(cu.id);
                 const localMatch = prevById.get(cu.id);
+                // If this user was just created/edited locally within 15s, keep local state until write settles
+                if (localMatch && isRecentlyWrittenLocally(`USER:${cu.id}`, 15000)) {
+                  return localMatch;
+                }
+                const hasCloudHash = Boolean(cu.passwordHash && cu.passwordSalt);
                 return normalizeUserAccount({
                   ...localMatch,
                   ...cu,
-                  password: cu.password || localMatch?.password || '',
+                  // When Cloud provides authoritative salted hash, clear stale seed plaintext password
+                  password: hasCloudHash ? '' : (cu.password || localMatch?.password || ''),
                   passwordHash: cu.passwordHash || localMatch?.passwordHash,
                   passwordSalt: cu.passwordSalt || localMatch?.passwordSalt
                 });
               });
+
+              // Keep any newly added local user whose Cloud write is still in-flight
+              prev.forEach(localUser => {
+                if (!cloudIds.has(localUser.id) && isRecentlyWrittenLocally(`USER:${localUser.id}`, 30000)) {
+                  merged.push(localUser);
+                }
+              });
+
               saveStoredUsers(merged);
               return merged;
             });
@@ -484,7 +504,7 @@ export default function App() {
       if (code === 'auth/unauthorized-domain' || rawMsg.includes('unauthorized-domain')) {
         const host = typeof window !== 'undefined' ? window.location.hostname : 'domain ini';
         setCloudStatusMessage(
-          `Domain "${host}" belum didaftarkan di Firebase Console -> Authentication -> Settings -> Authorized domains. Tambahkan domain tersebut agar Cloud Sync aktif di web ini.`
+          `Domain "${host}" belum didaftarkan di Firebase Console -> Authentication -> Settings -> Authorized domains (Project: gen-lang-client-0216397388). Tambahkan "${host}" sekali saja di Firebase Console atau buka aplikasi melalui URL AI Studio agar Login Cloud aktif di komputer lain.`
         );
       } else if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
         setCloudStatusMessage('Login Google dibatalkan.');
@@ -995,18 +1015,32 @@ export default function App() {
   // User Management CRUD (Real-time Firestore Cloud Sync!)
   const handleAddUser = (newUser: UserAccount) => {
     const normalized = normalizeUserAccount(newUser);
+    markLocalWrite(`USER:${normalized.id}`);
     const updated = [...users, normalized];
     setUsers(updated);
     saveStoredUsers(updated);
     if (cloudConnected) {
-      void syncStaffUserToCloud(normalized, updated).catch(err =>
-        console.error('Cloud add user error:', err)
+      void syncStaffUserToCloud(normalized, updated)
+        .then(() => {
+          setCloudStatusMessage(
+            `Akun "${normalized.name}" (@${normalized.username}) berhasil disinkronkan ke Database Cloud dan siap login di komputer lain.`
+          );
+        })
+        .catch(err => {
+          console.error('Cloud add user error:', err);
+          const msg = err instanceof Error ? err.message : String(err);
+          setCloudStatusMessage(`Akun tersimpan lokal, namun gagal sinkron ke Cloud: ${msg}`);
+        });
+    } else {
+      setCloudStatusMessage(
+        `Perhatian: Akun "${normalized.name}" (@${normalized.username}) baru tersimpan di komputer ini saja. Klik "Aktifkan Cloud" agar bisa login di komputer lain.`
       );
     }
   };
 
   const handleEditUser = (updatedUser: UserAccount) => {
     const normalized = normalizeUserAccount(updatedUser);
+    markLocalWrite(`USER:${normalized.id}`);
     const updated = users.map(u => u.id === normalized.id ? normalized : u);
     setUsers(updated);
     saveStoredUsers(updated);
@@ -1015,21 +1049,36 @@ export default function App() {
       saveStoredAuthUser(normalized);
     }
     if (cloudConnected) {
-      void syncStaffUserToCloud(normalized, updated).catch(err =>
-        console.error('Cloud edit user error:', err)
+      void syncStaffUserToCloud(normalized, updated)
+        .then(() => {
+          setCloudStatusMessage(
+            `Perubahan akun "${normalized.name}" (@${normalized.username}) berhasil disinkronkan ke Database Cloud.`
+          );
+        })
+        .catch(err => {
+          console.error('Cloud edit user error:', err);
+          const msg = err instanceof Error ? err.message : String(err);
+          setCloudStatusMessage(`Perubahan tersimpan lokal, namun gagal sinkron ke Cloud: ${msg}`);
+        });
+    } else {
+      setCloudStatusMessage(
+        `Perhatian: Perubahan akun "${normalized.name}" belum tersinkron ke komputer lain karena Database Cloud belum aktif.`
       );
     }
   };
 
   const handleDeleteUser = (userId: string) => {
     markUserDeleted(userId);
+    markLocalWrite(`USER_DEL:${userId}`);
     const updated = users.filter(u => u.id !== userId);
     setUsers(updated);
     saveStoredUsers(updated);
     if (cloudConnected) {
-      void deleteStaffUserFromCloud(userId, updated).catch(err =>
-        console.error('Cloud delete user error:', err)
-      );
+      void deleteStaffUserFromCloud(userId, updated).catch(err => {
+        console.error('Cloud delete user error:', err);
+        const msg = err instanceof Error ? err.message : String(err);
+        setCloudStatusMessage(`Gagal menghapus akun di Cloud: ${msg}`);
+      });
     }
   };
 
@@ -1163,23 +1212,39 @@ export default function App() {
 
   const handleUpdateUserPassword = (userId: string, newPassword: string) => {
     const cleanPass = String(newPassword ?? '').trim();
-    const updated = users.map(u => u.id === userId ? normalizeUserAccount({ ...u, password: cleanPass }) : u);
+    markLocalWrite(`USER:${userId}`);
+    const updated = users.map(u =>
+      u.id === userId
+        ? normalizeUserAccount({ ...u, password: cleanPass, passwordHash: undefined, passwordSalt: undefined })
+        : u
+    );
     setUsers(updated);
     saveStoredUsers(updated);
     const targetUser = updated.find(u => u.id === userId);
     if (currentUser.id === userId) {
-      const updatedCurr = normalizeUserAccount({ ...currentUser, password: cleanPass });
+      const updatedCurr = normalizeUserAccount({ ...currentUser, password: cleanPass, passwordHash: undefined, passwordSalt: undefined });
       setCurrentUser(updatedCurr);
       saveStoredAuthUser(updatedCurr);
     }
     if (cloudConnected && targetUser) {
-      void syncStaffUserToCloud(targetUser, updated).catch(err =>
-        console.error('Cloud password sync error:', err)
+      void syncStaffUserToCloud(targetUser, updated)
+        .then(() => {
+          setCloudStatusMessage(`Password baru untuk "${targetUser.name}" berhasil disinkronkan ke Database Cloud.`);
+        })
+        .catch(err => {
+          console.error('Cloud password sync error:', err);
+          const msg = err instanceof Error ? err.message : String(err);
+          setCloudStatusMessage(`Password berubah lokal, namun gagal sinkron ke Cloud: ${msg}`);
+        });
+    } else if (targetUser) {
+      setCloudStatusMessage(
+        `Perhatian: Password "${targetUser.name}" baru berubah di komputer ini. Aktifkan Cloud agar berlaku di komputer lain.`
       );
     }
   };
 
   const handleUpdateUserSignature = (userId: string, signatureUrl: string) => {
+    markLocalWrite(`USER:${userId}`);
     const updated = users.map(u => u.id === userId ? { ...u, signatureUrl } : u);
     setUsers(updated);
     saveStoredUsers(updated);
@@ -1701,6 +1766,11 @@ export default function App() {
               onUpdateUserPassword={handleUpdateUserPassword}
               onUpdateUserSignature={handleUpdateUserSignature}
               onResetAllData={handleResetAllData}
+              cloudConnected={cloudConnected}
+              cloudSyncing={cloudSyncing}
+              cloudUserEmail={cloudUser?.email || null}
+              onConnectCloud={() => void handleConnectCloudGoogle()}
+              onPushLocalToCloud={() => void handlePushLocalToCloud()}
             />
           )}
         </main>
