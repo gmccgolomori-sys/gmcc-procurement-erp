@@ -1,6 +1,6 @@
 import React, { useState, useRef } from 'react';
 import * as XLSX from 'xlsx';
-import { Vendor, MasterItem, Department, CostCenter, ChartOfAccount, UserAccount, CompanyBankAccount, getItemLinkedCoas } from '../types/procurement';
+import { Vendor, VendorPaymentTerm, MasterItem, Department, CostCenter, ChartOfAccount, UserAccount, CompanyBankAccount, getItemLinkedCoas } from '../types/procurement';
 import { getStoredBankAccounts, saveStoredBankAccounts } from '../utils/procurementStorage';
 import { previewNextDocumentNumber } from '../utils/documentNumbering';
 import { 
@@ -42,6 +42,7 @@ interface MasterDataViewProps {
   coas?: ChartOfAccount[];
   currentUser: UserAccount;
   onAddVendor: (vendor: Vendor) => void;
+  onBatchAddVendors?: (vendors: Vendor[]) => void;
   onEditVendor?: (vendor: Vendor) => void;
   onDeleteVendor?: (vendorId: string) => void;
   onAddItem: (item: MasterItem) => void;
@@ -67,6 +68,7 @@ export const MasterDataView: React.FC<MasterDataViewProps> = ({
   coas = [],
   currentUser,
   onAddVendor,
+  onBatchAddVendors,
   onEditVendor,
   onDeleteVendor,
   onAddItem,
@@ -226,6 +228,301 @@ export const MasterDataView: React.FC<MasterDataViewProps> = ({
     setImportNotice(`Sukses mengimpor ${parsedImportItems.length} item ke Master Katalog Barang GMCC!`);
     setShowImportModal(false);
     setParsedImportItems([]);
+  };
+
+  // Excel Import States & Handlers for Master Vendor
+  const vendorFileInputRef = useRef<HTMLInputElement>(null);
+  const [showVendorImportModal, setShowVendorImportModal] = useState(false);
+  const [vendorImportFileName, setVendorImportFileName] = useState('');
+  const [parsedImportVendors, setParsedImportVendors] = useState<Vendor[]>([]);
+  const [isProcessingVendorFile, setIsProcessingVendorFile] = useState(false);
+  const [vendorImportError, setVendorImportError] = useState<string | null>(null);
+
+  const normalizeVendorCategory = (raw: string): Vendor['category'] => {
+    const val = (raw || '').toLowerCase().trim();
+    if (val.includes('dry') || val.includes('grocer') || val.includes('sembako') || val.includes('kering')) {
+      return 'Dry Goods & Groceries';
+    }
+    if (val.includes('eng') || val.includes('mep') || val.includes('teknik') || val.includes('listrik') || val.includes('mesin')) {
+      return 'Engineering & MEP';
+    }
+    if (val.includes('it') || val.includes('audio') || val.includes('visual') || val.includes('komputer') || val.includes('av')) {
+      return 'IT & Audio Visual';
+    }
+    if (val.includes('operat') || val.includes('suppl') || val.includes('atk') || val.includes('housekeeping') || val.includes('chemical') || val.includes('umum')) {
+      return 'Operating Supplies';
+    }
+    return 'Food & Beverage';
+  };
+
+  const normalizeVendorPaymentTerm = (raw: string, creditLimit: number): VendorPaymentTerm => {
+    const val = (raw || '').toLowerCase().trim();
+    if (
+      val.includes('credit') ||
+      val.includes('kredit') ||
+      val.includes('tempo') ||
+      val.includes('net') ||
+      val.includes('ap') ||
+      val.includes('hutang')
+    ) {
+      return 'CREDIT';
+    }
+    if (!val && creditLimit > 0) {
+      return 'CREDIT';
+    }
+    return 'CASH_PURCHASE';
+  };
+
+  const handleDownloadVendorTemplate = () => {
+    const header = [
+      [
+        'No',
+        'Kode Vendor (Opsional)',
+        'Nama Vendor / Rekanan',
+        'Kategori',
+        'Kontak PIC',
+        'No. Telepon / WA',
+        'Email',
+        'Alamat',
+        'Kota',
+        'Termin Pembayaran (CASH_PURCHASE / CREDIT)',
+        'Plafon Kredit (Rp)',
+        'Nama Bank',
+        'No. Rekening',
+        'Atas Nama Rekening',
+        'Rating (1-5)'
+      ]
+    ];
+    const sampleRows = [
+      [
+        1,
+        '',
+        'CV. Flores Fresh Seafood Bajo',
+        'Food & Beverage',
+        'Bpk. Yohanes',
+        '0812-3800-1122',
+        'order@floresseafood.co.id',
+        'Jl. Soekarno Hatta No. 18, Kampung Ujung',
+        'Labuan Bajo',
+        'CASH_PURCHASE',
+        0,
+        'Bank Mandiri',
+        '1610004567890',
+        'CV. Flores Fresh Seafood Bajo',
+        5
+      ],
+      [
+        2,
+        '',
+        'PT. Komodo Dry Groceries Nusantara',
+        'Dry Goods & Groceries',
+        'Ibu Maria',
+        '0813-3911-4455',
+        'sales@komodogroceries.co.id',
+        'Jl. Trans Flores Km. 5, Gorontalo',
+        'Labuan Bajo',
+        'CREDIT',
+        50000000,
+        'Bank BCA',
+        '7720188990',
+        'PT. Komodo Dry Groceries Nusantara',
+        5
+      ],
+      [
+        3,
+        '',
+        'UD. Sinar Teknik & MEP Flores',
+        'Engineering & MEP',
+        'Bpk. Hendra',
+        '0811-3822-7788',
+        'sinarteknik.lbj@gmail.com',
+        'Jl. Gabriel Gampur No. 42',
+        'Labuan Bajo',
+        'CREDIT',
+        25000000,
+        'Bank BRI',
+        '027401001234567',
+        'Hendra Wijaya (UD. Sinar Teknik)',
+        4
+      ]
+    ];
+
+    const ws = XLSX.utils.aoa_to_sheet([...header, ...sampleRows]);
+    ws['!cols'] = [
+      { wch: 5 },
+      { wch: 22 },
+      { wch: 34 },
+      { wch: 24 },
+      { wch: 18 },
+      { wch: 18 },
+      { wch: 28 },
+      { wch: 36 },
+      { wch: 16 },
+      { wch: 38 },
+      { wch: 20 },
+      { wch: 16 },
+      { wch: 20 },
+      { wch: 30 },
+      { wch: 12 }
+    ];
+
+    const guideRows = [
+      ['PANDUAN PENGISIAN TEMPLATE IMPORT MASTER VENDOR GMCC'],
+      [''],
+      ['Kolom', 'Wajib?', 'Keterangan / Pilihan Nilai'],
+      ['Nama Vendor / Rekanan', 'WAJIB', 'Nama resmi perusahaan / toko / supplier rekanan GMCC.'],
+      ['Kode Vendor (Opsional)', 'Opsional', 'Kosongkan agar sistem otomatis membuat kode VND berurutan.'],
+      ['Kategori', 'Opsional', 'Pilihan: Food & Beverage | Dry Goods & Groceries | Operating Supplies | Engineering & MEP | IT & Audio Visual'],
+      ['Kontak PIC', 'Opsional', 'Nama sales / kontak utama rekanan.'],
+      ['No. Telepon / WA', 'Opsional', 'Nomor telepon atau WhatsApp aktif rekanan.'],
+      ['Email', 'Opsional', 'Alamat email resmi untuk pengiriman PO.'],
+      ['Alamat & Kota', 'Opsional', 'Alamat lengkap dan kota domisili rekanan (default: Labuan Bajo).'],
+      ['Termin Pembayaran', 'Opsional', 'Isi CASH_PURCHASE (Kas Kecil / Tunai) atau CREDIT (Tempo / AP Invoice).'],
+      ['Plafon Kredit (Rp)', 'Opsional', 'Angka plafon kredit dalam Rupiah (khusus vendor CREDIT, isi 0 jika CASH_PURCHASE).'],
+      ['Nama Bank / No. Rekening / Atas Nama', 'Opsional', 'Data rekening transfer pembayaran rekanan.'],
+      ['Rating (1-5)', 'Opsional', 'Angka penilaian vendor antara 1 sampai 5 (default: 5).']
+    ];
+    const wsGuide = XLSX.utils.aoa_to_sheet(guideRows);
+    wsGuide['!cols'] = [{ wch: 34 }, { wch: 12 }, { wch: 76 }];
+
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, 'Master_Vendor_GMCC');
+    XLSX.utils.book_append_sheet(wb, wsGuide, 'Panduan_Pengisian');
+    XLSX.writeFile(wb, 'Template_Master_Vendor_GMCC.xlsx');
+  };
+
+  const handleVendorFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+
+    setIsProcessingVendorFile(true);
+    setVendorImportFileName(file.name);
+    setVendorImportError(null);
+    setImportNotice(null);
+
+    const reader = new FileReader();
+    reader.onload = (evt) => {
+      try {
+        const buffer = evt.target?.result;
+        const wb = XLSX.read(buffer, { type: 'array' });
+        const wsname = wb.SheetNames[0];
+        const ws = wb.Sheets[wsname];
+        const rawData: Record<string, any>[] = XLSX.utils.sheet_to_json(ws, { defval: '' });
+
+        if (!rawData || rawData.length === 0) {
+          setVendorImportError('File Excel vendor kosong atau format tabel tidak terbaca.');
+          setIsProcessingVendorFile(false);
+          return;
+        }
+
+        const parsedList: Vendor[] = [];
+        const usedCodesPreview = [...vendors.map(v => v.code)];
+
+        rawData.forEach((row, idx) => {
+          const keys = Object.keys(row);
+          const findKey = (candidates: string[]) => {
+            const found = keys.find(k => {
+              const normalized = k.toLowerCase().replace(/[\s_\/().-]/g, '');
+              return candidates.some(c => normalized.includes(c.toLowerCase()));
+            });
+            return found ? row[found] : '';
+          };
+
+          const rawName = findKey(['namavendor', 'rekanan', 'supplier', 'vendorname', 'perusahaan', 'toko']);
+          const cleanName = String(rawName || '').trim();
+          if (!cleanName) return;
+
+          const rawCode = String(findKey(['kodevendor', 'vendorcode', 'kode']) || '').trim();
+          const rawCategory = String(findKey(['kategori', 'category', 'bidang', 'jenis']) || '');
+          const rawPic = String(findKey(['kontakpic', 'pic', 'contactperson', 'kontak']) || '').trim();
+          const rawPhone = String(findKey(['telepon', 'telp', 'phone', 'hp', 'wa', 'whatsapp']) || '').trim();
+          const rawEmail = String(findKey(['email', 'surel', 'mail']) || '').trim();
+          const rawAddress = String(findKey(['alamat', 'address']) || '').trim();
+          const rawCity = String(findKey(['kota', 'city', 'kabupaten']) || '').trim();
+          const rawTerm = String(findKey(['termin', 'paymentterm', 'pembayaran', 'top', 'bayar']) || '');
+          const rawLimit = findKey(['plafon', 'limit', 'creditlimit', 'kredit']);
+          const rawBank = String(findKey(['namabank', 'bank']) || '').trim();
+          const rawAccNo = String(findKey(['norekening', 'rekening', 'accountnumber', 'norek']) || '').trim();
+          const rawAccHolder = String(findKey(['atasnama', 'holder', 'pemilikrekening']) || '').trim();
+          const rawRating = findKey(['rating', 'nilai', 'bintang']);
+
+          let parsedLimit = 0;
+          if (typeof rawLimit === 'number') {
+            parsedLimit = Math.max(0, Math.round(rawLimit));
+          } else if (typeof rawLimit === 'string') {
+            const digits = rawLimit.replace(/[^\d]/g, '');
+            parsedLimit = digits ? parseInt(digits, 10) : 0;
+          }
+
+          const paymentTerm = normalizeVendorPaymentTerm(rawTerm, parsedLimit);
+          const parsedRatingNum = Number(rawRating);
+          const safeRating = !isNaN(parsedRatingNum) && parsedRatingNum >= 1 && parsedRatingNum <= 5
+            ? Math.round(parsedRatingNum)
+            : 5;
+
+          const nextCode = rawCode || previewNextDocumentNumber('VND', usedCodesPreview);
+          usedCodesPreview.push(nextCode);
+
+          parsedList.push({
+            id: `vnd-imp-${Date.now()}-${idx + 1}`,
+            code: nextCode,
+            name: cleanName,
+            category: normalizeVendorCategory(rawCategory),
+            contactPerson: rawPic || '-',
+            phone: rawPhone || '-',
+            email: rawEmail || '-',
+            address: rawAddress || 'Labuan Bajo, Manggarai Barat, NTT',
+            city: rawCity || 'Labuan Bajo',
+            bankAccount: {
+              bank: rawBank || '-',
+              number: rawAccNo || '-',
+              holder: rawAccHolder || cleanName
+            },
+            rating: safeRating,
+            paymentTerm,
+            creditLimit: paymentTerm === 'CREDIT' ? parsedLimit : 0
+          });
+        });
+
+        if (parsedList.length === 0) {
+          setVendorImportError('Tidak ada baris vendor valid yang terbaca. Pastikan file memiliki kolom "Nama Vendor / Rekanan".');
+        } else {
+          setParsedImportVendors(parsedList);
+          setShowVendorImportModal(true);
+        }
+      } catch (err: any) {
+        setVendorImportError('Gagal membaca file Excel vendor: ' + (err?.message || 'Format file tidak valid.'));
+      } finally {
+        setIsProcessingVendorFile(false);
+        if (e.target) e.target.value = '';
+      }
+    };
+    reader.readAsArrayBuffer(file);
+  };
+
+  const handleConfirmVendorImport = () => {
+    if (parsedImportVendors.length === 0) return;
+
+    const existingNames = new Set(vendors.map(v => v.name.toLowerCase().trim()));
+    const newUniqueCount = parsedImportVendors.filter(p => !existingNames.has(p.name.toLowerCase().trim())).length;
+
+    if (onBatchAddVendors) {
+      onBatchAddVendors(parsedImportVendors);
+    } else {
+      parsedImportVendors.forEach(v => {
+        if (!existingNames.has(v.name.toLowerCase().trim())) {
+          onAddVendor(v);
+        }
+      });
+    }
+
+    setImportNotice(
+      newUniqueCount > 0
+        ? `Sukses mengimpor ${newUniqueCount} rekanan vendor baru ke Master Data Vendor GMCC (data vendor lama tetap aman & tidak diubah).`
+        : 'Seluruh nama vendor dalam file Excel sudah terdaftar di Master Data Vendor (tidak ada data duplikat yang ditimpa).'
+    );
+    setShowVendorImportModal(false);
+    setParsedImportVendors([]);
   };
 
   // Modals
@@ -779,13 +1076,38 @@ export const MasterDataView: React.FC<MasterDataViewProps> = ({
           )}
 
           {activeTab === 'VENDORS' && canViewVendors && (
-            <button
-              onClick={startAddVendor}
-              className="px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold shadow-lg shadow-indigo-600/20 flex items-center gap-1.5 transition-all"
-            >
-              <Plus className="w-4 h-4" />
-              <span>Tambah Rekanan Vendor</span>
-            </button>
+            <div className="flex flex-wrap items-center gap-2">
+              <input
+                type="file"
+                ref={vendorFileInputRef}
+                accept=".xlsx, .xls, .csv"
+                onChange={handleVendorFileUpload}
+                className="hidden"
+              />
+              <button
+                onClick={handleDownloadVendorTemplate}
+                className="px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white text-xs font-bold border border-slate-700 flex items-center gap-1.5 transition-all shadow-sm"
+                title="Download template Excel resmi Master Vendor GMCC"
+              >
+                <Download className="w-3.5 h-3.5 text-indigo-400" />
+                <span>Download Template Excel</span>
+              </button>
+              <button
+                onClick={() => vendorFileInputRef.current?.click()}
+                disabled={isProcessingVendorFile}
+                className="px-3.5 py-2 rounded-xl bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white text-xs font-bold shadow-lg shadow-emerald-600/20 flex items-center gap-1.5 transition-all"
+              >
+                <FileSpreadsheet className="w-4 h-4 text-emerald-200" />
+                <span>{isProcessingVendorFile ? 'Membaca File...' : 'Import dari File Excel'}</span>
+              </button>
+              <button
+                onClick={startAddVendor}
+                className="px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold shadow-lg shadow-indigo-600/20 flex items-center gap-1.5 transition-all"
+              >
+                <Plus className="w-4 h-4" />
+                <span>Tambah Rekanan Vendor</span>
+              </button>
+            </div>
           )}
 
           {activeTab === 'DEPTS' && (
@@ -934,6 +1256,39 @@ export const MasterDataView: React.FC<MasterDataViewProps> = ({
           <span>Rekening Kas &amp; Bank GMCC ({bankAccounts.length})</span>
         </button>
       </div>
+
+      {/* Inline Excel Import Success / Error Notices */}
+      {importNotice && (
+        <div className="p-3.5 rounded-2xl bg-emerald-950/50 border border-emerald-500/40 text-emerald-200 text-xs flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2">
+            <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+            <span className="font-semibold">{importNotice}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setImportNotice(null)}
+            className="text-emerald-300 hover:text-white p-1 rounded-lg"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
+
+      {vendorImportError && (
+        <div className="p-3.5 rounded-2xl bg-rose-950/60 border border-rose-500/40 text-rose-200 text-xs flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2">
+            <AlertCircle className="w-4 h-4 text-rose-400 shrink-0" />
+            <span className="font-semibold">{vendorImportError}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setVendorImportError(null)}
+            className="text-rose-300 hover:text-white p-1 rounded-lg"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
 
       {/* TAB 1: ITEMS (KATALOG BARANG & SPESIFIKASI) */}
       {activeTab === 'ITEMS' && (
@@ -1633,6 +1988,157 @@ export const MasterDataView: React.FC<MasterDataViewProps> = ({
                 </button>
               </div>
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal: Preview & Konfirmasi Import Excel Master Vendor */}
+      {showVendorImportModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/85 backdrop-blur-sm animate-in fade-in duration-200">
+          <div className="bg-slate-900 border border-slate-800 rounded-3xl max-w-4xl w-full p-6 space-y-5 shadow-2xl overflow-hidden max-h-[90vh] flex flex-col">
+            <div className="flex items-center justify-between border-b border-slate-800 pb-4 shrink-0">
+              <div className="flex items-center gap-3">
+                <div className="p-2.5 rounded-xl bg-indigo-500/15 border border-indigo-500/30 text-indigo-400">
+                  <FileSpreadsheet className="w-6 h-6" />
+                </div>
+                <div>
+                  <h3 className="text-base font-black text-white uppercase tracking-tight">
+                    Preview Import Excel Master Rekanan Vendor
+                  </h3>
+                  <p className="text-xs text-slate-400">
+                    File: <b className="text-indigo-300 font-mono">{vendorImportFileName}</b> • Terbaca <b className="text-white">{parsedImportVendors.length}</b> baris rekanan
+                  </p>
+                </div>
+              </div>
+              <button
+                onClick={() => { setShowVendorImportModal(false); setParsedImportVendors([]); }}
+                className="text-slate-400 hover:text-white p-2 rounded-xl hover:bg-slate-800 transition-colors"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            {(() => {
+              const duplicateCount = parsedImportVendors.filter(p =>
+                vendors.some(existing => existing.name.toLowerCase().trim() === p.name.toLowerCase().trim())
+              ).length;
+              const newCount = Math.max(0, parsedImportVendors.length - duplicateCount);
+              return (
+                <>
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 shrink-0">
+                    <div className="p-3 rounded-2xl bg-slate-950/80 border border-slate-800">
+                      <span className="text-[10px] uppercase font-bold text-slate-400 block">Vendor Baru Ditambahkan</span>
+                      <span className="text-xl font-mono font-black text-emerald-400">{newCount}</span>
+                      <span className="text-[10px] text-slate-500 ml-1">Rekanan Baru</span>
+                    </div>
+                    <div className="p-3 rounded-2xl bg-slate-950/80 border border-slate-800">
+                      <span className="text-[10px] uppercase font-bold text-slate-400 block">Sudah Ada (Dilewati)</span>
+                      <span className="text-xl font-mono font-black text-amber-400">{duplicateCount}</span>
+                      <span className="text-[10px] text-slate-500 ml-1">Data Lama Aman</span>
+                    </div>
+                    <div className="p-3 rounded-2xl bg-slate-950/80 border border-slate-800">
+                      <span className="text-[10px] uppercase font-bold text-slate-400 block">Status Validasi</span>
+                      <span className="text-xs font-bold text-emerald-400 flex items-center gap-1 mt-1">
+                        <CheckCircle2 className="w-4 h-4" />
+                        <span>Siap Diimpor ke Master Vendor</span>
+                      </span>
+                    </div>
+                  </div>
+
+                  <div className="flex-1 overflow-y-auto border border-slate-800 rounded-2xl bg-slate-950/60">
+                    <table className="w-full text-left text-xs">
+                      <thead className="bg-slate-800/90 text-slate-400 uppercase text-[10px] font-bold sticky top-0 border-b border-slate-800">
+                        <tr>
+                          <th className="px-3 py-2.5 text-center w-10">No</th>
+                          <th className="px-3 py-2.5">Nama Vendor</th>
+                          <th className="px-3 py-2.5">Kategori</th>
+                          <th className="px-3 py-2.5">PIC &amp; Telepon</th>
+                          <th className="px-3 py-2.5">Termin &amp; Limit</th>
+                          <th className="px-3 py-2.5">Rekening Bank</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-800/80 text-slate-300 text-[11px]">
+                        {parsedImportVendors.slice(0, 50).map((vnd, idx) => {
+                          const isDup = vendors.some(existing => existing.name.toLowerCase().trim() === vnd.name.toLowerCase().trim());
+                          return (
+                            <tr key={idx} className={`hover:bg-slate-800/30 ${isDup ? 'opacity-50' : ''}`}>
+                              <td className="px-3 py-2 text-center text-slate-500 font-mono">{idx + 1}</td>
+                              <td className="px-3 py-2">
+                                <div className="font-bold text-white flex items-center gap-1.5">
+                                  <span>{vnd.name}</span>
+                                  {isDup && (
+                                    <span className="px-1.5 py-0.5 rounded text-[9px] bg-amber-500/20 text-amber-300 border border-amber-500/30">
+                                      Sudah Ada
+                                    </span>
+                                  )}
+                                </div>
+                                <div className="text-[10px] text-slate-400">{vnd.city}</div>
+                              </td>
+                              <td className="px-3 py-2 text-indigo-300">{vnd.category}</td>
+                              <td className="px-3 py-2">
+                                <div className="text-slate-200">{vnd.contactPerson}</div>
+                                <div className="text-[10px] font-mono text-slate-400">{vnd.phone}</div>
+                              </td>
+                              <td className="px-3 py-2">
+                                <span className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${
+                                  vnd.paymentTerm === 'CREDIT'
+                                    ? 'bg-cyan-500/15 text-cyan-300 border border-cyan-500/30'
+                                    : 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/30'
+                                }`}>
+                                  {vnd.paymentTerm === 'CREDIT' ? 'CREDIT' : 'CASH'}
+                                </span>
+                                {vnd.paymentTerm === 'CREDIT' && (vnd.creditLimit || 0) > 0 && (
+                                  <div className="text-[10px] font-mono text-amber-300 mt-0.5">
+                                    {formatRupiah(vnd.creditLimit || 0)}
+                                  </div>
+                                )}
+                              </td>
+                              <td className="px-3 py-2">
+                                <div className="text-slate-200">{vnd.bankAccount.bank}</div>
+                                <div className="text-[10px] font-mono text-slate-400">{vnd.bankAccount.number}</div>
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                    {parsedImportVendors.length > 50 && (
+                      <div className="p-3 text-center text-xs text-slate-500 bg-slate-900 border-t border-slate-800">
+                        ...dan {parsedImportVendors.length - 50} vendor lainnya akan diproses bersamaan.
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-3 border-t border-slate-800 shrink-0">
+                    <div className="text-[11px] text-slate-400">
+                      Vendor baru otomatis mendapat kode VND GMCC dan langsung tersinkron ke Cloud tanpa mengubah vendor lama.
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => { setShowVendorImportModal(false); setParsedImportVendors([]); }}
+                        className="px-4 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-bold transition-colors"
+                      >
+                        Batal
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleConfirmVendorImport}
+                        disabled={newCount === 0}
+                        className={`px-5 py-2.5 rounded-xl text-xs font-black flex items-center gap-2 transition-all ${
+                          newCount === 0
+                            ? 'bg-slate-800 text-slate-500 border border-slate-700 cursor-not-allowed'
+                            : 'bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white shadow-lg shadow-emerald-600/25'
+                        }`}
+                      >
+                        <CheckCheck className="w-4 h-4" />
+                        <span>Konfirmasi &amp; Simpan ({newCount} Vendor Baru)</span>
+                      </button>
+                    </div>
+                  </div>
+                </>
+              );
+            })()}
           </div>
         </div>
       )}

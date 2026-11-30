@@ -861,6 +861,44 @@ export default function App() {
     safeCloudSyncSequences();
   };
 
+  const handleBatchAddVendors = (newVendors: Vendor[]) => {
+    const existingNames = new Set(vendors.map(v => v.name.toLowerCase().trim()));
+    const existingCodes = vendors.map(v => v.code);
+    const filteredNew = newVendors
+      .filter(v => {
+        const key = v.name.toLowerCase().trim();
+        if (!key || existingNames.has(key)) return false;
+        existingNames.add(key);
+        return true;
+      })
+      .map(v => {
+        const uniqueCode = ensureUniqueDocumentNumber('VND', v.code, existingCodes);
+        existingCodes.push(uniqueCode);
+        return { ...v, code: uniqueCode };
+      });
+
+    if (filteredNew.length === 0) return;
+
+    const updated = [...filteredNew, ...vendors];
+    setVendors(updated);
+    saveStoredVendors(updated);
+    filteredNew.forEach(vendor => safeCloudSyncRecord('VENDOR', vendor.id, vendor));
+    safeCloudSyncSequences();
+
+    const log: AuditLog = {
+      id: `log-${Date.now()}`,
+      timestamp: new Date().toLocaleString('id-ID', { hour12: false }) + ' WITA',
+      username: currentUser.username,
+      module: 'Master Data',
+      action: 'IMPORT_EXCEL_VENDORS',
+      details: `Import ${filteredNew.length} rekanan vendor baru dari file Excel (total vendor aktif: ${updated.length})`
+    };
+    const updatedLogs = [log, ...auditLogs];
+    setAuditLogs(updatedLogs);
+    saveStoredAuditLogs(updatedLogs);
+    safeCloudSyncRecord('AUDIT_LOG', log.id, log);
+  };
+
   const handleEditVendor = (updatedVendor: Vendor) => {
     if (updatedVendor.code) recordUsedDocumentNumber('VND', updatedVendor.code);
     const updated = vendors.map(v => v.id === updatedVendor.id ? updatedVendor : v);
@@ -1645,6 +1683,7 @@ export default function App() {
                 coas={coas}
                 currentUser={currentUser}
                 onAddVendor={handleAddVendor}
+                onBatchAddVendors={handleBatchAddVendors}
                 onEditVendor={handleEditVendor}
                 onDeleteVendor={handleDeleteVendor}
                 onAddItem={handleAddItem}

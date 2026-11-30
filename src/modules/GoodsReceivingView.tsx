@@ -11,6 +11,7 @@ import {
   CheckCircle2, 
   Package, 
   AlertCircle,
+  AlertTriangle,
   FileCheck2,
   DollarSign,
   Building2,
@@ -183,6 +184,7 @@ export const GoodsReceivingView: React.FC<GoodsReceivingViewProps> = ({
 
   // Editable receiving items state
   const [auditItems, setAuditItems] = useState<GoodsReceiptItem[]>([]);
+  const [receivingFormError, setReceivingFormError] = useState<string | null>(null);
 
   const formatRupiah = (val?: number) => {
     const num = typeof val === 'number' && !isNaN(val) ? val : 0;
@@ -201,17 +203,17 @@ export const GoodsReceivingView: React.FC<GoodsReceivingViewProps> = ({
     }
 
     setTargetPoForReceiving(po);
-    const doNum = previewNextDocumentNumber('DO', grns.map(g => g.deliveryOrderNumber));
-    const notaNum = previewNextDocumentNumber('NOTA', grns.map(g => g.receiptProofNumber));
-    const todayStr = new Date().toLocaleDateString('id-ID');
-    
-    setDeliveryOrderNumber(doNum);
+    const todayStr = sanitizeDateString(new Date().toLocaleDateString('id-ID'));
+
+    // Nota & Surat Jalan dikosongkan pada saat awal agar wajib diinput manual sesuai nota fisik vendor
+    setDeliveryOrderNumber('');
     setReceivingNotes('Penerimaan fisik barang di pos receiving GOLO MORI CONVENTION CENTER by ITDC');
-    setReceiptProofNumber(notaNum);
+    setReceiptProofNumber('');
     setReceiptProofDate(todayStr);
     setReceiptProofType('NOTA_KONTAN');
     setReceiptProofNotes('Nota fisik asli telah diverifikasi & dicap lunas oleh rekanan');
     setReceivingPaymentMethod(po.paymentMethod === 'PETTY_CASH' ? 'PETTY_CASH' : 'PETTY_CASH');
+    setReceivingFormError(null);
     
     // Inisialisasi PPh 23 (2%) & AP Aging
     setTaxPPh23Applicable(false); // Manual dicentang, default tidak aktif
@@ -237,7 +239,7 @@ export const GoodsReceivingView: React.FC<GoodsReceivingViewProps> = ({
     const targetDueDate = new Date();
     targetDueDate.setDate(targetDueDate.getDate() + 30);
     setCustomDueDate(targetDueDate.toISOString().split('T')[0]);
-    setVendorInvoiceNo(previewNextDocumentNumber('VENDOR_INV', grns.map(g => g.invoiceNumber)));
+    setVendorInvoiceNo('');
 
     // Pre-populate items with audit fields
     const initialItems: GoodsReceiptItem[] = po.items.map((it) => {
@@ -272,21 +274,9 @@ export const GoodsReceivingView: React.FC<GoodsReceivingViewProps> = ({
       };
     });
 
-    const initTotal = initialItems.reduce((acc, curr) => acc + curr.totalPriceNota, 0);
-    // Auto-generate realistic SVG receipt proof preview
-    const sampleItemsStr = initialItems.map(i => `${i.qtyReceived} ${i.unit} ${i.itemName}`).slice(0, 3).join(', ');
-    const defaultSvg = generateReceiptSvg(po.vendorName, notaNum, todayStr, initTotal, sampleItemsStr);
-    setReceiptProofImage(defaultSvg);
-    setReceiptProofItems([
-      {
-        id: `proof-${Date.now()}-1`,
-        orderIndex: 1,
-        proofNumber: `${notaNum}-01`,
-        imageUrl: defaultSvg,
-        caption: `Nota Fisik #1 (${po.vendorName})`,
-        uploadedAt: todayStr
-      }
-    ]);
+    // Foto nota dikosongkan pada saat awal — wajib unggah foto nota fisik secara manual sebelum bisa lanjut
+    setReceiptProofImage('');
+    setReceiptProofItems([]);
 
     setAuditItems(initialItems);
   };
@@ -310,6 +300,9 @@ export const GoodsReceivingView: React.FC<GoodsReceivingViewProps> = ({
     );
 
     const todayClean = sanitizeDateString(new Date().toLocaleDateString('id-ID'));
+    if (!isEdit) {
+      setReceivingFormError(null);
+    }
 
     optimizedResults.forEach(({ name, dataUrl }) => {
       if (isEdit) {
@@ -416,10 +409,24 @@ export const GoodsReceivingView: React.FC<GoodsReceivingViewProps> = ({
   const handleSubmitGRN = (e: React.FormEvent) => {
     e.preventDefault();
     if (!targetPoForReceiving) return;
-    if (!deliveryOrderNumber.trim()) {
-      alert('Nomor Surat Jalan / Nota Vendor wajib diisi.');
+
+    const cleanDoNumber = deliveryOrderNumber.trim();
+    const cleanProofNumber = receiptProofNumber.trim();
+
+    if (!cleanDoNumber) {
+      setReceivingFormError('Nomor Surat Jalan / Nota Fisik Vendor wajib diisi manual sebelum melanjutkan.');
       return;
     }
+    if (!cleanProofNumber) {
+      setReceivingFormError('Nomor Nota / Kwitansi Fisik wajib diisi manual sebelum melanjutkan.');
+      return;
+    }
+    if (receiptProofItems.length === 0) {
+      setReceivingFormError('Foto bukti nota fisik wajib diunggah (minimal 1 foto) sebelum melanjutkan penyimpanan GRN.');
+      return;
+    }
+
+    setReceivingFormError(null);
 
     const matchedVendor = (vendors || []).find(v => 
       v.id === targetPoForReceiving.vendorId ||
@@ -438,31 +445,19 @@ export const GoodsReceivingView: React.FC<GoodsReceivingViewProps> = ({
     const nowStr = `${cleanDatePart} ${cleanTimePart}`;
     const grnNumber = allocateDocumentNumber('GRN', grns.map(g => g.grnNumber));
 
-    const finalProofImage = receiptProofImage || generateReceiptSvg(
-      targetPoForReceiving.vendorName,
-      receiptProofNumber || deliveryOrderNumber,
-      sanitizeDateString(receiptProofDate) || cleanDatePart,
-      totalAuditedNota,
-      auditItems.map(i => `${i.qtyReceived} ${i.unit} ${i.itemName}`).slice(0, 3).join(', ')
-    );
-
-    const finalProofItems: ReceiptProofItem[] = receiptProofItems.length > 0
-      ? receiptProofItems
-      : [{
-          id: `proof-${Date.now()}-1`,
-          orderIndex: 1,
-          proofNumber: `${receiptProofNumber || deliveryOrderNumber}-01`,
-          imageUrl: finalProofImage,
-          caption: `Nota Fisik #1 (${targetPoForReceiving.vendorName})`,
-          uploadedAt: cleanDatePart
-        }];
+    const finalProofItems: ReceiptProofItem[] = receiptProofItems.map((it, idx) => ({
+      ...it,
+      orderIndex: idx + 1,
+      proofNumber: it.proofNumber?.trim() || `${cleanProofNumber}-${String(idx + 1).padStart(2, '0')}`
+    }));
+    const finalProofImage = finalProofItems[0]?.imageUrl || receiptProofImage;
 
     const newGRN: GoodsReceipt = {
       id: `grn-${Date.now()}`,
       grnNumber,
       poId: targetPoForReceiving.id,
       poNumber: targetPoForReceiving.poNumber,
-      deliveryOrderNumber,
+      deliveryOrderNumber: cleanDoNumber,
       receiptDate: `${nowStr} WITA`,
       receivedBy: `${currentUser.name} (Purchasing GMCC)`,
       vendorName: targetPoForReceiving.vendorName,
@@ -470,11 +465,11 @@ export const GoodsReceivingView: React.FC<GoodsReceivingViewProps> = ({
       items: auditItems,
       notes: receivingNotes,
       // Bukti Nota Fisik (Mendukung banyak foto dan penomoran urut)
-      receiptProofNumber: receiptProofNumber || deliveryOrderNumber,
+      receiptProofNumber: cleanProofNumber,
       receiptProofDate: sanitizeDateString(receiptProofDate) || cleanDatePart,
       receiptProofVendor: targetPoForReceiving.vendorName,
       receiptProofAmount: totalAuditedNota,
-      receiptProofImage: finalProofItems[0]?.imageUrl || finalProofImage,
+      receiptProofImage: finalProofImage,
       receiptProofImages: finalProofItems.length > 1 ? finalProofItems.map(it => it.imageUrl) : undefined,
       receiptProofItems: finalProofItems,
       receiptProofType: receiptProofType || 'NOTA_KONTAN',
@@ -491,7 +486,7 @@ export const GoodsReceivingView: React.FC<GoodsReceivingViewProps> = ({
       paymentStatus: isCreditVendor ? paymentDestination : 'PAID',
       termsOfPayment,
       dueDate: customDueDate || new Date().toISOString().split('T')[0],
-      invoiceNumber: vendorInvoiceNo || receiptProofNumber || deliveryOrderNumber
+      invoiceNumber: vendorInvoiceNo.trim() || cleanProofNumber
     };
 
     // Update quantities in PO
@@ -800,9 +795,16 @@ export const GoodsReceivingView: React.FC<GoodsReceivingViewProps> = ({
                     <input
                       type="text"
                       value={deliveryOrderNumber}
-                      onChange={(e) => setDeliveryOrderNumber(e.target.value)}
-                      placeholder="Contoh: DO/FLORES/2026/8892"
-                      className="w-full px-3 py-2 rounded-xl bg-slate-800 border border-slate-700 text-white font-mono focus:outline-none focus:border-emerald-500"
+                      onChange={(e) => {
+                        setDeliveryOrderNumber(e.target.value);
+                        if (receivingFormError) setReceivingFormError(null);
+                      }}
+                      placeholder="Masukkan manual sesuai surat jalan / nota vendor..."
+                      className={`w-full px-3 py-2 rounded-xl bg-slate-800 border text-white font-mono focus:outline-none ${
+                        !deliveryOrderNumber.trim()
+                          ? 'border-amber-500/70 focus:border-amber-400'
+                          : 'border-slate-700 focus:border-emerald-500'
+                      }`}
                       required
                     />
                   </div>
@@ -1202,8 +1204,14 @@ export const GoodsReceivingView: React.FC<GoodsReceivingViewProps> = ({
                       Unggah / Lampirkan Bukti Fisik Nota &amp; Struk Rekanan
                     </span>
                   </div>
-                  <span className="text-[10px] text-emerald-400 font-bold bg-emerald-500/10 px-2 py-0.5 rounded-full border border-emerald-500/20">
-                    Wajib Ada Bukti Nota
+                  <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full border ${
+                    receiptProofNumber.trim() && receiptProofItems.length > 0
+                      ? 'text-emerald-400 bg-emerald-500/10 border-emerald-500/20'
+                      : 'text-amber-300 bg-amber-500/15 border-amber-500/40'
+                  }`}>
+                    {receiptProofNumber.trim() && receiptProofItems.length > 0
+                      ? `✓ Nota Lengkap (${receiptProofItems.length} Foto)`
+                      : 'Wajib Isi Manual & Unggah Foto Nota'}
                   </span>
                 </div>
 
@@ -1215,9 +1223,16 @@ export const GoodsReceivingView: React.FC<GoodsReceivingViewProps> = ({
                     <input
                       type="text"
                       value={receiptProofNumber}
-                      onChange={(e) => setReceiptProofNumber(e.target.value)}
-                      placeholder="Contoh: NOTA/2026/04/8892"
-                      className="w-full px-3 py-1.5 rounded-xl bg-slate-800 border border-slate-700 text-white font-mono"
+                      onChange={(e) => {
+                        setReceiptProofNumber(e.target.value);
+                        if (receivingFormError) setReceivingFormError(null);
+                      }}
+                      placeholder="Masukkan nomor nota fisik manual..."
+                      className={`w-full px-3 py-1.5 rounded-xl bg-slate-800 border text-white font-mono focus:outline-none ${
+                        !receiptProofNumber.trim()
+                          ? 'border-amber-500/70 focus:border-amber-400'
+                          : 'border-slate-700 focus:border-emerald-500'
+                      }`}
                       required
                     />
                   </div>
@@ -1331,8 +1346,14 @@ export const GoodsReceivingView: React.FC<GoodsReceivingViewProps> = ({
                       ))}
                     </div>
                   ) : (
-                    <div className="p-4 rounded-xl bg-slate-800/40 border border-dashed border-slate-700 text-center text-xs text-slate-400">
-                      Belum ada foto nota yang diunggah. Klik <b>"Tambah Foto Nota"</b> di atas.
+                    <div className="p-4 rounded-xl bg-amber-950/30 border border-dashed border-amber-500/50 text-center text-xs text-amber-200 space-y-1">
+                      <div className="font-bold text-amber-300 flex items-center justify-center gap-1.5">
+                        <AlertTriangle className="w-4 h-4 shrink-0" />
+                        <span>Bukti Nota Fisik Masih Kosong (Wajib Diunggah)</span>
+                      </div>
+                      <p className="text-[11px] text-amber-200/80">
+                        Masukkan foto/scan nota fisik menggunakan tombol <b>&quot;Tambah Foto Nota&quot;</b> di atas. Penerimaan barang tidak dapat dilanjutkan sebelum nomor nota dan foto nota diunggah.
+                      </p>
                     </div>
                   )}
                 </div>
@@ -1340,24 +1361,58 @@ export const GoodsReceivingView: React.FC<GoodsReceivingViewProps> = ({
 
               </div>
 
-              {/* Modal Sticky Bottom Action Bar */}
-              <div className="flex items-center justify-between px-5 sm:px-6 py-3.5 bg-slate-950/90 border-t border-slate-800 shrink-0">
-                <button
-                  type="button"
-                  onClick={() => setTargetPoForReceiving(null)}
-                  className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 font-semibold text-xs flex items-center gap-1.5 transition-colors"
-                >
-                  <X className="w-4 h-4" />
-                  <span>Batal / Tutup</span>
-                </button>
-                <button
-                  type="submit"
-                  className="px-5 py-2.5 rounded-xl bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white font-bold text-xs shadow-lg shadow-emerald-600/20 flex items-center gap-2 transition-all"
-                >
-                  <CheckCircle2 className="w-4 h-4" />
-                  <span>Simpan Penerimaan &amp; Bukti Nota (GRN)</span>
-                </button>
-              </div>
+              {/* Validation Error / Missing Nota Requirement Strip */}
+              {(() => {
+                const missingFields: string[] = [];
+                if (!deliveryOrderNumber.trim()) missingFields.push('Nomor Surat Jalan / Nota Vendor');
+                if (!receiptProofNumber.trim()) missingFields.push('Nomor Nota / Kwitansi Fisik');
+                if (receiptProofItems.length === 0) missingFields.push('Minimal 1 Foto Bukti Nota Fisik');
+                const isNotaIncomplete = missingFields.length > 0;
+
+                return (
+                  <>
+                    {(receivingFormError || isNotaIncomplete) && (
+                      <div className={`px-5 sm:px-6 py-2.5 border-t text-xs flex items-center gap-2 shrink-0 ${
+                        receivingFormError
+                          ? 'bg-rose-950/70 border-rose-500/40 text-rose-200'
+                          : 'bg-amber-950/50 border-amber-500/30 text-amber-200'
+                      }`}>
+                        <AlertTriangle className={`w-4 h-4 shrink-0 ${receivingFormError ? 'text-rose-400' : 'text-amber-400'}`} />
+                        <span>
+                          {receivingFormError || `Belum dapat melanjutkan — wajib lengkapi: ${missingFields.join(' • ')}`}
+                        </span>
+                      </div>
+                    )}
+
+                    {/* Modal Sticky Bottom Action Bar */}
+                    <div className="flex items-center justify-between px-5 sm:px-6 py-3.5 bg-slate-950/90 border-t border-slate-800 shrink-0 gap-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setReceivingFormError(null);
+                          setTargetPoForReceiving(null);
+                        }}
+                        className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 font-semibold text-xs flex items-center gap-1.5 transition-colors"
+                      >
+                        <X className="w-4 h-4" />
+                        <span>Batal / Tutup</span>
+                      </button>
+                      <button
+                        type="submit"
+                        disabled={isNotaIncomplete}
+                        className={`px-5 py-2.5 rounded-xl font-bold text-xs flex items-center gap-2 transition-all ${
+                          isNotaIncomplete
+                            ? 'bg-slate-800 text-slate-500 border border-slate-700 cursor-not-allowed'
+                            : 'bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white shadow-lg shadow-emerald-600/20'
+                        }`}
+                      >
+                        <CheckCircle2 className="w-4 h-4" />
+                        <span>Simpan Penerimaan &amp; Bukti Nota (GRN)</span>
+                      </button>
+                    </div>
+                  </>
+                );
+              })()}
             </form>
           </div>
         </div>

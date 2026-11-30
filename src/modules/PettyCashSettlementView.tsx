@@ -603,6 +603,7 @@ export const PettyCashSettlementView: React.FC<PettyCashSettlementViewProps> = (
   const [newProofType, setNewProofType] = useState<ExpenseReceiptProof['proofType']>('NOTA_KONTAN');
   const [newPaidBy, setNewPaidBy] = useState('Agus');
   const [newProofImage, setNewProofImage] = useState<string>('');
+  const [manualExpenseError, setManualExpenseError] = useState<string | null>(null);
 
   // Distinct departments in active period
   const departmentsList = useMemo(() => {
@@ -1433,27 +1434,28 @@ export const PettyCashSettlementView: React.FC<PettyCashSettlementViewProps> = (
   // Add Manual Expense
   const handleSaveNewExpense = (e: React.FormEvent) => {
     e.preventDefault();
+    const trimmedNota = newReceiptNumber.trim();
+    if (!trimmedNota) {
+      setManualExpenseError('Nomor Nota / Kwitansi wajib diisi manual sebelum melanjutkan.');
+      return;
+    }
     if (!newDescription.trim() || newAmount <= 0) {
-      showStatusBanner('error', 'Deskripsi dan nominal pengeluaran wajib diisi.');
+      setManualExpenseError('Deskripsi barang dan nominal pengeluaran wajib diisi.');
+      return;
+    }
+    if (!newProofImage) {
+      setManualExpenseError('Foto / scan bukti nota fisik wajib diunggah sebelum menyimpan transaksi.');
       return;
     }
 
+    setManualExpenseError(null);
+
     const cleanDate = sanitizeDateString(newDate) || sanitizeDateString(new Date().toLocaleDateString('id-ID'));
-    const allExistingNotas = periods.flatMap(p => (p.items || []).map(it => it.receiptNumber));
     const allExistingJvs = periods.flatMap(p => (p.items || []).map(it => it.jvNumber));
-    const notaNo = newReceiptNumber.trim() || allocateDocumentNumber('NOTA', allExistingNotas);
+    const notaNo = trimmedNota;
     recordUsedDocumentNumber('NOTA', notaNo);
     const jvNo = allocateDocumentNumber('JV', allExistingJvs);
-    const proofSvg = resolveReceiptImageSrc(
-      newProofImage,
-      () => generateReceiptSvg(
-        newVendor || 'Vendor Mitra GMCC Labuan Bajo',
-        notaNo,
-        cleanDate,
-        newAmount,
-        newDescription
-      )
-    );
+    const proofImg = resolveReceiptImageSrc(newProofImage);
 
     const newItem: ExpenseReceiptProof = {
       id: `exp-${Date.now()}`,
@@ -1473,7 +1475,7 @@ export const PettyCashSettlementView: React.FC<PettyCashSettlementViewProps> = (
       sourceType: 'DIRECT_PETTY_CASH',
       paidBy: newPaidBy,
       status: 'VERIFIED',
-      proofImageUrl: proofSvg
+      proofImageUrl: proofImg
     };
 
     const updatedItems = deduplicateReceiptProofCopies([newItem, ...(activePeriod.items || [])]);
@@ -1494,6 +1496,7 @@ export const PettyCashSettlementView: React.FC<PettyCashSettlementViewProps> = (
     setNewVendor('');
     setNewReceiptNumber('');
     setNewProofImage('');
+    setManualExpenseError(null);
     showStatusBanner('success', `Pengeluaran baru ${newItem.receiptNumber} senilai ${formatRupiah(newItem.amount)} berhasil ditambahkan.`);
   };
 
@@ -2712,13 +2715,21 @@ export const PettyCashSettlementView: React.FC<PettyCashSettlementViewProps> = (
                   />
                 </div>
                 <div>
-                  <label className="block text-slate-300 font-semibold mb-1">Nomor Nota / Kwitansi</label>
+                  <label className="block text-slate-300 font-semibold mb-1">Nomor Nota / Kwitansi Fisik *</label>
                   <input
                     type="text"
                     value={newReceiptNumber}
-                    onChange={(e) => setNewReceiptNumber(e.target.value)}
-                    placeholder="Contoh: NOTA/SINAR/2026/04/040"
-                    className="w-full px-3 py-2 rounded-xl bg-slate-800 border border-slate-700 text-white font-mono"
+                    onChange={(e) => {
+                      setNewReceiptNumber(e.target.value);
+                      if (manualExpenseError) setManualExpenseError(null);
+                    }}
+                    placeholder="Masukkan nomor nota fisik manual..."
+                    className={`w-full px-3 py-2 rounded-xl bg-slate-800 border text-white font-mono focus:outline-none ${
+                      !newReceiptNumber.trim()
+                        ? 'border-amber-500/70 focus:border-amber-400'
+                        : 'border-slate-700 focus:border-cyan-500'
+                    }`}
+                    required
                   />
                 </div>
               </div>
@@ -2810,37 +2821,90 @@ export const PettyCashSettlementView: React.FC<PettyCashSettlementViewProps> = (
                 </div>
               </div>
 
-              {/* Upload Bukti Nota atau Auto Generate */}
-              <div className="pt-2 border-t border-slate-800 space-y-2">
-                <label className="block text-slate-300 font-semibold">Unggah Foto / Scan Bukti Nota (Opsional)</label>
-                <div className="flex items-center gap-3">
+              {/* Upload Bukti Nota Fisik (Wajib) */}
+              <div className="pt-2 border-t border-slate-800 space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <label className="block text-slate-300 font-semibold">
+                    Unggah Foto / Scan Bukti Nota Fisik *
+                  </label>
+                  <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full border ${
+                    newProofImage
+                      ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
+                      : 'bg-amber-500/15 text-amber-300 border-amber-500/40'
+                  }`}>
+                    {newProofImage ? '✓ Foto Nota Siap' : 'Wajib Diunggah'}
+                  </span>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-3">
                   <label className="px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-cyan-400 font-bold text-xs flex items-center gap-2 cursor-pointer transition-colors">
                     <Upload className="w-3.5 h-3.5" />
-                    <span>Pilih Berkas Foto Nota...</span>
+                    <span>{newProofImage ? 'Ganti Foto Nota...' : 'Pilih Berkas Foto Nota...'}</span>
                     <input
                       type="file"
                       accept="image/*"
-                      onChange={handleUploadReceiptImage}
+                      onChange={(e) => {
+                        setManualExpenseError(null);
+                        handleUploadReceiptImage(e);
+                      }}
                       className="hidden"
                     />
                   </label>
-                  <span className="text-[11px] text-slate-400">
-                    {newProofImage ? '✓ Foto nota terunggah' : 'Jika tidak diunggah, sistem akan membuatkan visual struk otomatis.'}
-                  </span>
+                  {newProofImage ? (
+                    <div className="flex items-center gap-2">
+                      <img
+                        src={resolveReceiptImageSrc(newProofImage)}
+                        alt="Pratinjau Nota"
+                        className="h-12 w-12 rounded-lg object-cover border border-emerald-500/40 bg-slate-950"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setNewProofImage('')}
+                        className="text-[11px] text-rose-400 hover:text-rose-300 font-semibold underline"
+                      >
+                        Hapus Foto
+                      </button>
+                    </div>
+                  ) : (
+                    <span className="text-[11px] text-amber-300">
+                      Foto nota wajib diunggah terlebih dahulu agar transaksi bisa disimpan.
+                    </span>
+                  )}
                 </div>
               </div>
+
+              {(manualExpenseError || !newReceiptNumber.trim() || !newProofImage) && (
+                <div className={`p-2.5 rounded-xl border text-[11px] flex items-center gap-2 ${
+                  manualExpenseError
+                    ? 'bg-rose-950/60 border-rose-500/40 text-rose-200'
+                    : 'bg-amber-950/40 border-amber-500/30 text-amber-200'
+                }`}>
+                  <AlertCircle className={`w-4 h-4 shrink-0 ${manualExpenseError ? 'text-rose-400' : 'text-amber-400'}`} />
+                  <span>
+                    {manualExpenseError || 'Masukkan Nomor Nota fisik dan unggah Foto Bukti Nota agar dapat menyimpan pengeluaran.'}
+                  </span>
+                </div>
+              )}
 
               <div className="flex justify-end gap-2 pt-3 border-t border-slate-800">
                 <button
                   type="button"
-                  onClick={() => setShowAddExpenseModal(false)}
+                  onClick={() => {
+                    setManualExpenseError(null);
+                    setShowAddExpenseModal(false);
+                  }}
                   className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 font-semibold"
                 >
                   Batal
                 </button>
                 <button
                   type="submit"
-                  className="px-5 py-2 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-white font-bold shadow-lg shadow-cyan-600/30"
+                  disabled={!newReceiptNumber.trim() || !newProofImage}
+                  className={`px-5 py-2 rounded-xl font-bold transition-all ${
+                    !newReceiptNumber.trim() || !newProofImage
+                      ? 'bg-slate-800 text-slate-500 border border-slate-700 cursor-not-allowed'
+                      : 'bg-cyan-600 hover:bg-cyan-500 text-white shadow-lg shadow-cyan-600/30'
+                  }`}
                 >
                   Simpan Transaksi Pengeluaran
                 </button>
