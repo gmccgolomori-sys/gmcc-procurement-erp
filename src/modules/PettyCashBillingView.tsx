@@ -109,6 +109,45 @@ export const PettyCashBillingView: React.FC<PettyCashBillingViewProps> = ({
     }, 6000);
   };
 
+  // Resolve standard 3-tier GMCC signers & dynamic file issuance date
+  const financeDeptHeadUser = useMemo(() => {
+    return (
+      users.find(u => u.role === 'DEPT_HEAD' && ((u.department || '').toLowerCase().includes('finance') || (u.jobTitle || '').toLowerCase().includes('finance'))) ||
+      users.find(u => (u.jobTitle || '').toLowerCase().includes('finance dept head') || (u.jobTitle || '').toLowerCase().includes('head of finance')) ||
+      users.find(u => (u.department || '').toLowerCase().includes('finance') && u.role !== 'REQUESTOR')
+    );
+  }, [users]);
+
+  const gmUser = useMemo(() => {
+    return (
+      users.find(u => u.role === 'GM') ||
+      users.find(u => (u.jobTitle || '').toLowerCase().includes('general manager'))
+    );
+  }, [users]);
+
+  const purchasingUser = useMemo(() => {
+    return (
+      users.find(u => u.role === 'PURCHASING') ||
+      users.find(u => (u.department || '').toLowerCase().includes('purchasing'))
+    );
+  }, [users]);
+
+  const getFileIssuedDate = (file: PettyCashBillingFile) => {
+    if (file.confirmedAt) {
+      const dt = new Date(file.confirmedAt);
+      if (!isNaN(dt.getTime())) {
+        const dd = String(dt.getDate()).padStart(2, '0');
+        const mm = String(dt.getMonth() + 1).padStart(2, '0');
+        const yyyy = dt.getFullYear();
+        return `${dd}/${mm}/${yyyy}`;
+      }
+    }
+    if (file.createdBy?.date) {
+      return sanitizeDateString(file.createdBy.date);
+    }
+    return sanitizeDateString(new Date().toLocaleDateString('id-ID'));
+  };
+
   const formatRupiah = (val?: number) => {
     const num = typeof val === 'number' && !isNaN(val) ? val : 0;
     return new Intl.NumberFormat('id-ID', {
@@ -1189,69 +1228,89 @@ export const PettyCashBillingView: React.FC<PettyCashBillingViewProps> = ({
                       </tfoot>
                     </table>
 
-                    {/* Lembar Tanda Tangan Creator, Chief Accounting & GM */}
-                    <table className="sig-table">
-                      <tbody>
-                        <tr>
-                          <td>
-                            <div className="font-bold text-[10px] uppercase text-slate-500">DIBUAT OLEH (CREATOR):</div>
-                            <div className="text-xs font-bold text-slate-700">Pembuat Berkas Kas Kecil</div>
-                            <div style={{ height: '48px', display: 'flex', alignItems: 'center', justifyContent: 'center', margin: '4px 0' }}>
-                              <img 
-                                src={
-                                  file.createdBy?.signatureUrl ||
-                                  file.confirmedBy?.signatureUrl ||
-                                  getSpecimenSignature(users, {
-                                    id: file.createdBy?.userId,
-                                    name: file.createdBy?.name || file.confirmedBy?.name || currentUser.name,
-                                    role: file.confirmedBy?.role || currentUser.role
-                                  })
-                                } 
-                                alt="TTD Creator" 
-                                style={{ maxHeight: '42px', width: 'auto', objectFit: 'contain' }}
-                              />
-                            </div>
-                            <div className="font-black text-xs uppercase underline">
-                              {file.createdBy?.name || file.confirmedBy?.name || currentUser.name}
-                            </div>
-                            <div className="text-[10px] font-bold text-slate-700">
-                              {file.createdBy?.title || file.confirmedBy?.jobTitle || 'Creator'}
-                            </div>
-                            <div className="text-[9px] text-slate-500 font-mono">
-                              Tgl: {toDisplayDate(file.createdBy?.date || file.endDate) || sanitizeDateString(new Date().toLocaleDateString('id-ID'))}
-                            </div>
-                          </td>
-                          <td>
-                            <div className="font-bold text-[10px] uppercase text-slate-500">DIPERSIAPKAN OLEH:</div>
-                            <div className="text-xs font-bold text-slate-700">Finance &amp; Accounting Department</div>
-                            <div style={{ height: '48px', display: 'flex', alignItems: 'center', justifyContent: 'center', margin: '4px 0' }}>
-                              <img 
-                                src={getSpecimenSignature(users, { name: 'Agus Setiabudi', role: 'ACCOUNTING' })} 
-                                alt="TTD Agus Setiabudi" 
-                                style={{ maxHeight: '42px', width: 'auto', objectFit: 'contain' }}
-                              />
-                            </div>
-                            <div className="font-black text-xs uppercase underline">Agus Setiabudi</div>
-                            <div className="text-[10px] font-bold text-slate-700">Chief Accounting</div>
-                            <div className="text-[9px] text-slate-500 font-mono">Tgl: {toDisplayDate(file.endDate) || sanitizeDateString(new Date().toLocaleDateString('id-ID'))}</div>
-                          </td>
-                          <td>
-                            <div className="font-bold text-[10px] uppercase text-slate-500">DISETUJUI OLEH:</div>
-                            <div className="text-xs font-bold text-slate-700">Executive General Management</div>
-                            <div style={{ height: '48px', display: 'flex', alignItems: 'center', justifyContent: 'center', margin: '4px 0' }}>
-                              <img 
-                                src={getSpecimenSignature(users, { name: 'Ari Soplanit', role: 'GM' })} 
-                                alt="TTD Ari Soplanit" 
-                                style={{ maxHeight: '42px', width: 'auto', objectFit: 'contain' }}
-                              />
-                            </div>
-                            <div className="font-black text-xs uppercase underline">Ari Soplanit</div>
-                            <div className="text-[10px] font-bold text-slate-700">General Manager</div>
-                            <div className="text-[9px] text-slate-500 font-mono">Tgl: {toDisplayDate(file.endDate) || sanitizeDateString(new Date().toLocaleDateString('id-ID'))}</div>
-                          </td>
-                        </tr>
-                      </tbody>
-                    </table>
+                    {/* Lembar Tanda Tangan: Dipersiapkan Purchasing | Direview Finance Dept Head | Disetujui GM */}
+                    {(() => {
+                      const issuedDate = getFileIssuedDate(file);
+                      const preparedName = file.createdBy?.name || purchasingUser?.name || file.confirmedBy?.name || currentUser.name;
+                      const reviewName = financeDeptHeadUser?.name || 'I Made Arya Dwi Semara Putra';
+                      const gmName = gmUser?.name || 'Ari Soplanit';
+                      return (
+                        <table className="sig-table">
+                          <tbody>
+                            <tr>
+                              <td>
+                                <div className="font-bold text-[10px] uppercase text-slate-500">DIPERSIAPKAN OLEH:</div>
+                                <div className="text-xs font-bold text-slate-700">Purchasing</div>
+                                <div style={{ height: '48px', display: 'flex', alignItems: 'center', justifyContent: 'center', margin: '4px 0' }}>
+                                  <img 
+                                    src={
+                                      file.createdBy?.signatureUrl ||
+                                      purchasingUser?.signatureUrl ||
+                                      getSpecimenSignature(users, {
+                                        id: file.createdBy?.userId || purchasingUser?.id,
+                                        name: preparedName,
+                                        role: 'PURCHASING'
+                                      })
+                                    } 
+                                    alt="TTD Purchasing" 
+                                    style={{ maxHeight: '42px', width: 'auto', objectFit: 'contain' }}
+                                  />
+                                </div>
+                                <div className="font-black text-xs uppercase underline">
+                                  {preparedName}
+                                </div>
+                                <div className="text-[10px] font-bold text-slate-700">Purchasing</div>
+                                <div className="text-[9px] text-slate-500 font-mono">
+                                  Tgl: {issuedDate}
+                                </div>
+                              </td>
+                              <td>
+                                <div className="font-bold text-[10px] uppercase text-slate-500">DIREVIEW OLEH:</div>
+                                <div className="text-xs font-bold text-slate-700">Finance Dept Head</div>
+                                <div style={{ height: '48px', display: 'flex', alignItems: 'center', justifyContent: 'center', margin: '4px 0' }}>
+                                  <img 
+                                    src={
+                                      financeDeptHeadUser?.signatureUrl ||
+                                      getSpecimenSignature(users, {
+                                        id: financeDeptHeadUser?.id,
+                                        name: reviewName,
+                                        role: 'FINANCE_DEPT_HEAD'
+                                      })
+                                    } 
+                                    alt="TTD Finance Dept Head" 
+                                    style={{ maxHeight: '42px', width: 'auto', objectFit: 'contain' }}
+                                  />
+                                </div>
+                                <div className="font-black text-xs uppercase underline">{reviewName}</div>
+                                <div className="text-[10px] font-bold text-slate-700">Finance Dept Head</div>
+                                <div className="text-[9px] text-slate-500 font-mono">Tgl: {issuedDate}</div>
+                              </td>
+                              <td>
+                                <div className="font-bold text-[10px] uppercase text-slate-500">DISETUJUI OLEH:</div>
+                                <div className="text-xs font-bold text-slate-700">General Manager</div>
+                                <div style={{ height: '48px', display: 'flex', alignItems: 'center', justifyContent: 'center', margin: '4px 0' }}>
+                                  <img 
+                                    src={
+                                      gmUser?.signatureUrl ||
+                                      getSpecimenSignature(users, {
+                                        id: gmUser?.id,
+                                        name: gmName,
+                                        role: 'GM'
+                                      })
+                                    } 
+                                    alt="TTD General Manager" 
+                                    style={{ maxHeight: '42px', width: 'auto', objectFit: 'contain' }}
+                                  />
+                                </div>
+                                <div className="font-black text-xs uppercase underline">{gmName}</div>
+                                <div className="text-[10px] font-bold text-slate-700">General Manager</div>
+                                <div className="text-[9px] text-slate-500 font-mono">Tgl: {issuedDate}</div>
+                              </td>
+                            </tr>
+                          </tbody>
+                        </table>
+                      );
+                    })()}
 
                     {/* LEMBAR 2: LAMPIRAN BUKTI FISIK 1 BARIS ISI 2 NOTA (SESUAI REQUEST USER) */}
                     <div className="break-before-page pt-6 border-t-2 border-slate-900 space-y-4">
@@ -1631,60 +1690,88 @@ export const PettyCashBillingView: React.FC<PettyCashBillingViewProps> = ({
                             </tfoot>
                           </table>
 
-                          <table className="sig-table">
-                            <tbody>
-                              <tr>
-                                <td>
-                                  <div className="font-bold text-[10px] uppercase text-slate-500">DIBUAT OLEH (CREATOR):</div>
-                                  <div className="text-xs font-bold text-slate-700">Pembuat Berkas Kas Kecil</div>
-                                  <div style={{ height: '48px', display: 'flex', alignItems: 'center', justifyContent: 'center', margin: '4px 0' }}>
-                                    <img
-                                      src={
-                                        file.createdBy?.signatureUrl ||
-                                        file.confirmedBy?.signatureUrl ||
-                                        getSpecimenSignature(users, {
-                                          id: file.createdBy?.userId,
-                                          name: file.createdBy?.name || file.confirmedBy?.name || currentUser.name,
-                                          role: file.confirmedBy?.role || currentUser.role
-                                        })
-                                      }
-                                      alt="TTD Creator"
-                                      style={{ maxHeight: '42px', width: 'auto', objectFit: 'contain' }}
-                                    />
-                                  </div>
-                                  <div className="font-black text-xs uppercase underline">
-                                    {file.createdBy?.name || file.confirmedBy?.name || currentUser.name}
-                                  </div>
-                                  <div className="text-[10px] font-bold text-slate-700">
-                                    {file.createdBy?.title || file.confirmedBy?.jobTitle || 'Creator'}
-                                  </div>
-                                  <div className="text-[9px] text-slate-500 font-mono">
-                                    Tgl: {toDisplayDate(file.createdBy?.date || file.endDate) || sanitizeDateString(new Date().toLocaleDateString('id-ID'))}
-                                  </div>
-                                </td>
-                                <td>
-                                  <div className="font-bold text-[10px] uppercase text-slate-500">DIPERSIAPKAN OLEH:</div>
-                                  <div className="text-xs font-bold text-slate-700">Finance &amp; Accounting Department</div>
-                                  <div style={{ height: '48px', display: 'flex', alignItems: 'center', justifyContent: 'center', margin: '4px 0' }}>
-                                    <img src={getSpecimenSignature(users, { name: 'Agus Setiabudi', role: 'ACCOUNTING' })} alt="TTD Agus Setiabudi" style={{ maxHeight: '42px', width: 'auto', objectFit: 'contain' }} />
-                                  </div>
-                                  <div className="font-black text-xs uppercase underline">Agus Setiabudi</div>
-                                  <div className="text-[10px] font-bold text-slate-700">Chief Accounting</div>
-                                  <div className="text-[9px] text-slate-500 font-mono">Tgl: {toDisplayDate(file.endDate) || sanitizeDateString(new Date().toLocaleDateString('id-ID'))}</div>
-                                </td>
-                                <td>
-                                  <div className="font-bold text-[10px] uppercase text-slate-500">DISETUJUI OLEH:</div>
-                                  <div className="text-xs font-bold text-slate-700">Executive General Management</div>
-                                  <div style={{ height: '48px', display: 'flex', alignItems: 'center', justifyContent: 'center', margin: '4px 0' }}>
-                                    <img src={getSpecimenSignature(users, { name: 'Ari Soplanit', role: 'GM' })} alt="TTD Ari Soplanit" style={{ maxHeight: '42px', width: 'auto', objectFit: 'contain' }} />
-                                  </div>
-                                  <div className="font-black text-xs uppercase underline">Ari Soplanit</div>
-                                  <div className="text-[10px] font-bold text-slate-700">General Manager</div>
-                                  <div className="text-[9px] text-slate-500 font-mono">Tgl: {toDisplayDate(file.endDate) || sanitizeDateString(new Date().toLocaleDateString('id-ID'))}</div>
-                                </td>
-                              </tr>
-                            </tbody>
-                          </table>
+                          {(() => {
+                            const issuedDate = getFileIssuedDate(file);
+                            const preparedName = file.createdBy?.name || purchasingUser?.name || file.confirmedBy?.name || currentUser.name;
+                            const reviewName = financeDeptHeadUser?.name || 'I Made Arya Dwi Semara Putra';
+                            const gmName = gmUser?.name || 'Ari Soplanit';
+                            return (
+                              <table className="sig-table">
+                                <tbody>
+                                  <tr>
+                                    <td>
+                                      <div className="font-bold text-[10px] uppercase text-slate-500">DIPERSIAPKAN OLEH:</div>
+                                      <div className="text-xs font-bold text-slate-700">Purchasing</div>
+                                      <div style={{ height: '48px', display: 'flex', alignItems: 'center', justifyContent: 'center', margin: '4px 0' }}>
+                                        <img
+                                          src={
+                                            file.createdBy?.signatureUrl ||
+                                            purchasingUser?.signatureUrl ||
+                                            getSpecimenSignature(users, {
+                                              id: file.createdBy?.userId || purchasingUser?.id,
+                                              name: preparedName,
+                                              role: 'PURCHASING'
+                                            })
+                                          }
+                                          alt="TTD Purchasing"
+                                          style={{ maxHeight: '42px', width: 'auto', objectFit: 'contain' }}
+                                        />
+                                      </div>
+                                      <div className="font-black text-xs uppercase underline">
+                                        {preparedName}
+                                      </div>
+                                      <div className="text-[10px] font-bold text-slate-700">Purchasing</div>
+                                      <div className="text-[9px] text-slate-500 font-mono">
+                                        Tgl: {issuedDate}
+                                      </div>
+                                    </td>
+                                    <td>
+                                      <div className="font-bold text-[10px] uppercase text-slate-500">DIREVIEW OLEH:</div>
+                                      <div className="text-xs font-bold text-slate-700">Finance Dept Head</div>
+                                      <div style={{ height: '48px', display: 'flex', alignItems: 'center', justifyContent: 'center', margin: '4px 0' }}>
+                                        <img
+                                          src={
+                                            financeDeptHeadUser?.signatureUrl ||
+                                            getSpecimenSignature(users, {
+                                              id: financeDeptHeadUser?.id,
+                                              name: reviewName,
+                                              role: 'FINANCE_DEPT_HEAD'
+                                            })
+                                          }
+                                          alt="TTD Finance Dept Head"
+                                          style={{ maxHeight: '42px', width: 'auto', objectFit: 'contain' }}
+                                        />
+                                      </div>
+                                      <div className="font-black text-xs uppercase underline">{reviewName}</div>
+                                      <div className="text-[10px] font-bold text-slate-700">Finance Dept Head</div>
+                                      <div className="text-[9px] text-slate-500 font-mono">Tgl: {issuedDate}</div>
+                                    </td>
+                                    <td>
+                                      <div className="font-bold text-[10px] uppercase text-slate-500">DISETUJUI OLEH:</div>
+                                      <div className="text-xs font-bold text-slate-700">General Manager</div>
+                                      <div style={{ height: '48px', display: 'flex', alignItems: 'center', justifyContent: 'center', margin: '4px 0' }}>
+                                        <img
+                                          src={
+                                            gmUser?.signatureUrl ||
+                                            getSpecimenSignature(users, {
+                                              id: gmUser?.id,
+                                              name: gmName,
+                                              role: 'GM'
+                                            })
+                                          }
+                                          alt="TTD General Manager"
+                                          style={{ maxHeight: '42px', width: 'auto', objectFit: 'contain' }}
+                                        />
+                                      </div>
+                                      <div className="font-black text-xs uppercase underline">{gmName}</div>
+                                      <div className="text-[10px] font-bold text-slate-700">General Manager</div>
+                                      <div className="text-[9px] text-slate-500 font-mono">Tgl: {issuedDate}</div>
+                                    </td>
+                                  </tr>
+                                </tbody>
+                              </table>
+                            );
+                          })()}
 
                           {/* LEMBAR 2: LAMPIRAN BUKTI FISIK 1 BARIS ISI 2 NOTA */}
                           <div className="break-before-page pt-6 border-t-2 border-slate-900 space-y-4">

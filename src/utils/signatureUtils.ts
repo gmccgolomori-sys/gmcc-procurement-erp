@@ -41,11 +41,14 @@ export const getSpecimenSignature = (
     const targetRole = identifier.role.trim().toUpperCase();
     const found = users.find(u => {
       const uRole = u.role.toUpperCase();
+      const uDept = (u.department || '').toLowerCase();
+      const uJob = (u.jobTitle || '').toLowerCase();
       if (uRole === targetRole) return true;
-      if (targetRole.includes('GM') && (uRole === 'GENERAL_MANAGER' || u.name.toLowerCase().includes('ari'))) return true;
-      if (targetRole.includes('ACCOUNTING') && (uRole === 'FINANCE' || uRole === 'ADMIN' || u.name.toLowerCase().includes('agus'))) return true;
-      if (targetRole.includes('PURCHASING') && (uRole === 'PURCHASING' || u.name.toLowerCase().includes('putu'))) return true;
-      if (targetRole.includes('CHEF') && (uRole === 'CHEF' || uRole === 'HEAD_DEPT' || u.name.toLowerCase().includes('chef') || u.name.toLowerCase().includes('made'))) return true;
+      if (targetRole.includes('GM') && (uRole === 'GENERAL_MANAGER' || uJob.includes('general manager') || u.name.toLowerCase().includes('ari'))) return true;
+      if (targetRole.includes('FINANCE_DEPT_HEAD') && ((uRole === 'DEPT_HEAD' && (uDept.includes('finance') || uJob.includes('finance'))) || uJob.includes('finance dept head'))) return true;
+      if ((targetRole.includes('ACCOUNTING') || targetRole.includes('FINANCE')) && (uRole === 'FINANCE' || uDept.includes('finance') || u.name.toLowerCase().includes('agus'))) return true;
+      if (targetRole.includes('PURCHASING') && (uRole === 'PURCHASING' || uDept.includes('purchasing') || u.name.toLowerCase().includes('putu'))) return true;
+      if (targetRole.includes('CHEF') && (uRole === 'CHEF' || uJob.includes('chef') || u.name.toLowerCase().includes('chef'))) return true;
       if (targetRole.includes('STOREKEEPER') && (uRole === 'STOREKEEPER' || u.name.toLowerCase().includes('gudang'))) return true;
       return false;
     });
@@ -56,13 +59,13 @@ export const getSpecimenSignature = (
   if (identifier.name?.toLowerCase().includes('ari') || identifier.role?.toUpperCase().includes('GM')) {
     return SAMPLE_SIGNATURES.ARI_GM;
   }
+  if (identifier.role?.toUpperCase().includes('PURCHASING') || identifier.name?.toLowerCase().includes('putu') || identifier.role?.toUpperCase().includes('OPERATION')) {
+    return SAMPLE_SIGNATURES.PUTU_OPERATION || SAMPLE_SIGNATURES.PURCHASING;
+  }
   if (identifier.name?.toLowerCase().includes('agus') || identifier.role?.toUpperCase().includes('ACCOUNTING') || identifier.role?.toUpperCase().includes('FINANCE')) {
     return SAMPLE_SIGNATURES.AGUS_ACCOUNTING;
   }
-  if (identifier.name?.toLowerCase().includes('putu') || identifier.role?.toUpperCase().includes('PURCHASING') || identifier.role?.toUpperCase().includes('OPERATION')) {
-    return SAMPLE_SIGNATURES.PUTU_OPERATION || SAMPLE_SIGNATURES.PURCHASING;
-  }
-  if (identifier.role?.toUpperCase().includes('CHEF') || identifier.name?.toLowerCase().includes('chef') || identifier.name?.toLowerCase().includes('made')) {
+  if (identifier.role?.toUpperCase().includes('CHEF') || identifier.name?.toLowerCase().includes('chef')) {
     return SAMPLE_SIGNATURES.CHEF;
   }
 

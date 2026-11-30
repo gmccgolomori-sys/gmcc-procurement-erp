@@ -274,15 +274,79 @@ export const PettyCashSettlementView: React.FC<PettyCashSettlementViewProps> = (
     return map;
   }, [billingFiles]);
 
-  // Cek apakah ada tanggal pada periode aktif yang sudah dibakukan ke file penagihan lain
+  // Set of GRN numbers already frozen into Berkas Tagihan Kas Kecil (prevents re-pulling moved data)
+  const billedGrnNumbersSet = useMemo(() => {
+    const set = new Set<string>();
+    (billingFiles || []).forEach(bf => {
+      (bf.items || []).forEach(it => {
+        if (it.grnNumber) set.add(it.grnNumber.trim().toUpperCase());
+      });
+    });
+    return set;
+  }, [billingFiles]);
+
+  // Dynamic COA options synchronized with Master Data COA + any COA present on items/GRNs/POs
+  const coaFilterOptions = useMemo(() => {
+    const map = new Map<string, { name: string; code?: string; glAccountCode?: string; description?: string }>();
+    (coas || []).forEach(c => {
+      if (c && c.name && c.isActive !== false) {
+        const key = c.name.trim().toLowerCase();
+        if (!map.has(key)) {
+          map.set(key, {
+            name: c.name.trim(),
+            code: c.code,
+            glAccountCode: c.glAccountCode,
+            description: c.description
+          });
+        }
+      }
+    });
+    const addExtraCoa = (rawName?: string) => {
+      const clean = (rawName || '').trim();
+      if (!clean) return;
+      const key = clean.toLowerCase();
+      if (!map.has(key)) {
+        map.set(key, { name: clean });
+      }
+    };
+    (activePeriod?.items || []).forEach(it => addExtraCoa(it.coaName));
+    (grns || []).forEach(g => {
+      addExtraCoa(g.coaName);
+      (g.items || []).forEach((it: any) => addExtraCoa(it?.coaName));
+    });
+    (pos || []).forEach(p => {
+      addExtraCoa(p.coaName);
+      (p.items || []).forEach((it: any) => addExtraCoa(it?.coaName));
+    });
+    return Array.from(map.values());
+  }, [coas, activePeriod?.items, grns, pos]);
+
+  // Cek apakah ada item transaksi pada periode aktif yang sudah dibakukan ke Berkas Penagihan lain (anti double-billing akurat per GRN/Nota)
   const activePeriodLockedDates = useMemo(() => {
-    if (!activePeriod?.items) return [];
+    if (!activePeriod?.items || activePeriod.items.length === 0) return [];
+    const billedLookup = new Map<string, string>();
+    (billingFiles || []).forEach(bf => {
+      (bf.items || []).forEach(bit => {
+        if (bit.grnNumber) {
+          billedLookup.set(`GRN:${bit.grnNumber.trim().toUpperCase()}`, bf.fileNumber);
+        }
+        const recKey = `${(bit.receiptNumber || '').trim().toUpperCase()}|${toStandardIso(bit.date)}|${Number(bit.debit || bit.amount || 0)}`;
+        if (bit.receiptNumber) {
+          billedLookup.set(`REC:${recKey}`, bf.fileNumber);
+        }
+      });
+    });
+
     const lockedList: { date: string; displayDate: string; fileNumber: string; count: number; total: number }[] = [];
-    const dateCounts: Record<string, { count: number; total: number }> = {};
+    const dateCounts: Record<string, { count: number; total: number; fileNumber: string }> = {};
     activePeriod.items.forEach(it => {
       const iso = toStandardIso(it.date);
-      if (iso && lockedDatesMap[iso]) {
-        if (!dateCounts[iso]) dateCounts[iso] = { count: 0, total: 0 };
+      const grnMatch = it.grnNumber ? billedLookup.get(`GRN:${it.grnNumber.trim().toUpperCase()}`) : undefined;
+      const recKey = `${(it.receiptNumber || '').trim().toUpperCase()}|${iso}|${Number(it.debit || it.amount || 0)}`;
+      const recMatch = it.receiptNumber ? billedLookup.get(`REC:${recKey}`) : undefined;
+      const matchedFileNo = grnMatch || recMatch;
+      if (iso && matchedFileNo) {
+        if (!dateCounts[iso]) dateCounts[iso] = { count: 0, total: 0, fileNumber: matchedFileNo };
         dateCounts[iso].count++;
         dateCounts[iso].total += (it.debit || it.amount || 0);
       }
@@ -292,14 +356,14 @@ export const PettyCashSettlementView: React.FC<PettyCashSettlementViewProps> = (
       lockedList.push({
         date: iso,
         displayDate: toDisplayDate(iso),
-        fileNumber: lockedDatesMap[iso].fileNumber,
+        fileNumber: dateCounts[iso].fileNumber,
         count: dateCounts[iso].count,
         total: dateCounts[iso].total
       });
     });
 
     return lockedList;
-  }, [activePeriod, lockedDatesMap]);
+  }, [activePeriod, billingFiles]);
 
   // Compute generator result with strict 50 juta limit and all-or-nothing date integrity
   interface GeneratorCandidate {
@@ -328,6 +392,9 @@ export const PettyCashSettlementView: React.FC<PettyCashSettlementViewProps> = (
     const rawCandidates: GeneratorCandidate[] = [];
 
     grns.forEach(g => {
+      // Skip GRNs that have already been confirmed/moved into Berkas Tagihan Kas Kecil
+      if (g.grnNumber && billedGrnNumbersSet.has(g.grnNumber.trim().toUpperCase())) return;
+
       const rawDate = g.receiptProofDate || g.receiptDate;
       const iso = toStandardIso(rawDate);
       if (!iso) return;
@@ -335,12 +402,19 @@ export const PettyCashSettlementView: React.FC<PettyCashSettlementViewProps> = (
       // Filter by Date Range
       if (iso < genStartDate || iso > genEndDate) return;
 
-      // Filter by COA
-      const itemCoa = g.coaName || 'BPP';
-      if (genCoa !== 'ALL' && itemCoa.toLowerCase() !== genCoa.toLowerCase()) return;
+      const poRef = pos.find(p => p.id === g.poId || p.poNumber === g.poNumber);
+
+      // Filter by COA (supports all Master COAs including newly created ones)
+      const itemCoa = (
+        g.coaName ||
+        poRef?.coaName ||
+        (g.items?.[0] as any)?.coaName ||
+        (poRef?.items?.[0] as any)?.coaName ||
+        'BPP'
+      ).trim();
+      if (genCoa !== 'ALL' && itemCoa.toLowerCase() !== genCoa.trim().toLowerCase()) return;
 
       // Filter by Cost Center
-      const poRef = pos.find(p => p.id === g.poId || p.poNumber === g.poNumber);
       const itemCc = g.costCenterName || poRef?.costCenterName || 'F&B Culinary Central Kitchen';
       if (genCostCenter !== 'ALL' && itemCc.toLowerCase() !== genCostCenter.toLowerCase()) return;
 
@@ -363,27 +437,30 @@ export const PettyCashSettlementView: React.FC<PettyCashSettlementViewProps> = (
         )
       );
 
-      // GL mapping based on COA
-      let glCode = '732-001';
-      let glName = 'Operasional GMCC';
-      if (itemCoa === 'BPP') {
-        glCode = '732-001';
-        glName = 'Kitchen & Operational Procurement (BPP)';
-      } else if (itemCoa === 'NON BPP') {
-        glCode = '732-002';
-        glName = 'Direct Non-BPP Field Expenses';
-      } else if (itemCoa === 'Transport') {
-        glCode = '741-001';
-        glName = 'Transportation & Fleet Fuel';
-      } else if (itemCoa === 'Event Cost') {
-        glCode = '752-001';
-        glName = 'MICE Direct Event Costs';
-      } else if (itemCoa === 'Rental Equipment Event') {
-        glCode = '752-002';
-        glName = 'MICE AV & Equipment Rental';
-      } else if (itemCoa === 'Meal Employee') {
-        glCode = '761-001';
-        glName = 'Staff Meals & Overtime Consumption';
+      // Dynamic GL mapping from Master COA first, with built-in defaults
+      const matchedMasterCoa = (coas || []).find(c => c.name.trim().toLowerCase() === itemCoa.toLowerCase());
+      let glCode = matchedMasterCoa?.glAccountCode || '732-001';
+      let glName = matchedMasterCoa?.description || matchedMasterCoa?.name || 'Operasional GMCC';
+      if (!matchedMasterCoa) {
+        if (itemCoa === 'BPP') {
+          glCode = '732-001';
+          glName = 'Kitchen & Operational Procurement (BPP)';
+        } else if (itemCoa === 'NON BPP') {
+          glCode = '732-002';
+          glName = 'Direct Non-BPP Field Expenses';
+        } else if (itemCoa === 'Transport') {
+          glCode = '741-001';
+          glName = 'Transportation & Fleet Fuel';
+        } else if (itemCoa === 'Event Cost') {
+          glCode = '752-001';
+          glName = 'MICE Direct Event Costs';
+        } else if (itemCoa === 'Rental Equipment Event') {
+          glCode = '752-002';
+          glName = 'MICE AV & Equipment Rental';
+        } else if (itemCoa === 'Meal Employee') {
+          glCode = '761-001';
+          glName = 'Staff Meals & Overtime Consumption';
+        }
       }
 
       rawCandidates.push({
@@ -431,21 +508,7 @@ export const PettyCashSettlementView: React.FC<PettyCashSettlementViewProps> = (
       const itemsOnDate = byDate[d];
       const sumOnDate = itemsOnDate.reduce((sum, it) => sum + it.amount, 0);
 
-      // Check 1: Proteksi Anti-Double Billing (Tanggal sudah dibakukan di file penagihan lain)
-      if (lockedDatesMap[d]) {
-        const locked = lockedDatesMap[d];
-        lockedDateBlocks.push({
-          date: d,
-          displayDate: toDisplayDate(d),
-          totalAmount: sumOnDate,
-          count: itemsOnDate.length,
-          fileNumber: locked.fileNumber,
-          reason: `Tanggal ${toDisplayDate(d)} (${itemsOnDate.length} transaksi = ${formatRupiah(sumOnDate)}) TELAH DIBAKUKAN ke dalam File Penagihan ${locked.fileNumber}. Tanggal ini TIDAK DAPAT ditarik kembali demi mencegah penagihan ganda (double billing)!`
-        });
-        return; // Lewati tanggal yang sudah dibakukan!
-      }
-
-      // Check 2: Rule Max 50jt & all-or-nothing per date
+      // Check 1: Rule Max 50jt & all-or-nothing per date (GRNs already billed were excluded above)
       if (runningTotal + sumOnDate <= genMaxLimit) {
         itemsOnDate.forEach(it => acceptedCandidates.push(it));
         runningTotal += sumOnDate;
@@ -470,7 +533,7 @@ export const PettyCashSettlementView: React.FC<PettyCashSettlementViewProps> = (
       remainingQuota: Math.max(0, genMaxLimit - runningTotal),
       quotaPercentage: Math.min(100, Math.round((runningTotal / genMaxLimit) * 100))
     };
-  }, [grns, pos, genStartDate, genEndDate, genCoa, genCostCenter, genMaxLimit, lockedDatesMap]);
+  }, [grns, pos, coas, genStartDate, genEndDate, genCoa, genCostCenter, genMaxLimit, billedGrnNumbersSet]);
 
   // Simpan No. Invoice ITDC langsung pada periode Settlement aktif (dan tag semua item di dalamnya)
   const handleSavePeriodItdcInvoiceNumber = (e?: React.FormEvent) => {
@@ -549,7 +612,11 @@ export const PettyCashSettlementView: React.FC<PettyCashSettlementViewProps> = (
       }))
     );
 
-    const creatorStamp = activePeriod.createdBy || buildCreatorStamp();
+    const issuedDateStr = sanitizeDateString(new Date().toLocaleDateString('id-ID'));
+    const creatorStamp = {
+      ...(activePeriod.createdBy || buildCreatorStamp()),
+      date: issuedDateStr
+    };
 
     const newFile: PettyCashBillingFile = {
       id: `billing-${Date.now()}`,
@@ -565,9 +632,9 @@ export const PettyCashSettlementView: React.FC<PettyCashSettlementViewProps> = (
       itemCount: taggedItems.length,
       confirmedAt: new Date().toISOString(),
       confirmedBy: {
-        name: currentUser.name || currentUser.username || 'Agus Setiabudi',
+        name: currentUser.name || currentUser.username || 'Purchasing GMCC',
         role: currentUser.role,
-        jobTitle: currentUser.jobTitle || 'Chief Accounting'
+        jobTitle: currentUser.jobTitle || 'Purchasing'
       },
       createdBy: creatorStamp,
       billingStatus: 'SIAP_DITAGIHKAN',
@@ -576,19 +643,38 @@ export const PettyCashSettlementView: React.FC<PettyCashSettlementViewProps> = (
 
     onSaveBillingFile?.(newFile);
 
-    // Update active period notes & ITDC invoice number
-    const updatedPeriod: PettyCashSettlementPeriod = {
+    // Setelah dikonfirmasi & dipindahkan ke Berkas Tagihan Kas Kecil, kosongkan data kerja Petty Cash Settlement agar siap untuk penarikan data selanjutnya
+    const clearedPeriod: PettyCashSettlementPeriod = {
       ...activePeriod,
-      itdcInvoiceNumber: trimmedItdcInv,
-      items: taggedItems,
-      createdBy: creatorStamp,
-      status: 'VERIFIED',
-      notes: `${activePeriod.notes || ''} | [DIBUKUKAN KE ${fileNo} | ITDC: ${trimmedItdcInv}]`
+      itdcInvoiceNumber: '',
+      items: [],
+      totalDebit: 0,
+      totalKredit: 0,
+      coaFilter: 'ALL',
+      costCenterFilter: 'ALL',
+      skippedDatesNote: undefined,
+      createdBy: undefined,
+      preparedBy: {
+        name: financeDeptHeadInfo.name,
+        title: 'Finance Dept Head',
+        date: issuedDateStr,
+        signatureUrl: preparedBySignatureUrl
+      },
+      approvedBy: {
+        name: gmInfo.name,
+        title: 'General Manager',
+        date: issuedDateStr,
+        signatureUrl: approvedBySignatureUrl
+      },
+      status: 'DRAFT',
+      notes: `Siap untuk penarikan data selanjutnya (Berkas sebelumnya ${fileNo} | ITDC: ${trimmedItdcInv} telah dipindahkan ke Berkas Tagihan Kas Kecil).`
     };
-    onSavePeriod(updatedPeriod);
+    onSavePeriod(clearedPeriod);
+    resetTableFilters();
+    setConfirmItdcInvoiceNumber('');
     setShowConfirmBillingModal(false);
 
-    showStatusBanner('success', `Data kas kecil periode ${activePeriodDisplayLabel} (${formatRupiah(totalDebit)}) berhasil DIBAKUKAN menjadi Berkas Penagihan Resmi: ${fileNo} (No. Invoice ITDC: ${trimmedItdcInv}).`);
+    showStatusBanner('success', `Berkas ${fileNo} (No. Invoice ITDC: ${trimmedItdcInv}, ${formatRupiah(totalDebit)}) berhasil dibakukan dan dipindahkan ke Berkas Tagihan Kas Kecil. Daftar Petty Cash Settlement kini kosong dan siap untuk penarikan data selanjutnya.`);
   };
 
   // New Expense Form State
@@ -632,10 +718,27 @@ export const PettyCashSettlementView: React.FC<PettyCashSettlementViewProps> = (
       
       const matchDept = selectedDepartment === 'ALL' || it.department === selectedDepartment;
       
-      const matchCoa = selectedCoaFilter === 'ALL' || 
-        (it.coaName && it.coaName.toLowerCase() === selectedCoaFilter.toLowerCase()) ||
-        (selectedCoaFilter === 'BPP' && (it.coaName === 'BPP' || it.glAccountCode === '732-001')) ||
-        (selectedCoaFilter === 'NON BPP' && (it.coaName === 'NON BPP' || it.glAccountCode === '622-022' || it.glAccountCode === '732-002'));
+      const selectedCoaTarget = selectedCoaFilter.trim().toLowerCase();
+      const matchedSelectedMasterCoa = selectedCoaFilter !== 'ALL'
+        ? (coas || []).find(c => c.name.trim().toLowerCase() === selectedCoaTarget)
+        : undefined;
+      const linkedGrn = it.grnNumber ? grns.find(g => g.grnNumber === it.grnNumber) : undefined;
+      const linkedPo = it.poNumber ? pos.find(p => p.poNumber === it.poNumber) : undefined;
+      const effectiveItemCoa = (
+        it.coaName ||
+        linkedGrn?.coaName ||
+        linkedPo?.coaName ||
+        (linkedGrn?.items?.[0] as any)?.coaName ||
+        (linkedPo?.items?.[0] as any)?.coaName ||
+        ''
+      ).trim().toLowerCase();
+
+      const matchCoa = selectedCoaFilter === 'ALL' ||
+        (effectiveItemCoa !== '' && effectiveItemCoa === selectedCoaTarget) ||
+        (it.glAccountName && it.glAccountName.toLowerCase().includes(selectedCoaTarget)) ||
+        (matchedSelectedMasterCoa?.glAccountCode && !effectiveItemCoa && it.glAccountCode === matchedSelectedMasterCoa.glAccountCode) ||
+        (selectedCoaFilter === 'BPP' && (effectiveItemCoa === 'bpp' || (!effectiveItemCoa && it.glAccountCode === '732-001'))) ||
+        (selectedCoaFilter === 'NON BPP' && (effectiveItemCoa === 'non bpp' || (!effectiveItemCoa && (it.glAccountCode === '622-022' || it.glAccountCode === '732-002'))));
 
       // Date parsing for preset (1-15, 16-31), month, and year
       const iso = toStandardIso(it.date);
@@ -706,7 +809,10 @@ export const PettyCashSettlementView: React.FC<PettyCashSettlementViewProps> = (
     filterStartDate,
     filterEndDate,
     selectedMonthFilter, 
-    selectedYearFilter, 
+    selectedYearFilter,
+    coas,
+    grns,
+    pos,
     sortOption
   ]);
 
@@ -822,6 +928,35 @@ export const PettyCashSettlementView: React.FC<PettyCashSettlementViewProps> = (
   }, [selectedDateFilterPreset, selectedMonthFilter, selectedYearFilter, filterStartDate, filterEndDate, activePeriodDisplayLabel, activePeriod.periodName]);
 
   // Specimen signatures linked with Admin User Management (Creator, Prepared By, Approved By)
+  // Tanggal terbit file kas kecil (semua 3 kolom tanda tangan mengikuti tanggal terbit file ini)
+  const fileIssuedDate = useMemo(() => {
+    const rawDate = activePeriod.createdBy?.date || new Date().toLocaleDateString('id-ID');
+    return sanitizeDateString(rawDate) || sanitizeDateString(new Date().toLocaleDateString('id-ID'));
+  }, [activePeriod.createdBy?.date]);
+
+  const purchasingUser = useMemo(() => {
+    return (
+      users.find(u => u.role === 'PURCHASING') ||
+      users.find(u => (u.department || '').toLowerCase().includes('purchasing')) ||
+      (currentUser.role === 'PURCHASING' ? currentUser : undefined)
+    );
+  }, [users, currentUser]);
+
+  const financeDeptHeadUser = useMemo(() => {
+    return (
+      users.find(u => u.role === 'DEPT_HEAD' && ((u.department || '').toLowerCase().includes('finance') || (u.jobTitle || '').toLowerCase().includes('finance'))) ||
+      users.find(u => (u.jobTitle || '').toLowerCase().includes('finance dept head') || (u.jobTitle || '').toLowerCase().includes('head of finance')) ||
+      users.find(u => (u.department || '').toLowerCase().includes('finance') && u.role !== 'REQUESTOR')
+    );
+  }, [users]);
+
+  const gmUser = useMemo(() => {
+    return (
+      users.find(u => u.role === 'GM') ||
+      users.find(u => (u.jobTitle || '').toLowerCase().includes('general manager'))
+    );
+  }, [users]);
+
   const buildCreatorStamp = () => {
     const resolvedSig = getSpecimenSignature(
       users,
@@ -829,35 +964,37 @@ export const PettyCashSettlementView: React.FC<PettyCashSettlementViewProps> = (
         id: currentUser.id,
         name: currentUser.name,
         username: currentUser.username,
-        role: currentUser.role
+        role: currentUser.role === 'PURCHASING' ? 'PURCHASING' : currentUser.role
       },
-      currentUser.signatureUrl
+      currentUser.signatureUrl || SAMPLE_SIGNATURES.PURCHASING
     );
     return {
-      name: currentUser.name || currentUser.username || 'Admin Purchasing',
-      title: currentUser.jobTitle || currentUser.department || 'Creator / Admin',
+      name: currentUser.name || currentUser.username || purchasingUser?.name || 'Staf Purchasing',
+      title: 'Purchasing',
       date: sanitizeDateString(new Date().toLocaleDateString('id-ID')),
-      signatureUrl: resolvedSig || currentUser.signatureUrl,
+      signatureUrl: resolvedSig || currentUser.signatureUrl || SAMPLE_SIGNATURES.PURCHASING,
       userId: currentUser.id
     };
   };
 
+  // Kolom 1 (Kiri): Dipersiapkan Oleh Purchasing
   const creatorInfo = useMemo(() => {
     if (activePeriod.createdBy?.name) {
       return {
         name: activePeriod.createdBy.name,
-        title: activePeriod.createdBy.title || 'Creator / Admin',
-        date: sanitizeDateString(activePeriod.createdBy.date || new Date().toLocaleDateString('id-ID')),
+        title: 'Purchasing',
+        date: fileIssuedDate,
         userId: activePeriod.createdBy.userId
       };
     }
+    const baseUser = purchasingUser || currentUser;
     return {
-      name: currentUser.name || currentUser.username || 'Admin Purchasing',
-      title: currentUser.jobTitle || currentUser.department || 'Creator / Admin',
-      date: sanitizeDateString(new Date().toLocaleDateString('id-ID')),
-      userId: currentUser.id
+      name: baseUser?.name || baseUser?.username || 'Purchasing GMCC',
+      title: 'Purchasing',
+      date: fileIssuedDate,
+      userId: baseUser?.id
     };
-  }, [activePeriod.createdBy, currentUser]);
+  }, [activePeriod.createdBy, purchasingUser, currentUser, fileIssuedDate]);
 
   const creatorSignatureUrl = useMemo(() => {
     return (
@@ -865,15 +1002,15 @@ export const PettyCashSettlementView: React.FC<PettyCashSettlementViewProps> = (
       getSpecimenSignature(
         users,
         {
-          id: activePeriod.createdBy?.userId || currentUser.id,
+          id: activePeriod.createdBy?.userId || purchasingUser?.id || currentUser.id,
           name: creatorInfo.name,
-          username: currentUser.username,
-          role: currentUser.role
+          username: purchasingUser?.username || currentUser.username,
+          role: 'PURCHASING'
         },
-        currentUser.signatureUrl || SAMPLE_SIGNATURES.PURCHASING
+        purchasingUser?.signatureUrl || currentUser.signatureUrl || SAMPLE_SIGNATURES.PURCHASING
       )
     );
-  }, [activePeriod.createdBy, creatorInfo.name, currentUser, users]);
+  }, [activePeriod.createdBy, creatorInfo.name, purchasingUser, currentUser, users]);
 
   const handleSignAsCreator = () => {
     if (!activePeriod) return;
@@ -883,7 +1020,7 @@ export const PettyCashSettlementView: React.FC<PettyCashSettlementViewProps> = (
       createdBy: stamp
     };
     onSavePeriod(updatedPeriod);
-    showStatusBanner('success', `Sign Creator berhasil ditandatangani & disimpan atas nama ${stamp.name} (${stamp.title}).`);
+    showStatusBanner('success', `Tanda tangan Purchasing berhasil diperbarui atas nama ${stamp.name} (Tanggal Terbit: ${stamp.date}).`);
   };
 
   const getItemProofSrc = (item: Pick<ExpenseReceiptProof, 'proofImageUrl' | 'vendorName' | 'receiptNumber' | 'date' | 'amount' | 'description'>) =>
@@ -897,23 +1034,61 @@ export const PettyCashSettlementView: React.FC<PettyCashSettlementViewProps> = (
       )
     );
 
+  // Kolom 2 (Tengah): Direview Oleh Finance Dept Head
+  const financeDeptHeadInfo = useMemo(() => {
+    const resolvedName = financeDeptHeadUser?.name || 'I Made Arya Dwi Semara Putra';
+    return {
+      name: resolvedName,
+      title: 'Finance Dept Head',
+      date: fileIssuedDate,
+      userId: financeDeptHeadUser?.id
+    };
+  }, [financeDeptHeadUser, fileIssuedDate]);
+
   const preparedBySignatureUrl = useMemo(() => {
-    return activePeriod.preparedBy?.signatureUrl || getSpecimenSignature(
-      users,
-      { name: activePeriod.preparedBy?.name || 'Agus Setiabudi', role: 'ACCOUNTING' },
-      SAMPLE_SIGNATURES.AGUS_ACCOUNTING
+    return (
+      financeDeptHeadUser?.signatureUrl ||
+      getSpecimenSignature(
+        users,
+        {
+          id: financeDeptHeadUser?.id,
+          name: financeDeptHeadInfo.name,
+          username: financeDeptHeadUser?.username,
+          role: 'FINANCE_DEPT_HEAD'
+        },
+        SAMPLE_SIGNATURES.AGUS_ACCOUNTING
+      )
     );
-  }, [activePeriod.preparedBy, users]);
+  }, [financeDeptHeadUser, financeDeptHeadInfo.name, users]);
+
+  // Kolom 3 (Kanan): Disetujui Oleh General Manager
+  const gmInfo = useMemo(() => {
+    return {
+      name: gmUser?.name || activePeriod.approvedBy?.name || 'Ari Soplanit',
+      title: 'General Manager',
+      date: fileIssuedDate,
+      userId: gmUser?.id
+    };
+  }, [gmUser, activePeriod.approvedBy?.name, fileIssuedDate]);
 
   const approvedBySignatureUrl = useMemo(() => {
-    return activePeriod.approvedBy?.signatureUrl || getSpecimenSignature(
-      users,
-      { name: activePeriod.approvedBy?.name || 'Ari Soplanit', role: 'GM' },
-      SAMPLE_SIGNATURES.ARI_GM
+    return (
+      gmUser?.signatureUrl ||
+      activePeriod.approvedBy?.signatureUrl ||
+      getSpecimenSignature(
+        users,
+        {
+          id: gmUser?.id,
+          name: gmInfo.name,
+          username: gmUser?.username,
+          role: 'GM'
+        },
+        SAMPLE_SIGNATURES.ARI_GM
+      )
     );
-  }, [activePeriod.approvedBy, users]);
+  }, [gmUser, gmInfo.name, activePeriod.approvedBy, users]);
 
-  // Recalculate totals
+  // Recalculate totals (active period & filtered view)
   const totalDebit = useMemo(() => {
     return (activePeriod?.items || []).reduce((acc, curr) => acc + (Number(curr.debit) || 0), 0);
   }, [activePeriod]);
@@ -921,6 +1096,14 @@ export const PettyCashSettlementView: React.FC<PettyCashSettlementViewProps> = (
   const totalKredit = useMemo(() => {
     return (activePeriod?.items || []).reduce((acc, curr) => acc + (Number(curr.kredit) || 0), 0);
   }, [activePeriod]);
+
+  const filteredTotalDebit = useMemo(() => {
+    return filteredItems.reduce((acc, curr) => acc + (Number(curr.debit) || 0), 0);
+  }, [filteredItems]);
+
+  const filteredTotalKredit = useMemo(() => {
+    return filteredItems.reduce((acc, curr) => acc + (Number(curr.kredit) || 0), 0);
+  }, [filteredItems]);
 
   // Items to print in the appendix (respecting selected printScope)
   const itemsToPrint = useMemo(() => {
@@ -1130,16 +1313,18 @@ export const PettyCashSettlementView: React.FC<PettyCashSettlementViewProps> = (
   const handleOpenPullModal = () => {
     if (!activePeriod) return;
 
-    // Look for GRNs that have received status, audited invoices, and have NOT been pulled yet
+    // Look for GRNs that have received status, audited invoices, and have NOT been pulled or billed yet
     const unpulledEligibleGrns = grns.filter(g => {
       if (g.totalInvoiceAudited <= 0) return false;
+      const grnKey = (g.grnNumber || '').trim().toUpperCase();
+      if (grnKey && billedGrnNumbersSet.has(grnKey)) return false;
       const alreadyInActive = (activePeriod?.items || []).some(it => it.grnNumber === g.grnNumber);
       const alreadyInAny = (periods || []).some(p => (p.items || []).some(it => it.grnNumber === g.grnNumber));
       return !alreadyInActive && !alreadyInAny;
     });
 
     if (unpulledEligibleGrns.length === 0) {
-      showStatusBanner('info', 'Semua data Penerimaan Barang (GRN) berbukti nota telah berhasil ditarik ke dalam kas kecil. Tidak ada data baru yang belum ditarik.');
+      showStatusBanner('info', 'Semua data Penerimaan Barang (GRN) berbukti nota telah ditarik atau sudah masuk ke Berkas Tagihan Kas Kecil. Tidak ada data baru yang belum ditarik.');
       return;
     }
 
@@ -1149,26 +1334,39 @@ export const PettyCashSettlementView: React.FC<PettyCashSettlementViewProps> = (
 
     unpulledEligibleGrns.forEach(grn => {
       const poRef = pos.find(p => p.id === grn.poId || p.poNumber === grn.poNumber);
+      const resolvedCoaName = (
+        grn.coaName ||
+        poRef?.coaName ||
+        (grn.items?.[0] as any)?.coaName ||
+        (poRef?.items?.[0] as any)?.coaName ||
+        ''
+      ).trim();
+      const matchedMasterCoa = resolvedCoaName
+        ? (coas || []).find(c => c.name.trim().toLowerCase() === resolvedCoaName.toLowerCase())
+        : undefined;
+
       const isFood = poRef?.department?.toLowerCase().includes('food') || grn.items.some(it => it.itemName.toLowerCase().includes('ayam') || it.itemName.toLowerCase().includes('salmon') || it.itemName.toLowerCase().includes('beras'));
       const isEng = poRef?.department?.toLowerCase().includes('engin') || grn.items.some(it => it.itemName.toLowerCase().includes('lampu') || it.itemName.toLowerCase().includes('cat'));
       const isHk = poRef?.department?.toLowerCase().includes('house') || grn.items.some(it => it.itemName.toLowerCase().includes('linen') || it.itemName.toLowerCase().includes('sabun'));
 
-      let glCode = '732-001';
-      let glName = 'Kitchen Operating Expense';
-      let dept = 'Kitchen';
+      let glCode = matchedMasterCoa?.glAccountCode || '732-001';
+      let glName = matchedMasterCoa?.description || matchedMasterCoa?.name || 'Kitchen Operating Expense';
+      let dept = poRef?.department || 'Kitchen';
 
-      if (isEng) {
-        glCode = '210-003';
-        glName = 'Repairs & Maintenance Engineering';
-        dept = 'Engineering';
-      } else if (isHk) {
-        glCode = '702-003';
-        glName = 'Housekeeping & Laundry Supplies';
-        dept = 'HK';
-      } else if (!isFood) {
-        glCode = '622-022';
-        glName = 'General & Administration / ATK';
-        dept = 'ATK';
+      if (!matchedMasterCoa) {
+        if (isEng) {
+          glCode = '210-003';
+          glName = 'Repairs & Maintenance Engineering';
+          dept = 'Engineering';
+        } else if (isHk) {
+          glCode = '702-003';
+          glName = 'Housekeeping & Laundry Supplies';
+          dept = 'HK';
+        } else if (!isFood) {
+          glCode = '622-022';
+          glName = 'General & Administration / ATK';
+          dept = 'ATK';
+        }
       }
 
       initialGlMap[grn.id] = {
@@ -1198,6 +1396,14 @@ export const PettyCashSettlementView: React.FC<PettyCashSettlementViewProps> = (
     selectedGrns.forEach((grn, idx) => {
       const alreadyPulled = newItems.some(it => it.grnNumber === grn.grnNumber);
       if (!alreadyPulled) {
+        const poRef = pos.find(p => p.id === grn.poId || p.poNumber === grn.poNumber);
+        const resolvedCoaName = (
+          grn.coaName ||
+          poRef?.coaName ||
+          (grn.items?.[0] as any)?.coaName ||
+          (poRef?.items?.[0] as any)?.coaName ||
+          'BPP'
+        ).trim();
         const rawPullDate = grn.receiptProofDate || grn.receiptDate.split(' ')[0] || new Date().toLocaleDateString('id-ID');
         const itemDate = toDisplayDate(toStandardIso(rawPullDate)) || sanitizeDateString(rawPullDate);
         const glInfo = pullGlAssignments[grn.id] || {
@@ -1225,8 +1431,8 @@ export const PettyCashSettlementView: React.FC<PettyCashSettlementViewProps> = (
           date: itemDate,
           vendorName: grn.vendorName,
           department: glInfo.department,
-          coaName: grn.coaName,
-          costCenterName: grn.costCenterName,
+          coaName: resolvedCoaName,
+          costCenterName: grn.costCenterName || poRef?.costCenterName,
           glAccountCode: glInfo.glCode,
           glAccountName: glInfo.glName,
           description: descText,
@@ -1327,18 +1533,18 @@ export const PettyCashSettlementView: React.FC<PettyCashSettlementViewProps> = (
       skippedDatesNote: generatorResult.skippedDateBlocks.length > 0 
         ? `${generatorResult.skippedDateBlocks.length} tanggal dilewati demi menjaga keutuhan data & batas Rp 50 jt`
         : undefined,
-      createdBy: activePeriod.createdBy || buildCreatorStamp(),
+      createdBy: { ...(activePeriod.createdBy || buildCreatorStamp()), date: todayStr },
       preparedBy: {
-        name: activePeriod.preparedBy?.name || 'Agus Setiabudi',
-        title: activePeriod.preparedBy?.title || 'Chief Accounting',
+        name: financeDeptHeadInfo.name,
+        title: 'Finance Dept Head',
         date: todayStr,
-        signatureUrl: activePeriod.preparedBy?.signatureUrl || preparedBySignatureUrl
+        signatureUrl: preparedBySignatureUrl
       },
       approvedBy: {
-        name: activePeriod.approvedBy?.name || 'Ari Soplanit',
-        title: activePeriod.approvedBy?.title || 'General Manager',
+        name: gmInfo.name,
+        title: 'General Manager',
         date: todayStr,
-        signatureUrl: activePeriod.approvedBy?.signatureUrl || approvedBySignatureUrl
+        signatureUrl: approvedBySignatureUrl
       },
       checkedBy: undefined
     };
@@ -1407,15 +1613,15 @@ export const PettyCashSettlementView: React.FC<PettyCashSettlementViewProps> = (
       coaFilter: genCoa,
       costCenterFilter: genCostCenter,
       maxLimit: genMaxLimit,
-      createdBy: buildCreatorStamp(),
+      createdBy: { ...buildCreatorStamp(), date: todayStr },
       preparedBy: {
-        name: 'Agus Setiabudi',
-        title: 'Chief Accounting',
+        name: financeDeptHeadInfo.name,
+        title: 'Finance Dept Head',
         date: todayStr,
         signatureUrl: preparedBySignatureUrl
       },
       approvedBy: {
-        name: 'Ari Soplanit',
+        name: gmInfo.name,
         title: 'General Manager',
         date: todayStr,
         signatureUrl: approvedBySignatureUrl
@@ -1736,7 +1942,7 @@ export const PettyCashSettlementView: React.FC<PettyCashSettlementViewProps> = (
             <span>Otorisasi Resmi GMCC</span>
           </div>
           <div className="text-[10px] text-slate-400 mt-0.5">
-            Creator, Chief Accounting &amp; General Manager
+            Purchasing, Finance Dept Head &amp; General Manager
           </div>
         </div>
       </div>
@@ -1800,13 +2006,12 @@ export const PettyCashSettlementView: React.FC<PettyCashSettlementViewProps> = (
               onChange={(e) => setSelectedCoaFilter(e.target.value)}
               className="w-full px-2.5 py-1.5 rounded-xl bg-slate-800 border border-slate-700 text-white text-xs font-semibold focus:outline-none focus:border-cyan-500"
             >
-              <option value="ALL">Semua Akun COA</option>
-              <option value="BPP">COA: BPP (Kitchen &amp; Bahan Pokok)</option>
-              <option value="NON BPP">COA: NON BPP (Operasional &amp; ATK)</option>
-              <option value="Transport">COA: Transport (BBM &amp; Armada)</option>
-              <option value="Event Cost">COA: Event Cost (MICE)</option>
-              <option value="Rental Equipment Event">COA: Rental Equipment Event</option>
-              <option value="Meal Employee">COA: Meal Employee (Konsumsi)</option>
+              <option value="ALL">Semua Akun COA ({coaFilterOptions.length} COA)</option>
+              {coaFilterOptions.map((c) => (
+                <option key={c.name} value={c.name}>
+                  COA: {c.name}{c.glAccountCode ? ` (${c.glAccountCode})` : ''}
+                </option>
+              ))}
             </select>
           </div>
 
@@ -1954,7 +2159,7 @@ export const PettyCashSettlementView: React.FC<PettyCashSettlementViewProps> = (
               <span className="text-slate-600 hidden sm:inline">•</span>
               <span>Departemen: <strong className="text-slate-200">{selectedDepartment === 'ALL' ? 'Semua Departemen' : selectedDepartment}</strong></span>
               <span className="text-slate-600 hidden sm:inline">•</span>
-              <span>Total Item: <strong className="text-cyan-300">{filteredItems.length} Baris ({formatRupiah(totalDebit)})</strong></span>
+              <span>Total Item: <strong className="text-cyan-300">{filteredItems.length} Baris ({formatRupiah(filteredTotalDebit)})</strong></span>
             </div>
           </div>
 
@@ -2216,10 +2421,10 @@ export const PettyCashSettlementView: React.FC<PettyCashSettlementViewProps> = (
                   TOTAL KESELURUHAN ({activePeriodDisplayLabel}):
                 </td>
                 <td className="px-3 py-3 text-right font-mono font-black text-amber-300 text-sm">
-                  {formatRupiah(totalDebit)}
+                  {formatRupiah(filteredTotalDebit)}
                 </td>
                 <td className="px-3 py-3 text-right font-mono font-black text-cyan-300 text-sm">
-                  {formatRupiah(totalKredit)}
+                  {formatRupiah(filteredTotalKredit)}
                 </td>
                 <td colSpan={2} className="px-3 py-3 text-center text-[10px] text-emerald-400 font-bold">
                   ✓ BALANCE / SEIMBANG
@@ -2229,18 +2434,18 @@ export const PettyCashSettlementView: React.FC<PettyCashSettlementViewProps> = (
           </table>
         </div>
 
-        {/* LEMBAR PENGESAHAN & OTORISASI (CREATOR, CHIEF ACCOUNTING & GENERAL MANAGER DENGAN TANDA TANGAN DIGITAL) */}
+        {/* LEMBAR PENGESAHAN & OTORISASI (KIRI → KANAN: DIPERSIAPKAN PURCHASING, DIREVIEW FINANCE DEPT HEAD, DISETUJUI GM) */}
         <div className="p-6 bg-slate-950/70 border-t border-slate-800">
           <div className="text-center text-[11px] font-bold text-slate-400 uppercase tracking-widest mb-4">
             Lembar Pengesahan &amp; Otorisasi Pertanggungjawaban Kas Kecil GMCC (Tanda Tangan Digital Resmi)
           </div>
 
           <div className="grid grid-cols-1 md:grid-cols-3 gap-5 max-w-5xl mx-auto">
-            {/* 1. DIBUAT OLEH (CREATOR) */}
+            {/* 1. DIPERSIAPKAN OLEH: PURCHASING */}
             <div className="p-5 rounded-2xl bg-slate-900/90 border border-emerald-500/30 text-center flex flex-col justify-between shadow-lg">
               <div>
-                <div className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">Dibuat Oleh (Creator):</div>
-                <div className="text-sm font-bold text-emerald-400 mt-0.5">{creatorInfo.title}</div>
+                <div className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">Dipersiapkan Oleh:</div>
+                <div className="text-sm font-bold text-emerald-400 mt-0.5">Purchasing</div>
               </div>
 
               <div className="py-2.5 my-2 flex flex-col items-center justify-center border-y border-dashed border-slate-800/80">
@@ -2248,7 +2453,7 @@ export const PettyCashSettlementView: React.FC<PettyCashSettlementViewProps> = (
                   {creatorSignatureUrl ? (
                     <img
                       src={creatorSignatureUrl}
-                      alt={`Tanda Tangan Creator ${creatorInfo.name}`}
+                      alt={`Tanda Tangan Purchasing ${creatorInfo.name}`}
                       className="max-h-12 w-auto object-contain filter invert contrast-125"
                     />
                   ) : (
@@ -2257,15 +2462,15 @@ export const PettyCashSettlementView: React.FC<PettyCashSettlementViewProps> = (
                 </div>
                 <span className="px-3 py-1 rounded-full text-[9px] font-black uppercase tracking-wider bg-emerald-500/10 text-emerald-300 border border-emerald-500/20 flex items-center gap-1.5 mt-1">
                   <PenTool className="w-3 h-3 text-emerald-400" />
-                  <span>{activePeriod.createdBy ? 'Ditandatangani Creator' : 'Siap Sign Creator'}</span>
+                  <span>{activePeriod.createdBy ? 'Dipersiapkan Purchasing' : 'Siap Sign Purchasing'}</span>
                 </span>
                 <button
                   type="button"
                   onClick={handleSignAsCreator}
                   className="mt-2 px-3 py-1 rounded-lg bg-emerald-600/20 hover:bg-emerald-600/35 text-emerald-300 border border-emerald-500/40 text-[10px] font-bold transition-colors"
-                  title="Tanda tangani / perbarui Sign Creator dengan akun login saat ini"
+                  title="Tanda tangani / perbarui tanda tangan Purchasing dengan akun login saat ini"
                 >
-                  {activePeriod.createdBy ? 'Perbarui Sign Creator' : 'Tanda Tangani (Sign Creator)'}
+                  {activePeriod.createdBy ? 'Perbarui Sign Purchasing' : 'Tanda Tangani (Sign Purchasing)'}
                 </button>
               </div>
 
@@ -2274,44 +2479,44 @@ export const PettyCashSettlementView: React.FC<PettyCashSettlementViewProps> = (
                   {creatorInfo.name}
                 </div>
                 <div className="text-[10px] text-slate-400 mt-1 font-mono">
-                  Tanggal Pembuatan: {creatorInfo.date}
+                  Tanggal Terbit: {fileIssuedDate}
                 </div>
               </div>
             </div>
 
-            {/* 2. DIPERSIAPKAN OLEH */}
+            {/* 2. DIREVIEW OLEH: FINANCE DEPT HEAD */}
             <div className="p-5 rounded-2xl bg-slate-900/90 border border-slate-800 text-center flex flex-col justify-between shadow-lg">
               <div>
-                <div className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">Dipersiapkan Oleh:</div>
-                <div className="text-sm font-bold text-cyan-400 mt-0.5">Chief Accounting</div>
+                <div className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">Direview Oleh:</div>
+                <div className="text-sm font-bold text-cyan-400 mt-0.5">Finance Dept Head</div>
               </div>
 
               <div className="py-2.5 my-2 flex flex-col items-center justify-center border-y border-dashed border-slate-800/80">
                 <div className="h-14 flex items-center justify-center">
                   <img
                     src={preparedBySignatureUrl}
-                    alt="Tanda Tangan Chief Accounting"
+                    alt={`Tanda Tangan Finance Dept Head ${financeDeptHeadInfo.name}`}
                     className="max-h-12 w-auto object-contain filter invert contrast-125"
                   />
                 </div>
                 <span className="px-3 py-1 rounded-full text-[9px] font-black uppercase tracking-wider bg-cyan-500/10 text-cyan-300 border border-cyan-500/20 flex items-center gap-1.5 mt-1">
                   <CheckCircle2 className="w-3 h-3 text-cyan-400" />
-                  <span>Diverifikasi Finance &amp; Accounting</span>
+                  <span>Direview Finance Dept Head</span>
                 </span>
                 <span className="text-[9.5px] text-slate-500 mt-0.5">Sesuai Dokumen Kwitansi &amp; Nota GRN</span>
               </div>
 
               <div>
                 <div className="font-extrabold text-white text-xs underline underline-offset-4 tracking-wide">
-                  {activePeriod.preparedBy?.name || 'Agus Setiabudi'}
+                  {financeDeptHeadInfo.name}
                 </div>
                 <div className="text-[10px] text-slate-400 mt-1 font-mono">
-                  Tanggal Otorisasi: {sanitizeDateString(activePeriod.preparedBy?.date || '31/10/2026')}
+                  Tanggal Terbit: {fileIssuedDate}
                 </div>
               </div>
             </div>
 
-            {/* 3. DISETUJUI OLEH */}
+            {/* 3. DISETUJUI OLEH: GENERAL MANAGER */}
             <div className="p-5 rounded-2xl bg-slate-900/90 border border-slate-800 text-center flex flex-col justify-between shadow-lg">
               <div>
                 <div className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">Disetujui Oleh:</div>
@@ -2322,7 +2527,7 @@ export const PettyCashSettlementView: React.FC<PettyCashSettlementViewProps> = (
                 <div className="h-14 flex items-center justify-center">
                   <img
                     src={approvedBySignatureUrl}
-                    alt="Tanda Tangan General Manager"
+                    alt={`Tanda Tangan General Manager ${gmInfo.name}`}
                     className="max-h-12 w-auto object-contain filter invert contrast-125"
                   />
                 </div>
@@ -2335,10 +2540,10 @@ export const PettyCashSettlementView: React.FC<PettyCashSettlementViewProps> = (
 
               <div>
                 <div className="font-extrabold text-white text-xs underline underline-offset-4 tracking-wide">
-                  {activePeriod.approvedBy?.name || 'Ari Soplanit'}
+                  {gmInfo.name}
                 </div>
                 <div className="text-[10px] text-slate-400 mt-1 font-mono">
-                  Tanggal Otorisasi: {sanitizeDateString(activePeriod.approvedBy?.date || '01/11/2026')}
+                  Tanggal Terbit: {fileIssuedDate}
                 </div>
               </div>
             </div>
@@ -2641,32 +2846,32 @@ export const PettyCashSettlementView: React.FC<PettyCashSettlementViewProps> = (
               {/* Signatures on Voucher */}
               <div className="grid grid-cols-3 gap-4 pt-4 border-t border-slate-200">
                 <div className="text-center">
-                  <div className="text-[10px] font-bold text-slate-500 uppercase">Created By:</div>
+                  <div className="text-[10px] font-bold text-slate-500 uppercase">Dipersiapkan Oleh:</div>
                   <div className="h-12 flex items-center justify-center">
                     {creatorSignatureUrl ? (
-                      <img src={creatorSignatureUrl} alt="Sign Creator" className="max-h-10 w-auto object-contain" />
+                      <img src={creatorSignatureUrl} alt="Sign Purchasing" className="max-h-10 w-auto object-contain" />
                     ) : (
                       <span className="font-serif text-sm italic text-slate-700">{creatorInfo.name}</span>
                     )}
                   </div>
                   <div className="border-t border-slate-300 pt-1 font-bold text-slate-800 text-[11px]">{creatorInfo.name}</div>
-                  <div className="text-[10px] text-slate-500">{creatorInfo.title}</div>
+                  <div className="text-[10px] text-slate-500">Purchasing • {fileIssuedDate}</div>
                 </div>
                 <div className="text-center">
-                  <div className="text-[10px] font-bold text-slate-500 uppercase">Prepared By:</div>
+                  <div className="text-[10px] font-bold text-slate-500 uppercase">Direview Oleh:</div>
                   <div className="h-12 flex items-center justify-center">
-                    <img src={preparedBySignatureUrl} alt="Sign Prepared" className="max-h-10 w-auto object-contain" />
+                    <img src={preparedBySignatureUrl} alt="Sign Finance Dept Head" className="max-h-10 w-auto object-contain" />
                   </div>
-                  <div className="border-t border-slate-300 pt-1 font-bold text-slate-800 text-[11px]">{activePeriod.preparedBy?.name || 'Agus Setiabudi'}</div>
-                  <div className="text-[10px] text-slate-500">{activePeriod.preparedBy?.title || 'Chief Accounting'}</div>
+                  <div className="border-t border-slate-300 pt-1 font-bold text-slate-800 text-[11px]">{financeDeptHeadInfo.name}</div>
+                  <div className="text-[10px] text-slate-500">Finance Dept Head • {fileIssuedDate}</div>
                 </div>
                 <div className="text-center">
-                  <div className="text-[10px] font-bold text-slate-500 uppercase">Approved By:</div>
+                  <div className="text-[10px] font-bold text-slate-500 uppercase">Disetujui Oleh:</div>
                   <div className="h-12 flex items-center justify-center">
-                    <img src={approvedBySignatureUrl} alt="Sign Approved" className="max-h-10 w-auto object-contain" />
+                    <img src={approvedBySignatureUrl} alt="Sign GM" className="max-h-10 w-auto object-contain" />
                   </div>
-                  <div className="border-t border-slate-300 pt-1 font-bold text-slate-800 text-[11px]">{activePeriod.approvedBy?.name || 'Ari Soplanit'}</div>
-                  <div className="text-[10px] text-slate-500">{activePeriod.approvedBy?.title || 'General Manager'}</div>
+                  <div className="border-t border-slate-300 pt-1 font-bold text-slate-800 text-[11px]">{gmInfo.name}</div>
+                  <div className="text-[10px] text-slate-500">General Manager • {fileIssuedDate}</div>
                 </div>
               </div>
             </div>
@@ -3114,17 +3319,17 @@ export const PettyCashSettlementView: React.FC<PettyCashSettlementViewProps> = (
                   </tfoot>
                 </table>
 
-                {/* Printable Signatures (Otorisasi Resmi GMCC: 3 Kolom Horizontal: Creator, Chief Accounting & GM) */}
+                {/* Printable Signatures (Otorisasi Resmi GMCC: 3 Kolom Horizontal: Dipersiapkan Purchasing, Direview Finance Dept Head, Disetujui GM) */}
                 <table className="sig-table w-full mt-6 border-t-2 border-slate-800 border-collapse table-fixed avoid-page-break" style={{ width: '100%', borderCollapse: 'collapse', borderTop: '2px solid #0f172a' }}>
                   <tbody>
                     <tr>
-                      {/* Kolom 1: Dibuat Oleh (Creator) */}
+                      {/* Kolom 1: Dipersiapkan Oleh Purchasing */}
                       <td className="w-1/3 text-center align-top p-4" style={{ width: '33.33%', textAlign: 'center', verticalAlign: 'top', padding: '14px 12px', border: 'none' }}>
                         <div className="font-black text-slate-900 uppercase text-xs tracking-wider" style={{ fontSize: '11px', fontWeight: 900, textTransform: 'uppercase', color: '#0f172a' }}>
-                          Dibuat Oleh (Creator):
+                          Dipersiapkan Oleh:
                         </div>
                         <div className="text-[10px] text-slate-500 font-medium mt-0.5" style={{ fontSize: '10px', color: '#64748b' }}>
-                          {creatorInfo.title}
+                          Purchasing
                         </div>
                         <div className="h-14 flex items-center justify-center my-1" style={{ height: '56px', display: 'flex', alignItems: 'center', justifyContent: 'center', margin: '4px 0' }}>
                           {creatorSignatureUrl ? (
@@ -3143,68 +3348,68 @@ export const PettyCashSettlementView: React.FC<PettyCashSettlementViewProps> = (
                             {creatorInfo.name}
                           </div>
                           <div className="text-xs font-bold text-slate-700" style={{ fontSize: '11px', fontWeight: 'bold', color: '#334155' }}>
-                            {creatorInfo.title}
+                            Purchasing
                           </div>
                           <div className="text-[9.5px] text-slate-500 font-mono mt-0.5" style={{ fontSize: '9.5px', color: '#64748b', fontFamily: 'monospace' }}>
-                            Tgl: {creatorInfo.date}
+                            Tgl: {fileIssuedDate}
                           </div>
                         </div>
                       </td>
 
-                      {/* Kolom 2: Dipersiapkan Oleh Agus Setiabudi */}
+                      {/* Kolom 2: Direview Oleh Finance Dept Head */}
                       <td className="w-1/3 text-center align-top p-4" style={{ width: '33.33%', textAlign: 'center', verticalAlign: 'top', padding: '14px 12px', border: 'none' }}>
                         <div className="font-black text-slate-900 uppercase text-xs tracking-wider" style={{ fontSize: '11px', fontWeight: 900, textTransform: 'uppercase', color: '#0f172a' }}>
-                          Dipersiapkan Oleh:
+                          Direview Oleh:
                         </div>
                         <div className="text-[10px] text-slate-500 font-medium mt-0.5" style={{ fontSize: '10px', color: '#64748b' }}>
-                          Finance &amp; Accounting Department
+                          Finance Dept Head
                         </div>
                         <div className="h-14 flex items-center justify-center my-1" style={{ height: '56px', display: 'flex', alignItems: 'center', justifyContent: 'center', margin: '4px 0' }}>
                           <img 
                             src={preparedBySignatureUrl} 
-                            alt="TTD Agus Setiabudi" 
+                            alt={`TTD ${financeDeptHeadInfo.name}`} 
                             className="max-h-12 w-auto object-contain mx-auto"
                             style={{ maxHeight: '48px', width: 'auto', objectFit: 'contain', margin: '0 auto' }} 
                           />
                         </div>
                         <div>
                           <div className="font-black text-slate-900 underline text-sm tracking-wide" style={{ fontSize: '12px', fontWeight: 900, textDecoration: 'underline', color: '#0f172a' }}>
-                            {activePeriod.preparedBy?.name || 'Agus Setiabudi'}
+                            {financeDeptHeadInfo.name}
                           </div>
                           <div className="text-xs font-bold text-slate-700" style={{ fontSize: '11px', fontWeight: 'bold', color: '#334155' }}>
-                            {activePeriod.preparedBy?.title || 'Chief Accounting'}
+                            Finance Dept Head
                           </div>
                           <div className="text-[9.5px] text-slate-500 font-mono mt-0.5" style={{ fontSize: '9.5px', color: '#64748b', fontFamily: 'monospace' }}>
-                            Tgl: {sanitizeDateString(activePeriod.preparedBy?.date || '31/10/2026')}
+                            Tgl: {fileIssuedDate}
                           </div>
                         </div>
                       </td>
 
-                      {/* Kolom 3: Disetujui Oleh Ari Soplanit */}
+                      {/* Kolom 3: Disetujui Oleh General Manager */}
                       <td className="w-1/3 text-center align-top p-4" style={{ width: '33.33%', textAlign: 'center', verticalAlign: 'top', padding: '14px 12px', border: 'none' }}>
                         <div className="font-black text-slate-900 uppercase text-xs tracking-wider" style={{ fontSize: '11px', fontWeight: 900, textTransform: 'uppercase', color: '#0f172a' }}>
                           Disetujui Oleh:
                         </div>
                         <div className="text-[10px] text-slate-500 font-medium mt-0.5" style={{ fontSize: '10px', color: '#64748b' }}>
-                          Executive General Management
+                          General Manager
                         </div>
                         <div className="h-14 flex items-center justify-center my-1" style={{ height: '56px', display: 'flex', alignItems: 'center', justifyContent: 'center', margin: '4px 0' }}>
                           <img 
                             src={approvedBySignatureUrl} 
-                            alt="TTD Ari Soplanit" 
+                            alt={`TTD ${gmInfo.name}`} 
                             className="max-h-12 w-auto object-contain mx-auto"
                             style={{ maxHeight: '48px', width: 'auto', objectFit: 'contain', margin: '0 auto' }} 
                           />
                         </div>
                         <div>
                           <div className="font-black text-slate-900 underline text-sm tracking-wide" style={{ fontSize: '12px', fontWeight: 900, textDecoration: 'underline', color: '#0f172a' }}>
-                            {activePeriod.approvedBy?.name || 'Ari Soplanit'}
+                            {gmInfo.name}
                           </div>
                           <div className="text-xs font-bold text-slate-700" style={{ fontSize: '11px', fontWeight: 'bold', color: '#334155' }}>
-                            {activePeriod.approvedBy?.title || 'General Manager'}
+                            General Manager
                           </div>
                           <div className="text-[9.5px] text-slate-500 font-mono mt-0.5" style={{ fontSize: '9.5px', color: '#64748b', fontFamily: 'monospace' }}>
-                            Tgl: {sanitizeDateString(activePeriod.approvedBy?.date || '01/11/2026')}
+                            Tgl: {fileIssuedDate}
                           </div>
                         </div>
                       </td>
@@ -3815,9 +4020,11 @@ export const PettyCashSettlementView: React.FC<PettyCashSettlementViewProps> = (
                     onChange={(e) => setGenCoa(e.target.value)}
                     className="w-full px-3 py-2 rounded-xl bg-slate-900 border border-emerald-500/40 text-xs text-emerald-300 font-bold focus:outline-none focus:border-emerald-400"
                   >
-                    <option value="ALL">Semua COA</option>
-                    {coas.map(c => (
-                      <option key={c.id} value={c.name}>{c.code} - {c.name} ({c.glAccountCode})</option>
+                    <option value="ALL">Semua COA ({coaFilterOptions.length} COA)</option>
+                    {coaFilterOptions.map(c => (
+                      <option key={c.name} value={c.name}>
+                        {c.code ? `${c.code} - ` : ''}{c.name}{c.glAccountCode ? ` (${c.glAccountCode})` : ''}
+                      </option>
                     ))}
                   </select>
                 </div>
