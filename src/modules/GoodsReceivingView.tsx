@@ -240,7 +240,7 @@ export const GoodsReceivingView: React.FC<GoodsReceivingViewProps> = ({
     setEditGrnError(null);
     setStatusBanner({
       type: 'success',
-      text: `Bukti Penerimaan Barang ${updated.grnNumber} berhasil diperbarui oleh ${currentUser.name} (${isGmUser ? 'General Manager' : 'IT System Administrator'}).`
+      text: `Bukti Penerimaan Barang ${updated.grnNumber} berhasil diperbarui oleh ${currentUser.name} (${isGmUser ? 'General Manager' : 'IT System Administrator'}). Harga acuan Master Data otomatis diperbarui untuk transaksi sekarang & mendatang (riwayat lama tetap utuh).`
     });
   };
 
@@ -755,7 +755,7 @@ export const GoodsReceivingView: React.FC<GoodsReceivingViewProps> = ({
         : 'Data otomatis siap ditarik di modul Petty Cash & Settlement.';
     setStatusBanner({
       type: 'success',
-      text: `Penerimaan barang ${grnNumber} berhasil disimpan (${updatedPO.status === 'COMPLETED' ? 'PO Selesai & Ditutup' : 'Pengiriman Parsial'}). ${routingInfo}`
+      text: `Penerimaan barang ${grnNumber} berhasil disimpan (${updatedPO.status === 'COMPLETED' ? 'PO Selesai & Ditutup' : 'Pengiriman Parsial'}). ${routingInfo} Harga acuan Master Data otomatis diperbarui untuk transaksi sekarang & mendatang tanpa mengubah riwayat harga sebelumnya.`
     });
   };
 

@@ -67,6 +67,7 @@ import {
   mergeSequenceRegistry,
   replaceSequenceRegistry
 } from './utils/documentNumbering';
+import { syncMasterItemPricesFromGrn } from './utils/grnPriceSync';
 import type { User as FirebaseUser } from 'firebase/auth';
 import {
   deleteErpRecordFromCloud,
@@ -435,7 +436,14 @@ export default function App() {
             }
             if (snap.items) {
               setItems(prev => {
-                const merged = mergeMasterDataById(prev, snap.items!);
+                const prevById = new Map(prev.map(it => [it.id, it]));
+                const merged = mergeMasterDataById(prev, snap.items!).map(it => {
+                  const localMatch = prevById.get(it.id);
+                  if (localMatch && isRecentlyWrittenLocally(`ITEM:${it.id}`, 15000)) {
+                    return localMatch;
+                  }
+                  return it;
+                });
                 saveStoredItems(merged);
                 return merged;
               });
@@ -875,13 +883,32 @@ export default function App() {
     safeCloudSyncRecord('PO', updatedPO.id, updatedPO);
     safeCloudSyncSequences();
 
+    // Update harga acuan Master Data mengikuti harga nota GRN (berlaku present & future, tidak mengubah history lama)
+    const { updatedItems, changedItems } = syncMasterItemPricesFromGrn(safeGRN, updatedGrns, items);
+    if (changedItems.length > 0) {
+      changedItems.forEach(({ item }) => {
+        markLocalWrite(`ITEM:${item.id}`);
+      });
+      setItems(updatedItems);
+      saveStoredItems(updatedItems);
+      changedItems.forEach(({ item }) => {
+        safeCloudSyncRecord('ITEM', item.id, item);
+      });
+    }
+
+    const priceSyncSummary = changedItems.length > 0
+      ? ` • Update harga Master Data (present & future): ${changedItems
+          .map(c => `${c.item.name} Rp ${c.previousPrice.toLocaleString('id-ID')} -> Rp ${c.nextPrice.toLocaleString('id-ID')}`)
+          .join(', ')}`
+      : '';
+
     const log: AuditLog = {
       id: `log-${Date.now()}`,
       timestamp: new Date().toLocaleString('id-ID', { hour12: false }) + ' WITA',
       username: currentUser.username,
       module: 'Goods Receiving',
       action: 'RECEIVE_GOODS',
-      details: `Menerbitkan GRN ${safeGRN.grnNumber} untuk ${updatedPO.poNumber}`
+      details: `Menerbitkan GRN ${safeGRN.grnNumber} untuk ${updatedPO.poNumber}${priceSyncSummary}`
     };
     const updatedLogs = [log, ...auditLogs];
     setAuditLogs(updatedLogs);
@@ -894,6 +921,35 @@ export default function App() {
     setGrns(updated);
     saveStoredGRNs(updated);
     safeCloudSyncRecord('GRN', updatedGRN.id, updatedGRN);
+
+    // Update harga acuan Master Data jika GRN yang diperbarui adalah transaksi terbaru untuk item tersebut
+    // (present & future saja; edit GRN historis lama tidak menimpa harga yang lebih baru, dan tidak mengubah history lama)
+    const { updatedItems, changedItems } = syncMasterItemPricesFromGrn(updatedGRN, updated, items);
+    if (changedItems.length > 0) {
+      changedItems.forEach(({ item }) => {
+        markLocalWrite(`ITEM:${item.id}`);
+      });
+      setItems(updatedItems);
+      saveStoredItems(updatedItems);
+      changedItems.forEach(({ item }) => {
+        safeCloudSyncRecord('ITEM', item.id, item);
+      });
+
+      const log: AuditLog = {
+        id: `log-${Date.now()}`,
+        timestamp: new Date().toLocaleString('id-ID', { hour12: false }) + ' WITA',
+        username: currentUser.username,
+        module: 'Goods Receiving',
+        action: 'UPDATE_GRN_MASTER_PRICE',
+        details: `Pembaruan GRN ${updatedGRN.grnNumber} memperbarui harga Master Data (present & future): ${changedItems
+          .map(c => `${c.item.name} Rp ${c.previousPrice.toLocaleString('id-ID')} -> Rp ${c.nextPrice.toLocaleString('id-ID')}`)
+          .join(', ')}`
+      };
+      const updatedLogs = [log, ...auditLogs];
+      setAuditLogs(updatedLogs);
+      saveStoredAuditLogs(updatedLogs);
+      safeCloudSyncRecord('AUDIT_LOG', log.id, log);
+    }
   };
 
   const handleUpdateFoodFlash = (updatedRec: FoodFlashRecord) => {
@@ -980,6 +1036,7 @@ export default function App() {
   const handleAddItem = (newItem: MasterItem) => {
     const finalSku = ensureUniqueDocumentNumber('ITM', newItem.sku, items.map(i => i.sku));
     const safeItem = { ...newItem, sku: finalSku };
+    markLocalWrite(`ITEM:${safeItem.id}`);
     const updated = [safeItem, ...items];
     setItems(updated);
     saveStoredItems(updated);
@@ -997,6 +1054,7 @@ export default function App() {
         existingSkus.push(uniqueSku);
         return { ...i, sku: uniqueSku };
       });
+    filteredNew.forEach(item => markLocalWrite(`ITEM:${item.id}`));
     const updated = [...filteredNew, ...items];
     setItems(updated);
     saveStoredItems(updated);
@@ -1019,6 +1077,7 @@ export default function App() {
 
   const handleEditItem = (updatedItem: MasterItem) => {
     if (updatedItem.sku) recordUsedDocumentNumber('ITM', updatedItem.sku);
+    markLocalWrite(`ITEM:${updatedItem.id}`);
     const updated = items.map(i => i.id === updatedItem.id ? updatedItem : i);
     setItems(updated);
     saveStoredItems(updated);

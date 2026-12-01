@@ -160,6 +160,8 @@ export interface MasterItem {
   unit: string; // Dapat dipilih atau diisi custom sesuai kebutuhan
   lastPurchasePrice: number;
   lastPrice?: number; // Alias kompatibilitas
+  lastPriceUpdatedAt?: string; // Tanggal terakhir harga diperbarui dari GRN
+  lastPriceUpdatedFromGrn?: string; // Nomor GRN sumber pembaruan harga terakhir
   departments: string[];
   stockQuantity: number;
   minimumStock: number;

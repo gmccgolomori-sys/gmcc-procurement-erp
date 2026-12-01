@@ -25,6 +25,7 @@ import {
   handleStrictNumericPaste,
   sanitizeStrictNumericInput
 } from '../utils/numericInput';
+import { MasterItemAutocomplete } from '../components/MasterItemAutocomplete';
 import { 
   FileText, 
   Plus, 
@@ -120,18 +121,16 @@ export const RequisitionCreateView: React.FC<RequisitionCreateViewProps> = ({
 
   // Item lines state with Cost Center & COA column & detail specification
   const [itemLines, setItemLines] = useState<PRItemLine[]>(() => {
-    const initialFiltered = filterItemsByCoa(items, defaultCoa, initialOutlet);
-    const firstItem = initialFiltered[0] || items[0];
     return [
       {
         id: `line-${Date.now()}-1`,
-        itemId: firstItem?.id || 'item-1',
-        itemName: firstItem?.name || 'Daging Sapi Tenderloin Meltique Premium',
-        specification: firstItem?.specification || 'Grade MB4+, kemasan vakum pack 2kg',
-        unit: firstItem?.unit || 'KG',
-        quantityRequested: 10,
-        estimatedPrice: firstItem?.lastPurchasePrice || 285000,
-        totalEstimated: 10 * (firstItem?.lastPurchasePrice || 285000),
+        itemId: '',
+        itemName: '',
+        specification: '',
+        unit: '',
+        quantityRequested: 1,
+        estimatedPrice: 0,
+        totalEstimated: 0,
         costCenterName: costCenters[0]?.name || 'F&B Culinary Central Kitchen',
         coaName: defaultCoa,
         coaCode: defaultCoaObj?.code || 'COA-BPP',
@@ -145,24 +144,25 @@ export const RequisitionCreateView: React.FC<RequisitionCreateViewProps> = ({
   const selectedCostCenterObj = costCenters.find(c => c.name === selectedCostCenterName) || costCenters[0];
   const selectedVendorObj = vendors.find(v => v.id === suggestedVendorId);
 
-  // USER REQUIREMENT: Filter item katalog berdasarkan COA yang dipilih
+  // USER REQUIREMENT: Filter item katalog berdasarkan COA yang dipilih + urut abjad A-Z
   // - COA BPP: Hanya item BPP
   // - Event BPP: Hanya item BPP
   // - Non BPP Event: Hanya item Non-BPP
   // - Meal Employee: Ambil kedua data BPP dan Non-BPP
   // - COA Non-BPP/lainnya: Hanya item Non-BPP
   const availableCatalogItems = useMemo(() => {
-    return filterItemsByCoa(items, selectedCoaName, outletDestination);
+    return [...filterItemsByCoa(items, selectedCoaName, outletDestination)].sort((a, b) =>
+      (a.name || '').localeCompare(b.name || '', 'id', { sensitivity: 'base' })
+    );
   }, [items, selectedCoaName, outletDestination]);
 
   const syncLinesWithCoaFilter = (nextCoaName: string, nextOutlet: OutletDestination, cObj?: ChartOfAccount) => {
     const isBpp = isStrictBppCoa(nextCoaName, cObj?.code);
     const isEvt = isEventCoa(nextCoaName, cObj?.code);
     const nextFiltered = filterItemsByCoa(items, nextCoaName, nextOutlet);
-    const fallbackItem = nextFiltered[0];
 
     setItemLines(prev => prev.map(l => {
-      const stillValid = nextFiltered.some(it => it.id === l.itemId);
+      const stillValid = Boolean(l.itemId) && nextFiltered.some(it => it.id === l.itemId);
       const baseLine: PRItemLine = {
         ...l,
         coaName: nextCoaName,
@@ -171,23 +171,12 @@ export const RequisitionCreateView: React.FC<RequisitionCreateViewProps> = ({
         outletDestination: (isBpp || isEvt) ? nextOutlet : undefined
       };
       if (!stillValid) {
-        if (fallbackItem) {
-          return {
-            ...baseLine,
-            itemId: fallbackItem.id,
-            itemName: fallbackItem.name,
-            specification: fallbackItem.specification || '',
-            unit: fallbackItem.unit,
-            estimatedPrice: fallbackItem.lastPurchasePrice,
-            totalEstimated: l.quantityRequested * fallbackItem.lastPurchasePrice
-          };
-        }
         return {
           ...baseLine,
           itemId: '',
           itemName: '',
           specification: '',
-          unit: 'PCS',
+          unit: '',
           estimatedPrice: 0,
           totalEstimated: 0
         };
@@ -197,17 +186,16 @@ export const RequisitionCreateView: React.FC<RequisitionCreateViewProps> = ({
   };
 
   const handleAddItemLine = () => {
-    const defaultItem = availableCatalogItems[0];
     const coaObj = coas.find(c => c.name === selectedCoaName) || defaultCoaObj;
     const newLine: PRItemLine = {
       id: `line-${Date.now()}-${itemLines.length + 1}`,
-      itemId: defaultItem?.id || '',
-      itemName: defaultItem?.name || '',
-      specification: defaultItem?.specification || '',
-      unit: defaultItem?.unit || 'PCS',
+      itemId: '',
+      itemName: '',
+      specification: '',
+      unit: '',
       quantityRequested: 1,
-      estimatedPrice: defaultItem?.lastPurchasePrice || 50000,
-      totalEstimated: defaultItem?.lastPurchasePrice || 50000,
+      estimatedPrice: 0,
+      totalEstimated: 0,
       costCenterName: selectedCostCenterName,
       coaName: selectedCoaName,
       coaCode: coaObj?.code,
@@ -216,6 +204,50 @@ export const RequisitionCreateView: React.FC<RequisitionCreateViewProps> = ({
       notes: ''
     };
     setItemLines([...itemLines, newLine]);
+  };
+
+  const handleSelectMasterItem = (lineId: string, itemMaster: MasterItem) => {
+    const masterPrice = toSafeNumber(itemMaster.lastPurchasePrice || itemMaster.lastPrice);
+    setItemLines(prev => prev.map(line => {
+      if (line.id !== lineId) return line;
+      const qty = toSafeNumber(line.quantityRequested) > 0 ? toSafeNumber(line.quantityRequested) : 1;
+      return {
+        ...line,
+        itemId: itemMaster.id,
+        itemName: itemMaster.name,
+        specification: itemMaster.specification || '',
+        unit: itemMaster.unit,
+        quantityRequested: qty,
+        estimatedPrice: masterPrice,
+        totalEstimated: qty * masterPrice
+      };
+    }));
+    setRawNumericMap(prevMap => {
+      const copy = { ...prevMap };
+      delete copy[`${lineId}:estimatedPrice`];
+      return copy;
+    });
+    setError('');
+  };
+
+  const handleClearMasterItem = (lineId: string) => {
+    setItemLines(prev => prev.map(line => {
+      if (line.id !== lineId) return line;
+      return {
+        ...line,
+        itemId: '',
+        itemName: '',
+        specification: '',
+        unit: '',
+        estimatedPrice: 0,
+        totalEstimated: 0
+      };
+    }));
+    setRawNumericMap(prevMap => {
+      const copy = { ...prevMap };
+      delete copy[`${lineId}:estimatedPrice`];
+      return copy;
+    });
   };
 
   const handleUpdateItemLine = (id: string, field: keyof PRItemLine, value: any) => {
@@ -227,7 +259,7 @@ export const RequisitionCreateView: React.FC<RequisitionCreateViewProps> = ({
         if (field === 'itemId') {
           const itemMaster = items.find(i => i.id === value);
           if (itemMaster) {
-            const masterPrice = toSafeNumber(itemMaster.lastPurchasePrice);
+            const masterPrice = toSafeNumber(itemMaster.lastPurchasePrice || itemMaster.lastPrice);
             updated.itemName = itemMaster.name;
             updated.unit = itemMaster.unit;
             updated.specification = itemMaster.specification || '';
@@ -299,8 +331,11 @@ export const RequisitionCreateView: React.FC<RequisitionCreateViewProps> = ({
       setError('Mohon tuliskan tujuan / peruntukan pengajuan barang ini.');
       return;
     }
-    if (itemLines.length === 0 || itemLines.some(l => !l.itemId || !l.itemName.trim())) {
-      setError(`Mohon pilih minimal 1 item barang yang sudah terhubung ke COA "${selectedCoaName}". Jika daftar kosong, hubungkan item melalui Master Data -> Katalog Barang.`);
+    if (
+      itemLines.length === 0 ||
+      itemLines.some(l => !l.itemId || !l.itemName.trim() || !availableCatalogItems.some(it => it.id === l.itemId))
+    ) {
+      setError(`Setiap baris wajib memilih barang yang terdaftar di Master Data (COA "${selectedCoaName}"). Ketik huruf awal barang lalu klik dari daftar yang muncul — tidak diperbolehkan input barang manual yang tidak ada di Master Data.`);
       window.scrollTo({ top: 0, behavior: 'smooth' });
       return;
     }
@@ -784,7 +819,7 @@ export const RequisitionCreateView: React.FC<RequisitionCreateViewProps> = ({
             <table className="w-full text-left text-xs">
               <thead className="bg-slate-800/80 text-slate-400 uppercase text-[10px] font-bold border-b border-slate-700">
                 <tr>
-                  <th className="px-3 py-2.5 w-56">Pilih Item Master (Sesuai COA)</th>
+                  <th className="px-3 py-2.5 min-w-[240px] w-72">Cari &amp; Pilih Item Master (A–Z)</th>
                   <th className="px-3 py-2.5">Spesifikasi Detail (Merk/Ukuran/Grade)</th>
                   <th className="px-3 py-2.5 w-16 text-center">Satuan</th>
                   <th className="px-3 py-2.5 w-20 text-center">Qty</th>
@@ -797,28 +832,16 @@ export const RequisitionCreateView: React.FC<RequisitionCreateViewProps> = ({
               <tbody className="divide-y divide-slate-800 text-slate-300">
                 {itemLines.map((line) => (
                   <tr key={line.id}>
-                    <td className="px-3 py-2">
-                      <select
-                        value={line.itemId}
-                        onChange={(e) => handleUpdateItemLine(line.id, 'itemId', e.target.value)}
-                        className="w-full px-2 py-1.5 rounded-lg bg-slate-800 border border-slate-700 text-white font-medium focus:outline-none focus:border-cyan-500 text-xs"
-                      >
-                        {availableCatalogItems.length === 0 && (
-                          <option value="">
-                            -- Belum ada item terhubung ke COA {selectedCoaName} --
-                          </option>
-                        )}
-                        {availableCatalogItems.length > 0 && !availableCatalogItems.some((it) => it.id === line.itemId) && line.itemId && (
-                          <option value={line.itemId}>
-                            {line.itemName} (Item Terpilih)
-                          </option>
-                        )}
-                        {availableCatalogItems.map((it) => (
-                          <option key={it.id} value={it.id}>
-                            [{getItemLinkedCoas(it).join(', ')}] {it.name}
-                          </option>
-                        ))}
-                      </select>
+                    <td className="px-3 py-2 align-top">
+                      <MasterItemAutocomplete
+                        items={availableCatalogItems}
+                        selectedItemId={line.itemId}
+                        selectedItemName={line.itemName}
+                        coaLabel={selectedCoaName}
+                        onSelectItem={(item) => handleSelectMasterItem(line.id, item)}
+                        onClearSelection={() => handleClearMasterItem(line.id)}
+                        placeholder="Ketik nama barang (misal: te -> telur)..."
+                      />
                     </td>
 
                     {/* Kolom Spesifikasi Detail */}

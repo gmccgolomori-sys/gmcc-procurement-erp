@@ -5,6 +5,7 @@ import {
   handleStrictNumericPaste,
   sanitizeStrictNumericInput
 } from '../utils/numericInput';
+import { MasterItemAutocomplete } from '../components/MasterItemAutocomplete';
 import { 
   FileText, 
   Search, 
@@ -152,19 +153,63 @@ export const RequisitionsListView: React.FC<RequisitionsListViewProps> = ({
   };
 
   const handleAddNewItemLine = () => {
-    const defaultMaster = items[0];
     const newLine: PRItemLine = {
       id: `pr-item-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
-      itemId: defaultMaster ? defaultMaster.id : 'item-custom',
-      itemName: defaultMaster ? defaultMaster.name : 'Barang Baru',
+      itemId: '',
+      itemName: '',
       specification: '',
-      unit: defaultMaster ? defaultMaster.unit : 'PCS',
+      unit: '',
       quantityRequested: 1,
-      estimatedPrice: defaultMaster ? (defaultMaster.lastPurchasePrice || defaultMaster.lastPrice || 0) : 0,
-      totalEstimated: defaultMaster ? (defaultMaster.lastPurchasePrice || defaultMaster.lastPrice || 0) : 0,
+      estimatedPrice: 0,
+      totalEstimated: 0,
       costCenterName: editCostCenterName || 'F&B Culinary Central Kitchen'
     };
     setEditItems([...editItems, newLine]);
+  };
+
+  const handleSelectEditMasterItem = (idx: number, masterItem: MasterItem) => {
+    const masterPrice = toSafeNumber(masterItem.lastPurchasePrice || masterItem.lastPrice);
+    setEditItems(prev => {
+      const next = [...prev];
+      const curr = next[idx];
+      if (!curr) return prev;
+      const qty = toSafeNumber(curr.quantityRequested) > 0 ? toSafeNumber(curr.quantityRequested) : 1;
+      next[idx] = {
+        ...curr,
+        itemId: masterItem.id,
+        itemName: masterItem.name,
+        specification: masterItem.specification || curr.specification || '',
+        unit: masterItem.unit,
+        quantityRequested: qty,
+        estimatedPrice: masterPrice,
+        totalEstimated: qty * masterPrice
+      };
+      return next;
+    });
+    setEditRawNumericMap(prev => {
+      const copy = { ...prev };
+      delete copy[`${idx}:estimatedPrice`];
+      return copy;
+    });
+    setEditModalError(null);
+  };
+
+  const handleClearEditMasterItem = (idx: number) => {
+    setEditItems(prev => {
+      const next = [...prev];
+      const curr = next[idx];
+      if (!curr) return prev;
+      next[idx] = {
+        ...curr,
+        itemId: '',
+        itemName: '',
+        specification: '',
+        unit: '',
+        estimatedPrice: 0,
+        totalEstimated: 0
+      };
+      return next;
+    });
   };
 
   const handleRemoveItemLine = (idx: number) => {
@@ -185,6 +230,13 @@ export const RequisitionsListView: React.FC<RequisitionsListViewProps> = ({
     if (!prToEdit || !onEditPR) return;
     setEditModalError(null);
 
+    if (
+      editItems.length === 0 ||
+      editItems.some(it => !it.itemId || !it.itemName.trim() || !items.some(m => m.id === it.itemId))
+    ) {
+      setEditModalError('Setiap baris wajib memilih barang yang terdaftar di Master Data. Ketik nama barang lalu pilih dari daftar.');
+      return;
+    }
     const invalidQty = editItems.find(it => !Number.isFinite(toSafeNumber(it.quantityRequested)) || toSafeNumber(it.quantityRequested) <= 0);
     if (invalidQty) {
       setEditModalError(`Qty barang "${invalidQty.itemName}" harus berupa angka lebih besar dari 0.`);
@@ -777,7 +829,7 @@ export const RequisitionsListView: React.FC<RequisitionsListViewProps> = ({
                   <table className="w-full text-left text-xs">
                     <thead className="bg-slate-800 text-slate-400 uppercase text-[10px] font-bold sticky top-0">
                       <tr>
-                        <th className="px-3 py-2">Nama Barang</th>
+                        <th className="px-3 py-2 min-w-[230px]">Cari &amp; Pilih Item Master (A–Z)</th>
                         <th className="px-3 py-2">Spesifikasi Detail (Merk/Grade)</th>
                         <th className="px-3 py-2 w-16 text-center">Satuan</th>
                         <th className="px-3 py-2 w-20 text-center">Qty</th>
@@ -789,13 +841,14 @@ export const RequisitionsListView: React.FC<RequisitionsListViewProps> = ({
                     <tbody className="divide-y divide-slate-800 text-slate-300 bg-slate-900/60">
                       {editItems.map((it, idx) => (
                         <tr key={it.id || idx}>
-                          <td className="px-2.5 py-2">
-                            <input
-                              type="text"
-                              value={it.itemName}
-                              onChange={(e) => handleEditItemChange(idx, 'itemName', e.target.value)}
-                              className="w-full px-2 py-1 rounded bg-slate-800 border border-slate-700 text-white text-xs font-semibold"
-                              required
+                          <td className="px-2.5 py-2 align-top">
+                            <MasterItemAutocomplete
+                              items={items}
+                              selectedItemId={it.itemId}
+                              selectedItemName={it.itemName}
+                              onSelectItem={(masterItem) => handleSelectEditMasterItem(idx, masterItem)}
+                              onClearSelection={() => handleClearEditMasterItem(idx)}
+                              placeholder="Ketik nama barang (A-Z)..."
                             />
                           </td>
                           <td className="px-2.5 py-2">

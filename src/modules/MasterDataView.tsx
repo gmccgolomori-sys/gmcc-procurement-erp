@@ -741,6 +741,7 @@ export const MasterDataView: React.FC<MasterDataViewProps> = ({
       category: newItemCat,
       unit: newItemUnit,
       lastPurchasePrice: Number(newItemPrice) || 0,
+      lastPrice: Number(newItemPrice) || 0,
       departments: [departments[0]?.name || 'Food & Beverage Department'],
       stockQuantity: Number(newItemStock) || 0,
       minimumStock: Number(newItemMinStock) || 0,
@@ -780,6 +781,9 @@ export const MasterDataView: React.FC<MasterDataViewProps> = ({
       return;
     }
 
+    const existingMaster = items.find(i => i.id === editingItemId);
+    const nextPriceVal = Number(editItemPrice) || 0;
+    const priceChangedManually = existingMaster ? (existingMaster.lastPurchasePrice || 0) !== nextPriceVal : true;
     const coaFields = buildItemCoaFields(editItemCoaNames);
     const updated: MasterItem = {
       id: editingItemId,
@@ -788,7 +792,10 @@ export const MasterDataView: React.FC<MasterDataViewProps> = ({
       specification: editItemSpec.trim(),
       category: editItemCat,
       unit: editItemUnit,
-      lastPurchasePrice: Number(editItemPrice) || 0,
+      lastPurchasePrice: nextPriceVal,
+      lastPrice: nextPriceVal,
+      lastPriceUpdatedAt: priceChangedManually ? undefined : existingMaster?.lastPriceUpdatedAt,
+      lastPriceUpdatedFromGrn: priceChangedManually ? undefined : existingMaster?.lastPriceUpdatedFromGrn,
       departments: [departments[0]?.name || 'Food & Beverage Department'],
       stockQuantity: Number(editItemStock) || 0,
       minimumStock: Number(editItemMinStock) || 0,
@@ -1421,7 +1428,14 @@ export const MasterDataView: React.FC<MasterDataViewProps> = ({
                         </td>
                         <td className="px-4 py-3 text-slate-300">{it.category}</td>
                         <td className="px-4 py-3 text-center font-mono">{it.unit}</td>
-                        <td className="px-4 py-3 text-right font-mono font-bold text-cyan-300">{formatRupiah(it.lastPurchasePrice)}</td>
+                        <td className="px-4 py-3 text-right font-mono font-bold text-cyan-300">
+                          <div>{formatRupiah(it.lastPurchasePrice)}</div>
+                          {it.lastPriceUpdatedFromGrn && (
+                            <div className="text-[9.5px] font-normal text-emerald-400/90 mt-0.5" title={`Harga diperbarui dari ${it.lastPriceUpdatedFromGrn} (${it.lastPriceUpdatedAt || '-'}) — berlaku present & future`}>
+                              Update {it.lastPriceUpdatedFromGrn}
+                            </div>
+                          )}
+                        </td>
                         <td className="px-4 py-3 text-center font-mono">
                           <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
                             it.stockQuantity <= it.minimumStock 
