@@ -5,14 +5,12 @@ import {
   ExpenseReceiptProof,
   GoodsReceipt,
   formatItdcInvoiceNumber,
-  expandExpenseReceiptProofs,
   toSafeNumber
 } from '../types/procurement';
-import { generateReceiptSvg } from '../data/pettyCashMock';
 import { GMCC_LOGO_DARK } from '../data/gmccLogo';
 import { getSpecimenSignature } from '../utils/signatureUtils';
 import { previewNextDocumentNumber } from '../utils/documentNumbering';
-import { optimizeReceiptImage, resolveReceiptImageSrc, sanitizeDateString } from '../utils/imageOptimizer';
+import { optimizeReceiptImage, sanitizeDateString } from '../utils/imageOptimizer';
 import { 
   FileCheck2, 
   Calendar, 
@@ -88,7 +86,6 @@ export const PettyCashBillingView: React.FC<PettyCashBillingViewProps> = ({
   const [sortOrder, setSortOrder] = useState<'NEWEST' | 'OLDEST'>('NEWEST');
 
   const [selectedFileModal, setSelectedFileModal] = useState<PettyCashBillingFile | null>(null);
-  const [selectedProofPreview, setSelectedProofPreview] = useState<ExpenseReceiptProof | null>(null);
   const [tfProofModalFile, setTfProofModalFile] = useState<PettyCashBillingFile | null>(null);
   const [disbursementModalFile, setDisbursementModalFile] = useState<PettyCashBillingFile | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
@@ -175,17 +172,11 @@ export const PettyCashBillingView: React.FC<PettyCashBillingViewProps> = ({
     return cleaned;
   };
 
-  const getReceiptProofSrc = (item: ExpenseReceiptProof): string => {
-    const cleanDate = sanitizeDateString(item.date).split(' ')[0];
-    return resolveReceiptImageSrc(item.proofImageUrl, () =>
-      generateReceiptSvg(
-        item.vendorName,
-        item.receiptNumber,
-        cleanDate,
-        item.amount,
-        item.description
-      )
-    );
+  const resolveItemCostCenter = (item: Pick<ExpenseReceiptProof, 'costCenterName' | 'grnNumber' | 'department'>): string => {
+    if (item.costCenterName && item.costCenterName.trim()) return item.costCenterName.trim();
+    const linkedGrn = item.grnNumber ? grns.find(g => g.grnNumber === item.grnNumber) : undefined;
+    if (linkedGrn?.costCenterName && linkedGrn.costCenterName.trim()) return linkedGrn.costCenterName.trim();
+    return (item.department || '-').trim();
   };
 
   const isFilePaid = (f: PettyCashBillingFile): boolean =>
@@ -708,11 +699,11 @@ export const PettyCashBillingView: React.FC<PettyCashBillingViewProps> = ({
           </div>
         </div>
 
-        {/* Total Nota Fisik Terkunci */}
+        {/* Total Item Transaksi Terkunci */}
         <div className="p-4 rounded-2xl bg-slate-900 border border-slate-800 shadow-md">
-          <div className="text-[10px] uppercase font-bold text-slate-400">Nota Fisik Terkunci</div>
+          <div className="text-[10px] uppercase font-bold text-slate-400">Item Transaksi Terkunci</div>
           <div className="text-xl font-black text-cyan-400 font-mono mt-1">
-            {totalReceiptsLocked} <span className="text-xs font-normal text-slate-400">Kwitansi</span>
+            {totalReceiptsLocked} <span className="text-xs font-normal text-slate-400">Transaksi</span>
           </div>
           <div className="text-[11px] text-emerald-400 mt-1 flex items-center gap-1">
             <CheckCircle2 className="w-3 h-3" />
@@ -1019,7 +1010,7 @@ export const PettyCashBillingView: React.FC<PettyCashBillingViewProps> = ({
                               {formatRupiah(file.totalAmount)}
                             </div>
                             <div className="text-[10px] text-slate-400 font-mono">
-                              {file.itemCount || file.items?.length || 0} Bukti Nota Fisik
+                              {file.itemCount || file.items?.length || 0} Item Transaksi
                             </div>
                           </div>
                         </div>
@@ -1076,7 +1067,7 @@ export const PettyCashBillingView: React.FC<PettyCashBillingViewProps> = ({
                               className="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold border border-slate-700 flex items-center gap-1.5 transition-colors"
                             >
                               <Eye className="w-3.5 h-3.5 text-cyan-400" />
-                              <span>Rincian &amp; Bukti Nota</span>
+                              <span>Rincian Transaksi</span>
                             </button>
 
                             <button
@@ -1192,7 +1183,7 @@ export const PettyCashBillingView: React.FC<PettyCashBillingViewProps> = ({
                         BERITA ACARA PERTANGGUNGJAWABAN &amp; PENGAJUAN PENGGANTIAN DANA (REIMBURSEMENT)
                       </div>
                       <p className="leading-relaxed">
-                        Telah dibakukan dan diverifikasi rekapitulasi pengeluaran kas kecil operasional PT Pengembangan Pariwisata Indonesia (Persero) / ITDC unit Golo Mori Convention Center{file.itdcInvoiceNumber ? ` (Ref. No. Invoice ITDC: ${file.itdcInvoiceNumber})` : ''} sejumlah <b>{file.items.length} transaksi nota fisik</b> dengan total nilai pengeluaran sebesar <b>{formatRupiah(file.totalAmount)}</b>. Transaksi di bawah ini memenuhi batas pagu maksimal Rp 50.000.000 dan tidak memisahkan transaksi dalam 1 hari yang sama.
+                        Telah dibakukan dan diverifikasi rekapitulasi pengeluaran kas kecil operasional PT Pengembangan Pariwisata Indonesia (Persero) / ITDC unit Golo Mori Convention Center{file.itdcInvoiceNumber ? ` (Ref. No. Invoice ITDC: ${file.itdcInvoiceNumber})` : ''} sejumlah <b>{file.items.length} transaksi kas kecil</b> dengan total nilai pengeluaran sebesar <b>{formatRupiah(file.totalAmount)}</b>. Transaksi di bawah ini memenuhi batas pagu maksimal Rp 50.000.000 dan tidak memisahkan transaksi dalam 1 hari yang sama.
                       </p>
                     </div>
 
@@ -1206,7 +1197,7 @@ export const PettyCashBillingView: React.FC<PettyCashBillingViewProps> = ({
                           <th>KETERANGAN PENGELUARAN (VENDOR &amp; ITEM)</th>
                           <th className="text-right w-28">DEBIT (IDR)</th>
                           <th className="text-right w-28">KREDIT (IDR)</th>
-                          <th className="text-center w-28">NO. NOTA</th>
+                          <th className="w-36">COST CENTER PEMBEBANAN</th>
                         </tr>
                       </thead>
                       <tbody>
@@ -1220,7 +1211,7 @@ export const PettyCashBillingView: React.FC<PettyCashBillingViewProps> = ({
                             </td>
                             <td className="text-right font-mono font-bold">{formatRupiah(it.debit || it.amount)}</td>
                             <td className="text-right font-mono font-bold">{formatRupiah(it.kredit || it.amount)}</td>
-                            <td className="text-center font-mono text-[8.5px]">{it.receiptNumber}</td>
+                            <td className="font-semibold text-[8.5px]">{resolveItemCostCenter(it)}</td>
                           </tr>
                         ))}
                       </tbody>
@@ -1229,7 +1220,7 @@ export const PettyCashBillingView: React.FC<PettyCashBillingViewProps> = ({
                           <td colSpan={4} className="text-right uppercase">TOTAL TAGIHAN DIBAKUKAN:</td>
                           <td className="text-right font-mono font-black">{formatRupiah(file.totalAmount)}</td>
                           <td className="text-right font-mono font-black">{formatRupiah(file.totalAmount)}</td>
-                          <td className="text-center font-bold text-emerald-800">LUNAS</td>
+                          <td className="text-center font-bold text-emerald-800">BALANCE</td>
                         </tr>
                       </tfoot>
                     </table>
@@ -1318,102 +1309,6 @@ export const PettyCashBillingView: React.FC<PettyCashBillingViewProps> = ({
                       );
                     })()}
 
-                    {/* LEMBAR 2: LAMPIRAN BUKTI FISIK 1 BARIS ISI 2 NOTA (SEMUA FOTO NOTA) */}
-                    {(() => {
-                      const expandedFileProofs = expandExpenseReceiptProofs(file.items, grns, (raw, it) =>
-                        resolveReceiptImageSrc(raw, () =>
-                          generateReceiptSvg(
-                            it.vendorName || 'Vendor GMCC',
-                            it.receiptNumber || 'NOTA',
-                            toDisplayDate(it.date),
-                            Number(it.amount) || 0,
-                            it.description || 'Bukti Kas Kecil GMCC'
-                          )
-                        )
-                      );
-                      return (
-                        <div className="break-before-page pt-6 border-t-2 border-slate-900 space-y-4">
-                          <div className="flex items-center justify-between border-b-2 border-slate-900 pb-3">
-                            <div className="flex items-center gap-3">
-                              <img 
-                                src={GMCC_LOGO_DARK} 
-                                alt="GMCC Logo" 
-                                className="gmcc-logo h-8 w-auto object-contain shrink-0" 
-                                style={{ maxHeight: '32px', height: '32px', maxWidth: '130px', width: 'auto', objectFit: 'contain' }}
-                              />
-                              <div>
-                                <h2 className="text-xs font-black uppercase text-slate-950">
-                                  LAMPIRAN BUKTI NOTA FISIK • 1 BARIS 2 NOTA
-                                </h2>
-                                <div className="text-[9px] text-slate-600">
-                                  BERKAS TAGIHAN NO: {file.fileNumber}{file.itdcInvoiceNumber ? ` • NO. INV ITDC: ${file.itdcInvoiceNumber}` : ''} • TOTAL {expandedFileProofs.length} BUKTI NOTA RESMI
-                                </div>
-                              </div>
-                            </div>
-                            <div className="text-right">
-                              <span className="font-mono font-bold text-xs text-slate-900 bg-slate-100 px-2.5 py-1 rounded border border-slate-300">
-                                Total: {formatRupiah(file.totalAmount)}
-                              </span>
-                            </div>
-                          </div>
-
-                          {/* 1 Baris 2 Nota Grid Container */}
-                          <div className="receipt-grid-container">
-                            {expandedFileProofs.map((proofCard) => {
-                              const cleanItemDate = toDisplayDate(proofCard.date);
-
-                              return (
-                                <div key={proofCard.key} className="receipt-card-item">
-                                  <div className="receipt-card-header">
-                                    <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                                      <span style={{ background: '#06b6d4', color: '#0f172a', fontWeight: 'bold', padding: '1px 5px', borderRadius: '3px' }}>
-                                        #{proofCard.globalIndex}
-                                      </span>
-                                      <span className="font-mono font-bold" style={{ color: '#bae6fd' }}>
-                                        {proofCard.receiptNumber}
-                                      </span>
-                                      {proofCard.photoTotalInParent > 1 && (
-                                        <span style={{ background: '#334155', color: '#e2e8f0', padding: '1px 4px', borderRadius: '3px', fontSize: '8px' }}>
-                                          {proofCard.photoIndexInParent}/{proofCard.photoTotalInParent}
-                                        </span>
-                                      )}
-                                    </div>
-                                    <span className="font-mono font-black" style={{ color: '#fde047' }}>
-                                      {formatRupiah(proofCard.amount)}
-                                    </span>
-                                  </div>
-
-                                  <div className="receipt-card-sub">
-                                    <div>
-                                      <b>{cleanItemDate}</b> • {proofCard.vendorName}
-                                    </div>
-                                    <span style={{ fontWeight: 'bold', textTransform: 'uppercase' }}>
-                                      {proofCard.department} | {proofCard.glAccountCode}
-                                    </span>
-                                  </div>
-
-                                  <div className="receipt-card-imgbox">
-                                    <img 
-                                      src={proofCard.imageUrl} 
-                                      alt={`Nota #${proofCard.globalIndex}`}
-                                    />
-                                  </div>
-
-                                  <div className="receipt-card-footer">
-                                    <div style={{ maxWidth: '75%', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                                      <b>{proofCard.caption ? `${proofCard.caption} — ${proofCard.description}` : proofCard.description}</b>
-                                    </div>
-                                    <div style={{ fontWeight: 'bold', color: '#047857' }}>
-                                      LUNAS
-                                    </div>
-                                  </div>
-                                </div>
-                              );
-                            })}
-                          </div>
-                        </div>
-                      );
-                    })()}
                   </div>
                 </div>
 
@@ -1506,7 +1401,7 @@ export const PettyCashBillingView: React.FC<PettyCashBillingViewProps> = ({
                             {formatRupiah(file.totalAmount)}
                           </div>
                           <div className="text-[10px] text-slate-400 font-mono">
-                            {file.itemCount || file.items?.length || 0} Bukti Nota Fisik
+                            {file.itemCount || file.items?.length || 0} Item Transaksi
                           </div>
                         </div>
                       </div>
@@ -1579,7 +1474,7 @@ export const PettyCashBillingView: React.FC<PettyCashBillingViewProps> = ({
                             className="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold border border-slate-700 flex items-center gap-1.5 transition-colors"
                           >
                             <Eye className="w-3.5 h-3.5 text-cyan-400" />
-                            <span>Rincian &amp; Bukti Nota</span>
+                            <span>Rincian Transaksi</span>
                           </button>
 
                           <button
@@ -1676,7 +1571,7 @@ export const PettyCashBillingView: React.FC<PettyCashBillingViewProps> = ({
                               BERITA ACARA PERTANGGUNGJAWABAN &amp; PENGGANTIAN DANA (REIMBURSEMENT)
                             </div>
                             <p className="leading-relaxed">
-                              Telah dibakukan dan direalisasikan pembayarannya untuk pengeluaran kas kecil unit Golo Mori Convention Center{file.itdcInvoiceNumber ? ` (Ref. No. Invoice ITDC: ${file.itdcInvoiceNumber})` : ''} sejumlah <b>{file.items.length} transaksi nota fisik</b> dengan total <b>{formatRupiah(file.totalAmount)}</b> melalui {file.disbursementBank || 'Bank Mandiri'} (No. Ref: {file.disbursementRef || '-'}).
+                              Telah dibakukan dan direalisasikan pembayarannya untuk pengeluaran kas kecil unit Golo Mori Convention Center{file.itdcInvoiceNumber ? ` (Ref. No. Invoice ITDC: ${file.itdcInvoiceNumber})` : ''} sejumlah <b>{file.items.length} transaksi kas kecil</b> dengan total <b>{formatRupiah(file.totalAmount)}</b> melalui {file.disbursementBank || 'Bank Mandiri'} (No. Ref: {file.disbursementRef || '-'}).
                             </p>
                           </div>
 
@@ -1689,7 +1584,7 @@ export const PettyCashBillingView: React.FC<PettyCashBillingViewProps> = ({
                                 <th>KETERANGAN PENGELUARAN (VENDOR &amp; ITEM)</th>
                                 <th className="text-right w-28">DEBIT (IDR)</th>
                                 <th className="text-right w-28">KREDIT (IDR)</th>
-                                <th className="text-center w-28">NO. NOTA</th>
+                                <th className="w-36">COST CENTER PEMBEBANAN</th>
                               </tr>
                             </thead>
                             <tbody>
@@ -1701,7 +1596,7 @@ export const PettyCashBillingView: React.FC<PettyCashBillingViewProps> = ({
                                   <td><b>{it.vendorName}</b>: {it.description}</td>
                                   <td className="text-right font-mono font-bold">{formatRupiah(it.debit || it.amount)}</td>
                                   <td className="text-right font-mono font-bold">{formatRupiah(it.kredit || it.amount)}</td>
-                                  <td className="text-center font-mono text-[8.5px]">{it.receiptNumber}</td>
+                                  <td className="font-semibold text-[8.5px]">{resolveItemCostCenter(it)}</td>
                                 </tr>
                               ))}
                             </tbody>
@@ -1798,115 +1693,45 @@ export const PettyCashBillingView: React.FC<PettyCashBillingViewProps> = ({
                             );
                           })()}
 
-                          {/* LEMBAR 2: LAMPIRAN BUKTI FISIK 1 BARIS ISI 2 NOTA (SEMUA FOTO NOTA) */}
-                          {(() => {
-                            const expandedPaidProofs = expandExpenseReceiptProofs(file.items, grns, (raw, it) =>
-                              resolveReceiptImageSrc(raw, () =>
-                                generateReceiptSvg(
-                                  it.vendorName || 'Vendor GMCC',
-                                  it.receiptNumber || 'NOTA',
-                                  toDisplayDate(it.date),
-                                  Number(it.amount) || 0,
-                                  it.description || 'Bukti Kas Kecil GMCC'
-                                )
-                              )
-                            );
-                            return (
-                              <div className="break-before-page pt-6 border-t-2 border-slate-900 space-y-4">
-                                <div className="flex items-center justify-between border-b-2 border-slate-900 pb-3">
-                                  <div className="flex items-center gap-3">
-                                    <img 
-                                      src={GMCC_LOGO_DARK} 
-                                      alt="GMCC Logo" 
-                                      className="gmcc-logo h-8 w-auto object-contain shrink-0" 
-                                      style={{ maxHeight: '32px', height: '32px', maxWidth: '130px', width: 'auto', objectFit: 'contain' }}
-                                    />
-                                    <div>
-                                      <h2 className="text-xs font-black uppercase text-slate-950">
-                                        LAMPIRAN BUKTI NOTA FISIK • 1 BARIS 2 NOTA
-                                      </h2>
-                                      <div className="text-[9px] text-slate-600">
-                                        BERKAS TAGIHAN NO: {file.fileNumber}{file.itdcInvoiceNumber ? ` • NO. INV ITDC: ${file.itdcInvoiceNumber}` : ''} • TOTAL {expandedPaidProofs.length} BUKTI NOTA RESMI • STATUS: SUDAH TERBAYARKAN
-                                      </div>
+                          {/* LAMPIRAN BUKTI TRANSFER PENCAIRAN (KHUSUS BUKTI TF BANK) */}
+                          {file.disbursementProofImage && !file.disbursementProofImage.startsWith('data:application/pdf') && (
+                            <div className="break-before-page pt-6 border-t-2 border-slate-900 space-y-4">
+                              <div className="flex items-center justify-between border-b-2 border-slate-900 pb-3">
+                                <div className="flex items-center gap-3">
+                                  <img 
+                                    src={GMCC_LOGO_DARK} 
+                                    alt="GMCC Logo" 
+                                    className="gmcc-logo h-8 w-auto object-contain shrink-0" 
+                                    style={{ maxHeight: '32px', height: '32px', maxWidth: '130px', width: 'auto', objectFit: 'contain' }}
+                                  />
+                                  <div>
+                                    <h2 className="text-xs font-black uppercase text-slate-950">
+                                      LAMPIRAN BUKTI TRANSFER PENCAIRAN (TF)
+                                    </h2>
+                                    <div className="text-[9px] text-slate-600">
+                                      BERKAS TAGIHAN NO: {file.fileNumber}{file.itdcInvoiceNumber ? ` • NO. INV ITDC: ${file.itdcInvoiceNumber}` : ''} • STATUS: SUDAH TERBAYARKAN
                                     </div>
-                                  </div>
-                                  <div className="text-right">
-                                    <span className="font-mono font-bold text-xs text-slate-900 bg-slate-100 px-2.5 py-1 rounded border border-slate-300">
-                                      Total: {formatRupiah(file.totalAmount)}
-                                    </span>
                                   </div>
                                 </div>
-
-                                {file.disbursementProofImage && !file.disbursementProofImage.startsWith('data:application/pdf') && (
-                                  <div style={{ border: '1.5px solid #10b981', borderRadius: '8px', padding: '10px', background: '#ecfdf5', marginBottom: '10px' }}>
-                                    <div style={{ fontSize: '9px', fontWeight: 'bold', textTransform: 'uppercase', color: '#047857', marginBottom: '6px' }}>
-                                      BUKTI TRANSFER PENCAIRAN RESMI ({file.disbursementProofFileName || 'Bukti TF'}) • TGL CAIR: {file.disbursementDate ? toDisplayDate(file.disbursementDate) : '-'}
-                                    </div>
-                                    <img
-                                      src={file.disbursementProofImage}
-                                      alt="Bukti Transfer Pencairan"
-                                      style={{ maxHeight: '180px', width: 'auto', objectFit: 'contain', borderRadius: '4px', border: '1px solid #a7f3d0' }}
-                                    />
-                                  </div>
-                                )}
-
-                                {/* 1 Baris 2 Nota Grid Container */}
-                                <div className="receipt-grid-container">
-                                  {expandedPaidProofs.map((proofCard) => {
-                                    const cleanItemDate = toDisplayDate(proofCard.date);
-
-                                    return (
-                                      <div key={proofCard.key} className="receipt-card-item">
-                                        <div className="receipt-card-header">
-                                          <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                                            <span style={{ background: '#06b6d4', color: '#0f172a', fontWeight: 'bold', padding: '1px 5px', borderRadius: '3px' }}>
-                                              #{proofCard.globalIndex}
-                                            </span>
-                                            <span className="font-mono font-bold" style={{ color: '#bae6fd' }}>
-                                              {proofCard.receiptNumber}
-                                            </span>
-                                            {proofCard.photoTotalInParent > 1 && (
-                                              <span style={{ background: '#334155', color: '#e2e8f0', padding: '1px 4px', borderRadius: '3px', fontSize: '8px' }}>
-                                                {proofCard.photoIndexInParent}/{proofCard.photoTotalInParent}
-                                              </span>
-                                            )}
-                                          </div>
-                                          <span className="font-mono font-black" style={{ color: '#fde047' }}>
-                                            {formatRupiah(proofCard.amount)}
-                                          </span>
-                                        </div>
-
-                                        <div className="receipt-card-sub">
-                                          <div>
-                                            <b>{cleanItemDate}</b> • {proofCard.vendorName}
-                                          </div>
-                                          <span style={{ fontWeight: 'bold', textTransform: 'uppercase' }}>
-                                            {proofCard.department} | {proofCard.glAccountCode}
-                                          </span>
-                                        </div>
-
-                                        <div className="receipt-card-imgbox">
-                                          <img 
-                                            src={proofCard.imageUrl} 
-                                            alt={`Nota #${proofCard.globalIndex}`}
-                                          />
-                                        </div>
-
-                                        <div className="receipt-card-footer">
-                                          <div style={{ maxWidth: '75%', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                                            <b>{proofCard.caption ? `${proofCard.caption} — ${proofCard.description}` : proofCard.description}</b>
-                                          </div>
-                                          <div style={{ fontWeight: 'bold', color: '#047857' }}>
-                                            LUNAS
-                                          </div>
-                                        </div>
-                                      </div>
-                                    );
-                                  })}
+                                <div className="text-right">
+                                  <span className="font-mono font-bold text-xs text-slate-900 bg-slate-100 px-2.5 py-1 rounded border border-slate-300">
+                                    Total: {formatRupiah(file.totalAmount)}
+                                  </span>
                                 </div>
                               </div>
-                            );
-                          })()}
+
+                              <div style={{ border: '1.5px solid #10b981', borderRadius: '8px', padding: '12px', background: '#ecfdf5' }}>
+                                <div style={{ fontSize: '9px', fontWeight: 'bold', textTransform: 'uppercase', color: '#047857', marginBottom: '8px' }}>
+                                  BUKTI TRANSFER PENCAIRAN RESMI ({file.disbursementProofFileName || 'Bukti TF'}) • TGL CAIR: {file.disbursementDate ? toDisplayDate(file.disbursementDate) : '-'}
+                                </div>
+                                <img
+                                  src={file.disbursementProofImage}
+                                  alt="Bukti Transfer Pencairan"
+                                  style={{ maxHeight: '320px', width: 'auto', objectFit: 'contain', borderRadius: '4px', border: '1px solid #a7f3d0' }}
+                                />
+                              </div>
+                            </div>
+                          )}
                         </div>
                       </div>
                     </div>
@@ -1943,7 +1768,7 @@ export const PettyCashBillingView: React.FC<PettyCashBillingViewProps> = ({
                     )}
                   </div>
                   <p className="text-xs text-slate-400 mt-0.5">
-                    Periode: <b className="text-white">{toDisplayDate(selectedFileModal.startDate)} - {toDisplayDate(selectedFileModal.endDate)}</b> • Total: <b className="text-amber-300 font-mono">{formatRupiah(selectedFileModal.totalAmount)}</b> ({selectedFileModal.items.length} Nota Terkunci)
+                    Periode: <b className="text-white">{toDisplayDate(selectedFileModal.startDate)} - {toDisplayDate(selectedFileModal.endDate)}</b> • Total: <b className="text-amber-300 font-mono">{formatRupiah(selectedFileModal.totalAmount)}</b> ({selectedFileModal.items.length} Transaksi Terkunci)
                   </p>
                 </div>
               </div>
@@ -2023,85 +1848,66 @@ export const PettyCashBillingView: React.FC<PettyCashBillingViewProps> = ({
                 </div>
               </div>
 
-              {/* Gallery 1 baris 2 nota */}
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                {selectedFileModal.items.map((item, idx) => {
-                  const cleanItemDate = toDisplayDate(item.date);
-                  const fallbackSvg = generateReceiptSvg(
-                    item.vendorName,
-                    item.receiptNumber,
-                    cleanItemDate,
-                    item.amount,
-                    item.description
-                  );
-                  const proofSrc = getReceiptProofSrc(item);
-
-                  return (
-                    <div 
-                      key={item.id || idx}
-                      className="border border-slate-800 rounded-2xl overflow-hidden bg-slate-950 flex flex-col justify-between shadow-lg"
-                    >
-                      {/* Top Bar */}
-                      <div className="p-3 bg-slate-900 border-b border-slate-800 flex items-center justify-between text-xs">
-                        <div className="flex items-center gap-2">
-                          <span className="px-2 py-0.5 rounded bg-teal-500/20 text-teal-300 font-bold font-mono text-[11px]">
-                            #{idx + 1}
-                          </span>
-                          <span className="font-mono font-bold text-white truncate max-w-[170px]">
-                            {item.receiptNumber}
-                          </span>
-                        </div>
-                        <span className="font-mono font-black text-amber-300 text-sm">
-                          {formatRupiah(item.amount)}
-                        </span>
-                      </div>
-
-                      {/* Info Sub-bar */}
-                      <div className="px-3 py-1.5 bg-slate-900/60 border-b border-slate-800/80 text-[11px] text-slate-300 flex items-center justify-between">
-                        <div>
-                          <span>Tgl: <b className="font-mono text-white">{cleanItemDate}</b></span>
-                          <span className="mx-1.5">•</span>
-                          <span className="font-semibold text-slate-200">{item.vendorName}</span>
-                        </div>
-                        <span className="px-2 py-0.5 rounded bg-slate-800 text-slate-300 text-[10px] font-mono">
-                          {item.glAccountCode}
-                        </span>
-                      </div>
-
-                      {/* Image Frame */}
-                      <div className="h-48 p-2.5 bg-slate-900/30 flex items-center justify-center relative overflow-hidden group">
-                        <img 
-                          src={proofSrc} 
-                          alt={`Bukti Nota ${item.receiptNumber}`}
-                          onError={(e) => {
-                            if (e.currentTarget.src !== fallbackSvg) {
-                              e.currentTarget.src = fallbackSvg;
-                            }
-                          }}
-                          className="max-h-full max-w-full object-contain rounded-lg group-hover:scale-105 transition-transform" 
-                        />
-                        <button
-                          type="button"
-                          onClick={() => setSelectedProofPreview(item)}
-                          className="absolute inset-0 bg-slate-950/60 opacity-0 group-hover:opacity-100 flex items-center justify-center text-white text-xs font-bold transition-opacity"
-                        >
-                          <Eye className="w-5 h-5 mr-1" />
-                          <span>Perbesar Bukti Nota</span>
-                        </button>
-                      </div>
-
-                      {/* Footer */}
-                      <div className="p-3 bg-slate-900/80 border-t border-slate-800 text-xs flex items-center justify-between">
-                        <div className="truncate max-w-[260px] text-slate-300">
-                          {item.description}
-                        </div>
-                        <span className="px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-300 font-bold text-[10px]">
-                          ✓ LUNAS
-                        </span>
-                      </div>
-                    </div>
-                  );
-                })}
+              {/* Tabel Rincian Transaksi Berkas (Dengan Kolom Cost Center Pembebanan di Samping Kredit) */}
+              <div className="border border-slate-800 rounded-2xl overflow-hidden bg-slate-950">
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left text-xs">
+                    <thead className="bg-slate-900 text-slate-300 uppercase text-[10px] font-bold border-b border-slate-800">
+                      <tr>
+                        <th className="px-3 py-3 text-center w-10">NO</th>
+                        <th className="px-3 py-3 w-24">DATE</th>
+                        <th className="px-3 py-3 w-24">NO. AKUN</th>
+                        <th className="px-4 py-3">KETERANGAN PENGELUARAN</th>
+                        <th className="px-3 py-3 text-right w-32">DEBIT (IDR)</th>
+                        <th className="px-3 py-3 text-right w-32">KREDIT (IDR)</th>
+                        <th className="px-3 py-3 text-left w-44">COST CENTER PEMBEBANAN</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-800 text-slate-300">
+                      {selectedFileModal.items.map((item, idx) => (
+                        <tr key={item.id || idx} className="hover:bg-slate-900/60 transition-colors">
+                          <td className="px-3 py-2.5 text-center font-mono text-slate-400">{idx + 1}</td>
+                          <td className="px-3 py-2.5 font-mono text-slate-300 whitespace-nowrap">{toDisplayDate(item.date)}</td>
+                          <td className="px-3 py-2.5 font-mono text-amber-300 font-bold">{item.glAccountCode}</td>
+                          <td className="px-4 py-2.5">
+                            <div className="font-semibold text-white">{item.description}</div>
+                            <div className="text-[10px] text-slate-400 mt-0.5">
+                              Rekanan: <span className="text-slate-300">{item.vendorName}</span>
+                              {item.department ? ` • Dept: ${item.department}` : ''}
+                            </div>
+                          </td>
+                          <td className="px-3 py-2.5 text-right font-mono font-bold text-white">
+                            {formatRupiah(item.debit || item.amount)}
+                          </td>
+                          <td className="px-3 py-2.5 text-right font-mono font-bold text-cyan-300">
+                            {formatRupiah(item.kredit || item.amount)}
+                          </td>
+                          <td className="px-3 py-2.5 text-left">
+                            <span className="px-2.5 py-1 rounded-lg bg-cyan-500/10 text-cyan-300 border border-cyan-500/25 font-semibold text-[10px] inline-block">
+                              {resolveItemCostCenter(item)}
+                            </span>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                    <tfoot className="bg-slate-900 border-t-2 border-slate-700 font-bold text-xs text-white">
+                      <tr>
+                        <td colSpan={4} className="px-4 py-3 text-right uppercase tracking-wider text-slate-300">
+                          TOTAL TAGIHAN DIBAKUKAN:
+                        </td>
+                        <td className="px-3 py-3 text-right font-mono font-black text-amber-300 text-sm">
+                          {formatRupiah(selectedFileModal.totalAmount)}
+                        </td>
+                        <td className="px-3 py-3 text-right font-mono font-black text-cyan-300 text-sm">
+                          {formatRupiah(selectedFileModal.totalAmount)}
+                        </td>
+                        <td className="px-3 py-3 text-center text-[10px] text-emerald-400 font-bold">
+                          ✓ BALANCE / SEIMBANG
+                        </td>
+                      </tr>
+                    </tfoot>
+                  </table>
+                </div>
               </div>
             </div>
 
@@ -2116,65 +1922,6 @@ export const PettyCashBillingView: React.FC<PettyCashBillingViewProps> = ({
                 className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-semibold"
               >
                 Tutup Rincian
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* MODAL PRATINJAU BUKTI NOTA BESAR */}
-      {selectedProofPreview && (
-        <div className="fixed inset-0 z-60 flex items-center justify-center p-4 bg-slate-950/90 backdrop-blur-md">
-          <div className="bg-slate-900 border border-slate-700 text-white rounded-3xl max-w-2xl w-full p-5 space-y-4 shadow-2xl">
-            <div className="flex items-center justify-between border-b border-slate-800 pb-3">
-              <div className="flex items-center gap-2">
-                <Receipt className="w-5 h-5 text-teal-400" />
-                <span className="font-mono font-bold text-sm text-teal-300">
-                  {selectedProofPreview.receiptNumber}
-                </span>
-                <span className="text-xs text-slate-400 font-medium">({selectedProofPreview.vendorName})</span>
-              </div>
-              <button
-                type="button"
-                onClick={() => setSelectedProofPreview(null)}
-                className="p-1 rounded-lg hover:bg-slate-800 text-slate-400 hover:text-white"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-
-            <div className="max-h-[60vh] overflow-auto flex items-center justify-center p-3 bg-slate-950 rounded-2xl border border-slate-800">
-              <img 
-                src={getReceiptProofSrc(selectedProofPreview)} 
-                alt={`Nota Fisik ${selectedProofPreview.receiptNumber}`}
-                onError={(e) => {
-                  const fallback = generateReceiptSvg(
-                    selectedProofPreview.vendorName,
-                    selectedProofPreview.receiptNumber,
-                    toDisplayDate(selectedProofPreview.date),
-                    selectedProofPreview.amount,
-                    selectedProofPreview.description
-                  );
-                  if (e.currentTarget.src !== fallback) {
-                    e.currentTarget.src = fallback;
-                  }
-                }}
-                className="max-h-[500px] w-auto object-contain rounded-lg"
-              />
-            </div>
-
-            <div className="flex items-center justify-between text-xs text-slate-300 pt-1">
-              <div>
-                <span>Nominal: <b className="text-amber-300 font-mono">{formatRupiah(selectedProofPreview.amount)}</b></span>
-                <span className="mx-2">•</span>
-                <span>Tgl: <b className="font-mono">{toDisplayDate(selectedProofPreview.date)}</b></span>
-              </div>
-              <button
-                type="button"
-                onClick={() => setSelectedProofPreview(null)}
-                className="px-4 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-white font-bold"
-              >
-                Tutup
               </button>
             </div>
           </div>

@@ -89,6 +89,13 @@ export const OfficialGrnModal: React.FC<OfficialGrnModalProps> = ({
       (linkedPo?.prId && pr.id === linkedPo.prId) ||
       (linkedPo?.prNumber && pr.prNumber === linkedPo.prNumber)
   );
+  const grnCostCenter = (
+    grn.costCenterName ||
+    linkedPo?.costCenterName ||
+    linkedPr?.costCenterName ||
+    grn.department ||
+    '-'
+  ).trim();
 
   // Resolve digital signatures using authentic User Management profiles
   const receiverName = grn.receivedBy || 'Petugas Receiving GMCC';
@@ -423,6 +430,10 @@ export const OfficialGrnModal: React.FC<OfficialGrnModalProps> = ({
                     <span style="font-weight: bold; color: #475569;">Petugas Pemeriksa:</span>
                     <span style="font-weight: 700; color: #0f172a;">${escapeHtml(receiverName)}</span>
                   </div>
+                  <div style="font-size: 9.5px; line-height: 1.5; color: #334155; margin-top: 2px;">
+                    <span style="font-weight: bold; color: #475569;">Cost Center Pembebanan:</span>
+                    <span style="font-weight: 800; color: #0369a1;">${escapeHtml(grnCostCenter)}</span>
+                  </div>
                   <div style="font-size: 9px; color: #475569; line-height: 1.3; margin-top: 3px;">
                     <span style="font-weight: bold;">Pos Terima:</span>
                     <span>${escapeHtml(OFFICIAL_GMCC_ADDRESS)}</span>
@@ -707,6 +718,10 @@ export const OfficialGrnModal: React.FC<OfficialGrnModalProps> = ({
               <div>
                 <span className="text-slate-500 font-bold">Petugas Pemeriksa: </span>
                 <span className="font-semibold text-slate-800">{receiverName}</span>
+              </div>
+              <div>
+                <span className="text-slate-500 font-bold">Cost Center Pembebanan: </span>
+                <span className="font-bold text-cyan-800">{grnCostCenter}</span>
               </div>
               <div className="text-slate-700">
                 <span className="font-bold text-slate-500">Pos Terima: </span>

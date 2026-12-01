@@ -762,11 +762,18 @@ export const GoodsReceivingView: React.FC<GoodsReceivingViewProps> = ({
   // POs waiting for delivery or partially delivered
   const openPOs = pos.filter(p => p.status === 'ISSUED' || p.status === 'PARTIALLY_RECEIVED');
 
+  const resolveGrnCostCenter = (g: GoodsReceipt): string => {
+    const linkedPo = pos.find(p => p.id === g.poId || p.poNumber === g.poNumber);
+    return (g.costCenterName || linkedPo?.costCenterName || g.department || '-').trim();
+  };
+
   const filteredGrns = grns.filter((g) => {
-    return g.grnNumber.toLowerCase().includes(searchTerm.toLowerCase()) ||
-      g.poNumber.toLowerCase().includes(searchTerm.toLowerCase()) ||
-      g.vendorName.toLowerCase().includes(searchTerm.toLowerCase()) ||
-      g.deliveryOrderNumber.toLowerCase().includes(searchTerm.toLowerCase());
+    const q = searchTerm.toLowerCase();
+    return g.grnNumber.toLowerCase().includes(q) ||
+      g.poNumber.toLowerCase().includes(q) ||
+      g.vendorName.toLowerCase().includes(q) ||
+      g.deliveryOrderNumber.toLowerCase().includes(q) ||
+      resolveGrnCostCenter(g).toLowerCase().includes(q);
   });
 
   return (
@@ -838,6 +845,7 @@ export const GoodsReceivingView: React.FC<GoodsReceivingViewProps> = ({
                 <th className="px-4 py-3">Nomor PO</th>
                 <th className="px-4 py-3">Vendor / Rekanan</th>
                 <th className="px-4 py-3">Departemen</th>
+                <th className="px-4 py-3">Cost Center Pembebanan</th>
                 <th className="px-4 py-3">Batas Kirim</th>
                 <th className="px-4 py-3 text-right">Total Nilai</th>
                 <th className="px-4 py-3 text-center">Status Barang</th>
@@ -847,7 +855,7 @@ export const GoodsReceivingView: React.FC<GoodsReceivingViewProps> = ({
             <tbody className="divide-y divide-slate-800 text-slate-300">
               {openPOs.length === 0 ? (
                 <tr>
-                  <td colSpan={7} className="px-4 py-8 text-center text-slate-500">
+                  <td colSpan={8} className="px-4 py-8 text-center text-slate-500">
                     Tidak ada PO yang sedang menunggu penerimaan barang.
                   </td>
                 </tr>
@@ -873,6 +881,11 @@ export const GoodsReceivingView: React.FC<GoodsReceivingViewProps> = ({
                       </td>
                       <td className="px-4 py-3 text-slate-300">
                         {po.department}
+                      </td>
+                      <td className="px-4 py-3">
+                        <span className="px-2 py-0.5 rounded-md bg-cyan-500/10 text-cyan-300 border border-cyan-500/25 text-[10px] font-semibold inline-block">
+                          {po.costCenterName || '-'}
+                        </span>
                       </td>
                       <td className="px-4 py-3 text-slate-400">
                         {po.expectedDeliveryDate}
@@ -951,6 +964,7 @@ export const GoodsReceivingView: React.FC<GoodsReceivingViewProps> = ({
                 <th className="px-4 py-3">Waktu Penerimaan</th>
                 <th className="px-4 py-3">Ref PO</th>
                 <th className="px-4 py-3">Vendor</th>
+                <th className="px-4 py-3">Cost Center Pembebanan</th>
                 <th className="px-4 py-3">Surat Jalan / Nota</th>
                 <th className="px-4 py-3">Total Nota Diaudit</th>
                 <th className="px-4 py-3 text-center">Metode Pelunasan</th>
@@ -968,6 +982,11 @@ export const GoodsReceivingView: React.FC<GoodsReceivingViewProps> = ({
                     <td className="px-4 py-3 font-mono text-slate-300 whitespace-nowrap">{g.receiptDate}</td>
                     <td className="px-4 py-3 font-mono text-white font-semibold">{g.poNumber}</td>
                     <td className="px-4 py-3 text-slate-200 font-medium">{g.vendorName}</td>
+                    <td className="px-4 py-3">
+                      <span className="px-2 py-0.5 rounded-md bg-cyan-500/10 text-cyan-300 border border-cyan-500/25 text-[10px] font-semibold inline-block">
+                        {resolveGrnCostCenter(g)}
+                      </span>
+                    </td>
                     <td className="px-4 py-3 font-mono text-slate-400">{g.deliveryOrderNumber}</td>
                     <td className="px-4 py-3 font-mono font-bold text-cyan-300">{formatRupiah(g.totalInvoiceAudited || 0)}</td>
                     
@@ -1063,6 +1082,7 @@ export const GoodsReceivingView: React.FC<GoodsReceivingViewProps> = ({
                     );
                   })()}
                   <span>• Departemen: {targetPoForReceiving.department}</span>
+                  <span>• Cost Center Pembebanan: <b className="text-cyan-300">{targetPoForReceiving.costCenterName || '-'}</b></span>
                 </div>
               </div>
               <button
@@ -2050,7 +2070,7 @@ export const GoodsReceivingView: React.FC<GoodsReceivingViewProps> = ({
                     </span>
                   </div>
                   <p className="text-xs text-slate-400 mt-0.5">
-                    No. GRN: <b className="text-white font-mono">{editingGrn.grnNumber}</b> • PO Referensi: <b className="text-cyan-400 font-mono">{editingGrn.poNumber}</b> • Rekanan: <b className="text-slate-200">{editingGrn.vendorName}</b>
+                    No. GRN: <b className="text-white font-mono">{editingGrn.grnNumber}</b> • PO Referensi: <b className="text-cyan-400 font-mono">{editingGrn.poNumber}</b> • Rekanan: <b className="text-slate-200">{editingGrn.vendorName}</b> • Cost Center Pembebanan: <b className="text-cyan-300">{resolveGrnCostCenter(editingGrn)}</b>
                   </p>
                 </div>
               </div>

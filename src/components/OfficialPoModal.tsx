@@ -89,6 +89,13 @@ export const OfficialPoModal: React.FC<OfficialPoModalProps> = ({
     [vendors, po.vendorId, po.vendorName, po.vendorAddress, po.vendorPhone]
   );
 
+  const poCostCenter = (
+    po.costCenterName ||
+    (po.items?.[0] as any)?.costCenterName ||
+    po.department ||
+    '-'
+  ).trim();
+
   // Resolve authorized signatures (strictly ensuring Dept Head Finance is Arya, never Purchasing)
   const officialFinanceHead = findFinanceDeptHeadUser(users);
   const reqName = po.signatures.requestor?.name || 'Ignatius Riky (Head Chef)';
@@ -544,6 +551,10 @@ export const OfficialPoModal: React.FC<OfficialPoModalProps> = ({
                       <span style="font-weight: bold; color: #475569;">Syarat Bayar:</span> 
                       <span style="font-weight: 700; color: #0f172a;">${escapeHtml(po.paymentTerms)}</span>
                     </div>
+                    <div style="font-size: 9.5px; line-height: 1.5; color: #334155; margin-top: 2px;">
+                      <span style="font-weight: bold; color: #475569;">Cost Center Pembebanan:</span> 
+                      <span style="font-weight: 800; color: #0369a1;">${escapeHtml(poCostCenter)}</span>
+                    </div>
                     <div style="font-size: 9px; color: #475569; line-height: 1.3; margin-top: 3px;">
                       <span style="font-weight: bold;">Kirim Ke:</span> 
                       <span>${escapeHtml(OFFICIAL_GMCC_ADDRESS)}</span>
@@ -797,6 +808,10 @@ export const OfficialPoModal: React.FC<OfficialPoModalProps> = ({
               <div>
                 <span className="text-slate-500 font-bold">Syarat Bayar: </span>
                 <span className="font-semibold text-slate-800">{po.paymentTerms}</span>
+              </div>
+              <div>
+                <span className="text-slate-500 font-bold">Cost Center Pembebanan: </span>
+                <span className="font-bold text-cyan-800">{poCostCenter}</span>
               </div>
               <div className="text-slate-700">
                 <span className="font-bold text-slate-500">Kirim Ke: </span>

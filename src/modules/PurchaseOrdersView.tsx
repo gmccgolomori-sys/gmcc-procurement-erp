@@ -125,7 +125,8 @@ export const PurchaseOrdersView: React.FC<PurchaseOrdersViewProps> = ({
         p.poNumber.toLowerCase().includes(searchTerm.toLowerCase()) ||
         p.vendorName.toLowerCase().includes(searchTerm.toLowerCase()) ||
         p.prNumber.toLowerCase().includes(searchTerm.toLowerCase()) ||
-        p.department.toLowerCase().includes(searchTerm.toLowerCase());
+        p.department.toLowerCase().includes(searchTerm.toLowerCase()) ||
+        (p.costCenterName || '').toLowerCase().includes(searchTerm.toLowerCase());
       const matchesStatus = statusFilter === 'ALL' || p.status === statusFilter;
       
       const matchesPeriod = periodMode === 'ALL' || (p.orderDate && p.orderDate.startsWith(selectedMonth));
@@ -308,7 +309,7 @@ export const PurchaseOrdersView: React.FC<PurchaseOrdersViewProps> = ({
               type="text"
               value={searchTerm}
               onChange={(e) => setSearchTerm(e.target.value)}
-              placeholder="Cari nomor PO, vendor, atau nomor PR referensi..."
+              placeholder="Cari nomor PO, vendor, cost center, atau nomor PR referensi..."
               className="w-full pl-10 pr-4 py-2 rounded-xl bg-slate-800 border border-slate-700 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-cyan-500"
             />
           </div>
@@ -336,6 +337,7 @@ export const PurchaseOrdersView: React.FC<PurchaseOrdersViewProps> = ({
                 <th className="px-4 py-3.5">Tanggal Order</th>
                 <th className="px-4 py-3.5">Vendor / Rekanan</th>
                 <th className="px-4 py-3.5">Departemen</th>
+                <th className="px-4 py-3.5">Cost Center Pembebanan</th>
                 <th className="px-4 py-3.5">Nilai PO &amp; PPN</th>
                 <th className="px-4 py-3.5 text-center">Status Pajak (Purchasing)</th>
                 <th className="px-4 py-3.5">Ref PR</th>
@@ -346,7 +348,7 @@ export const PurchaseOrdersView: React.FC<PurchaseOrdersViewProps> = ({
             <tbody className="divide-y divide-slate-800 text-slate-300">
               {filteredPos.length === 0 ? (
                 <tr>
-                  <td colSpan={9} className="text-center py-12 text-slate-500">
+                  <td colSpan={10} className="text-center py-12 text-slate-500">
                     Belum ada Purchase Order yang cocok.
                   </td>
                 </tr>
@@ -389,6 +391,12 @@ export const PurchaseOrdersView: React.FC<PurchaseOrdersViewProps> = ({
 
                       <td className="px-4 py-3.5 text-slate-300">
                         {po.department}
+                      </td>
+
+                      <td className="px-4 py-3.5">
+                        <span className="px-2 py-0.5 rounded-md bg-cyan-500/10 text-cyan-300 border border-cyan-500/25 text-[10px] font-semibold inline-block">
+                          {po.costCenterName || '-'}
+                        </span>
                       </td>
 
                       <td className="px-4 py-3.5">

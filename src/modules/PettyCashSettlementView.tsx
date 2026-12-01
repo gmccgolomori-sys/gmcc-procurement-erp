@@ -10,7 +10,6 @@ import {
   PettyCashBillingFile,
   ReceiptProofItem,
   formatItdcInvoiceNumber,
-  expandExpenseReceiptProofs,
   toSafeNumber
 } from '../types/procurement';
 import {
@@ -54,12 +53,10 @@ import {
   Lock,
   AlertTriangle,
   Smartphone,
-  PenTool,
-  ClipboardPaste
+  PenTool
 } from 'lucide-react';
 import { getSpecimenSignature } from '../utils/signatureUtils';
 import {
-  optimizeReceiptImage,
   resolveReceiptImageSrc,
   deduplicateReceiptProofCopies,
   sanitizeDateString
@@ -144,8 +141,6 @@ export const PettyCashSettlementView: React.FC<PettyCashSettlementViewProps> = (
   const [sortOption, setSortOption] = useState<'DATE_DESC' | 'DATE_ASC' | 'COA_ASC' | 'AMOUNT_DESC' | 'AMOUNT_ASC'>('DATE_DESC');
 
   // Modals
-  const [selectedProofModal, setSelectedProofModal] = useState<ExpenseReceiptProof | null>(null);
-  const [proofModalActiveIndex, setProofModalActiveIndex] = useState<number>(0);
   const [selectedJvModal, setSelectedJvModal] = useState<ExpenseReceiptProof | null>(null);
   const [showAddExpenseModal, setShowAddExpenseModal] = useState(false);
   const [showPrintModal, setShowPrintModal] = useState(false);
@@ -154,9 +149,7 @@ export const PettyCashSettlementView: React.FC<PettyCashSettlementViewProps> = (
   const [pullGlAssignments, setPullGlAssignments] = useState<Record<string, { glCode: string; glName: string; department: string; paidBy: string }>>({});
   const [pullFilterType, setPullFilterType] = useState<'ALL' | 'PETTY_CASH' | 'UNPULLED'>('ALL');
 
-  // Printout & Uniform Receipt Appendix Configuration
-  const [printIncludeProofs, setPrintIncludeProofs] = useState(true);
-  const [printLayout, setPrintLayout] = useState<'grid-2' | 'grid-3' | 'grid-4'>('grid-2');
+  // Printout Scope Configuration
   const [printScope, setPrintScope] = useState<'ALL' | 'FILTERED'>('ALL');
 
   // Generator State (COA, Cost Center, Periode, Maks 50jt & Integritas Tanggal)
@@ -185,7 +178,6 @@ export const PettyCashSettlementView: React.FC<PettyCashSettlementViewProps> = (
   const [genMaxLimit] = useState<number>(50000000); // Plafon 50 Juta
   const [newPeriodNameInput, setNewPeriodNameInput] = useState('');
   const [genItdcInvoiceNumber, setGenItdcInvoiceNumber] = useState('');
-  const [selectedProofPreviewImage, setSelectedProofPreviewImage] = useState<string | null>(null);
 
   const MONTH_NAMES = [
     'Januari', 'Februari', 'Maret', 'April', 'Mei', 'Juni',
@@ -694,18 +686,29 @@ export const PettyCashSettlementView: React.FC<PettyCashSettlementViewProps> = (
   const [newDate, setNewDate] = useState(() => sanitizeDateString(new Date().toLocaleDateString('id-ID')));
   const [newVendor, setNewVendor] = useState('');
   const [newDepartment, setNewDepartment] = useState('Kitchen');
+  const [newCostCenter, setNewCostCenter] = useState(() => costCenters[0]?.name || 'F&B Culinary Central Kitchen');
   const [newGlCode, setNewGlCode] = useState('732-001');
   const [newGlName, setNewGlName] = useState('Kitchen Operating Expense');
   const [newDescription, setNewDescription] = useState('');
   const [newAmount, setNewAmount] = useState<number>(0);
   const [newAmountRaw, setNewAmountRaw] = useState<string>('');
-  const [newReceiptNumber, setNewReceiptNumber] = useState('');
-  const [newProofType, setNewProofType] = useState<ExpenseReceiptProof['proofType']>('NOTA_KONTAN');
   const [newPaidBy, setNewPaidBy] = useState('Agus');
-  const [newProofImage, setNewProofImage] = useState<string>('');
   const [manualExpenseError, setManualExpenseError] = useState<string | null>(null);
-  const [manualPasteNotice, setManualPasteNotice] = useState<{ type: 'success' | 'info'; text: string } | null>(null);
   const [confirmDeletePeriodId, setConfirmDeletePeriodId] = useState<string | null>(null);
+
+  // Resolve Cost Center Pembebanan for any Petty Cash item (direct, linked GRN, or linked PO)
+  const resolveItemCostCenter = (item: Pick<ExpenseReceiptProof, 'costCenterName' | 'grnNumber' | 'poNumber' | 'department'>): string => {
+    if (item.costCenterName && item.costCenterName.trim()) return item.costCenterName.trim();
+    const linkedGrn = item.grnNumber ? grns.find(g => g.grnNumber === item.grnNumber) : undefined;
+    if (linkedGrn?.costCenterName && linkedGrn.costCenterName.trim()) return linkedGrn.costCenterName.trim();
+    const linkedPo = item.poNumber
+      ? pos.find(p => p.poNumber === item.poNumber)
+      : (linkedGrn?.poId || linkedGrn?.poNumber)
+        ? pos.find(p => p.id === linkedGrn.poId || p.poNumber === linkedGrn.poNumber)
+        : undefined;
+    if (linkedPo?.costCenterName && linkedPo.costCenterName.trim()) return linkedPo.costCenterName.trim();
+    return (item.department || '-').trim();
+  };
 
   // Distinct departments in active period
   const departmentsList = useMemo(() => {
@@ -722,11 +725,12 @@ export const PettyCashSettlementView: React.FC<PettyCashSettlementViewProps> = (
     if (!activePeriod?.items) return [];
     const items = activePeriod.items.filter(it => {
       const q = searchQuery.toLowerCase();
+      const resolvedCc = resolveItemCostCenter(it).toLowerCase();
       const matchSearch = 
         it.description.toLowerCase().includes(q) ||
         it.vendorName.toLowerCase().includes(q) ||
-        it.receiptNumber.toLowerCase().includes(q) ||
         it.glAccountCode.toLowerCase().includes(q) ||
+        resolvedCc.includes(q) ||
         (it.coaName && it.coaName.toLowerCase().includes(q)) ||
         (it.jvNumber && it.jvNumber.toLowerCase().includes(q)) ||
         (it.itdcInvoiceNumber && it.itdcInvoiceNumber.toLowerCase().includes(q)) ||
@@ -1040,17 +1044,6 @@ export const PettyCashSettlementView: React.FC<PettyCashSettlementViewProps> = (
     showStatusBanner('success', `Tanda tangan Purchasing berhasil diperbarui atas nama ${stamp.name} (Tanggal Terbit: ${stamp.date}).`);
   };
 
-  const getItemProofSrc = (item: Pick<ExpenseReceiptProof, 'proofImageUrl' | 'vendorName' | 'receiptNumber' | 'date' | 'amount' | 'description'>) =>
-    resolveReceiptImageSrc(item.proofImageUrl, () =>
-      generateReceiptSvg(
-        item.vendorName || 'Vendor GMCC',
-        item.receiptNumber || 'NOTA',
-        sanitizeDateString(item.date),
-        Number(item.amount) || 0,
-        item.description || 'Pengeluaran Kas Kecil GMCC'
-      )
-    );
-
   // Kolom 2 (Tengah): Direview Oleh Finance Dept Head
   const financeDeptHeadInfo = useMemo(() => {
     const resolvedName = financeDeptHeadUser?.name || 'I Made Arya Dwi Semara Putra';
@@ -1134,22 +1127,7 @@ export const PettyCashSettlementView: React.FC<PettyCashSettlementViewProps> = (
     return itemsToPrint.reduce((acc, curr) => acc + (Number(curr.amount) || Number(curr.debit) || 0), 0);
   }, [itemsToPrint]);
 
-  // Expand ALL physical receipt photos across every Petty Cash item (including multi-nota GRN proofs)
-  const expandedPrintProofs = useMemo(() => {
-    return expandExpenseReceiptProofs(itemsToPrint, grns, (raw, item) =>
-      resolveReceiptImageSrc(raw, () =>
-        generateReceiptSvg(
-          item.vendorName || 'Vendor GMCC',
-          item.receiptNumber || 'NOTA',
-          sanitizeDateString(item.date),
-          Number(item.amount) || 0,
-          item.description || 'Pengeluaran Kas Kecil GMCC'
-        )
-      )
-    );
-  }, [itemsToPrint, grns]);
-
-  // Isolated Clean Landscape Print Handler (Image 2 style, no dark dashboard)
+  // Isolated Clean Landscape Print Handler (no dark dashboard)
   const handlePrintDocument = () => {
     const printContent = document.getElementById('petty-cash-print-sheet');
     if (!printContent) {
@@ -1254,69 +1232,6 @@ export const PettyCashSettlementView: React.FC<PettyCashSettlementViewProps> = (
               .break-before-page {
                 page-break-before: always;
                 break-before: page;
-              }
-              /* Grid nota sesuai pilihan layout user */
-              .receipt-grid-container {
-                display: grid !important;
-                grid-template-columns: repeat(${printLayout === 'grid-3' ? 3 : 2}, minmax(0, 1fr)) !important;
-                gap: 12px !important;
-                width: 100% !important;
-                margin-top: 10px !important;
-              }
-              .receipt-card-item {
-                border: 1.5px solid #0f172a !important;
-                border-radius: 8px !important;
-                overflow: hidden !important;
-                background: #ffffff !important;
-                page-break-inside: avoid !important;
-                break-inside: avoid !important;
-                display: flex !important;
-                flex-direction: column !important;
-                justify-content: space-between !important;
-              }
-              .receipt-card-header {
-                background: #0f172a !important;
-                color: #ffffff !important;
-                padding: 4px 8px !important;
-                display: flex !important;
-                justify-content: space-between !important;
-                align-items: center !important;
-                font-size: 9px !important;
-              }
-              .receipt-card-sub {
-                background: #f8fafc !important;
-                border-bottom: 1px solid #e2e8f0 !important;
-                padding: 3px 8px !important;
-                display: flex !important;
-                justify-content: space-between !important;
-                font-size: 8px !important;
-                color: #334155 !important;
-              }
-              .receipt-card-imgbox {
-                height: 150px !important;
-                max-height: 150px !important;
-                background: #f8fafc !important;
-                display: flex !important;
-                align-items: center !important;
-                justify-content: center !important;
-                padding: 4px !important;
-                position: relative !important;
-                overflow: hidden !important;
-              }
-              .receipt-card-imgbox img {
-                max-height: 140px !important;
-                max-width: 100% !important;
-                object-fit: contain !important;
-              }
-              .receipt-card-footer {
-                background: #f8fafc !important;
-                border-top: 1px solid #e2e8f0 !important;
-                padding: 4px 8px !important;
-                display: flex !important;
-                justify-content: space-between !important;
-                align-items: center !important;
-                font-size: 8px !important;
-                color: #475569 !important;
               }
             </style>
           </head>
@@ -1695,14 +1610,9 @@ export const PettyCashSettlementView: React.FC<PettyCashSettlementViewProps> = (
     showStatusBanner('success', `File kas kecil baru "${autoPeriodName}" berhasil dibuat & disimpan dengan ${convertedItems.length} transaksi (${formatRupiah(generatorResult.acceptedTotal)}).`);
   };
 
-  // Add Manual Expense
+  // Add Manual Expense (Tanpa Nota Fisik - fokus Cost Center Pembebanan)
   const handleSaveNewExpense = (e: React.FormEvent) => {
     e.preventDefault();
-    const trimmedNota = newReceiptNumber.trim();
-    if (!trimmedNota) {
-      setManualExpenseError('Nomor Nota / Kwitansi wajib diisi manual sebelum melanjutkan.');
-      return;
-    }
     const parsedNominal = sanitizeStrictNumericInput(newAmountRaw || String(newAmount || ''), false);
     if (!parsedNominal.valid || parsedNominal.value <= 0) {
       setManualExpenseError('Nominal pengeluaran hanya menerima angka bulat positif (> 0) tanpa huruf atau simbol.');
@@ -1710,10 +1620,6 @@ export const PettyCashSettlementView: React.FC<PettyCashSettlementViewProps> = (
     }
     if (!newDescription.trim()) {
       setManualExpenseError('Deskripsi barang / keterangan pengeluaran wajib diisi.');
-      return;
-    }
-    if (!newProofImage) {
-      setManualExpenseError('Foto / scan bukti nota fisik wajib diunggah sebelum menyimpan transaksi.');
       return;
     }
     if (totalDebit + parsedNominal.value > 50000000) {
@@ -1725,21 +1631,21 @@ export const PettyCashSettlementView: React.FC<PettyCashSettlementViewProps> = (
 
     const cleanDate = sanitizeDateString(newDate) || sanitizeDateString(new Date().toLocaleDateString('id-ID'));
     const allExistingJvs = periods.flatMap(p => (p.items || []).map(it => it.jvNumber));
-    const notaNo = trimmedNota;
-    recordUsedDocumentNumber('NOTA', notaNo);
     const jvNo = allocateDocumentNumber('JV', allExistingJvs);
-    const proofImg = resolveReceiptImageSrc(newProofImage);
+    const autoRefNo = `PC/${Date.now().toString().slice(-6)}`;
+    recordUsedDocumentNumber('NOTA', autoRefNo);
     const matchedCoa = (coas || []).find(
       c => (c.glAccountCode || '').trim() === newGlCode.trim()
     );
 
     const newItem: ExpenseReceiptProof = {
       id: `exp-${Date.now()}`,
-      receiptNumber: notaNo,
+      receiptNumber: autoRefNo,
       itdcInvoiceNumber: activePeriod.itdcInvoiceNumber,
       date: cleanDate,
       vendorName: newVendor.trim() || 'Vendor Toko Labuan Bajo',
       department: newDepartment,
+      costCenterName: newCostCenter || costCenters[0]?.name || newDepartment,
       coaName: matchedCoa?.name || (newGlCode === '732-001' ? 'BPP' : 'NON BPP'),
       glAccountCode: newGlCode,
       glAccountName: newGlName,
@@ -1747,12 +1653,12 @@ export const PettyCashSettlementView: React.FC<PettyCashSettlementViewProps> = (
       amount: parsedNominal.value,
       debit: parsedNominal.value,
       kredit: parsedNominal.value,
-      proofType: newProofType,
+      proofType: 'NOTA_KONTAN',
       jvNumber: jvNo,
       sourceType: 'DIRECT_PETTY_CASH',
-      paidBy: newPaidBy,
+      paidBy: newPaidBy.trim() || currentUser.name || 'Purchasing',
       status: 'VERIFIED',
-      proofImageUrl: proofImg
+      proofImageUrl: ''
     };
 
     const updatedItems = deduplicateReceiptProofCopies([newItem, ...(activePeriod.items || [])]);
@@ -1772,10 +1678,8 @@ export const PettyCashSettlementView: React.FC<PettyCashSettlementViewProps> = (
     setNewAmount(0);
     setNewAmountRaw('');
     setNewVendor('');
-    setNewReceiptNumber('');
-    setNewProofImage('');
     setManualExpenseError(null);
-    showStatusBanner('success', `Pengeluaran baru ${newItem.receiptNumber} senilai ${formatRupiah(newItem.amount)} berhasil ditambahkan.`);
+    showStatusBanner('success', `Pengeluaran baru (${newItem.costCenterName}) senilai ${formatRupiah(newItem.amount)} berhasil ditambahkan.`);
   };
 
   // Delete Item
@@ -1789,94 +1693,6 @@ export const PettyCashSettlementView: React.FC<PettyCashSettlementViewProps> = (
     };
     onSavePeriod(updatedPeriod);
     showStatusBanner('info', 'Baris transaksi pengeluaran berhasil dihapus dari periode aktif.');
-  };
-
-  // Shared sharp high-clarity pixel & size optimization for uploaded or pasted receipt images
-  const processReceiptImageFile = async (file: File, fromClipboard = false) => {
-    setManualExpenseError(null);
-    try {
-      const optimized = await optimizeReceiptImage(file, {
-        maxDimension: 1400,
-        targetMaxBytes: 185_000,
-        initialQuality: 0.88
-      });
-      setNewProofImage(optimized);
-      if (fromClipboard) {
-        setManualPasteNotice({ type: 'success', text: '✓ Gambar bukti nota berhasil ditempel (paste) dari clipboard!' });
-      }
-    } catch {
-      const reader = new FileReader();
-      reader.onloadend = () => {
-        setNewProofImage(String(reader.result || ''));
-        if (fromClipboard) {
-          setManualPasteNotice({ type: 'success', text: '✓ Gambar bukti nota berhasil ditempel (paste) dari clipboard!' });
-        }
-      };
-      reader.readAsDataURL(file);
-    }
-  };
-
-  // Handle image upload from computer with sharp high-clarity pixel & size optimization
-  const handleUploadReceiptImage = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    try {
-      await processReceiptImageFile(file, false);
-    } finally {
-      e.target.value = '';
-    }
-  };
-
-  // Handle direct Ctrl+V / Cmd+V paste of receipt image inside modal or Nomor Nota input
-  const handleManualNotaImagePaste = (e: React.ClipboardEvent) => {
-    const clipboardData = e.clipboardData;
-    if (!clipboardData) return;
-
-    let imageFile: File | null = null;
-    if (clipboardData.items && clipboardData.items.length > 0) {
-      for (let i = 0; i < clipboardData.items.length; i++) {
-        const item = clipboardData.items[i];
-        if (item.type && item.type.startsWith('image/')) {
-          const blob = item.getAsFile();
-          if (blob) {
-            const ext = (item.type.split('/')[1] || 'png').replace(/[^a-z0-9]/gi, '');
-            imageFile = new File([blob], `Paste_Nota_${Date.now()}.${ext}`, { type: item.type });
-            break;
-          }
-        }
-      }
-    } else if (clipboardData.files && clipboardData.files.length > 0) {
-      const f = Array.from(clipboardData.files).find(file => file.type && file.type.startsWith('image/'));
-      if (f) imageFile = f;
-    }
-
-    if (imageFile) {
-      e.preventDefault();
-      void processReceiptImageFile(imageFile, true);
-    }
-  };
-
-  const handleReadManualClipboardImage = async () => {
-    try {
-      if (typeof navigator === 'undefined' || !navigator.clipboard || typeof navigator.clipboard.read !== 'function') {
-        setManualPasteNotice({ type: 'info', text: 'Klik di kolom Nomor Nota atau kotak bukti nota lalu tekan Ctrl+V (Cmd+V) untuk menempel gambar.' });
-        return;
-      }
-      const items = await navigator.clipboard.read();
-      for (let i = 0; i < items.length; i++) {
-        const imgType = items[i].types.find(t => t.startsWith('image/'));
-        if (imgType) {
-          const blob = await items[i].getType(imgType);
-          const ext = (imgType.split('/')[1] || 'png').replace(/[^a-z0-9]/gi, '');
-          const file = new File([blob], `Paste_Nota_${Date.now()}.${ext}`, { type: imgType });
-          await processReceiptImageFile(file, true);
-          return;
-        }
-      }
-      setManualPasteNotice({ type: 'info', text: 'Tidak ditemukan gambar di clipboard. Salin gambar/screenshot nota terlebih dahulu lalu tekan Ctrl+V.' });
-    } catch {
-      setManualPasteNotice({ type: 'info', text: 'Browser meminta tempel langsung: klik di kolom Nota lalu tekan Ctrl+V (atau Cmd+V).' });
-    }
   };
 
   return (
@@ -2070,7 +1886,7 @@ export const PettyCashSettlementView: React.FC<PettyCashSettlementViewProps> = (
           </div>
           <div className="text-[11px] text-emerald-400 mt-1 flex items-center gap-1">
             <CheckCircle2 className="w-3 h-3" />
-            <span>{activePeriod.items.length} Bukti Nota Fisik</span>
+            <span>{activePeriod.items.length} Item Transaksi</span>
           </div>
         </div>
 
@@ -2146,7 +1962,7 @@ export const PettyCashSettlementView: React.FC<PettyCashSettlementViewProps> = (
               type="text"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Cari nota, toko, akun, rincian..."
+              placeholder="Cari cost center, toko, akun, rincian..."
               className="w-full pl-8 pr-3 py-1.5 rounded-xl bg-slate-800 border border-slate-700 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-cyan-500"
             />
           </div>
@@ -2458,7 +2274,7 @@ export const PettyCashSettlementView: React.FC<PettyCashSettlementViewProps> = (
                 <th className="px-4 py-3">KETERANGAN PENGELUARAN</th>
                 <th className="px-3 py-3 text-right w-32">DEBIT (IDR)</th>
                 <th className="px-3 py-3 text-right w-32">KREDIT (IDR)</th>
-                <th className="px-3 py-3 text-center w-36">BUKTI NOTA / STRUK</th>
+                <th className="px-3 py-3 text-left w-44">COST CENTER PEMBEBANAN</th>
                 <th className="px-3 py-3 text-right w-28">AKSI</th>
               </tr>
             </thead>
@@ -2472,7 +2288,7 @@ export const PettyCashSettlementView: React.FC<PettyCashSettlementViewProps> = (
                       </div>
                       <h3 className="font-bold text-white text-sm">Belum Ada Transaksi Kas Kecil di Periode Ini</h3>
                       <p className="text-xs text-slate-400">
-                        Data contoh BPP telah dibersihkan. Anda dapat menarik transaksi belanja riil dari Penerimaan Barang (GRN) yang terhubung dengan PO, atau mencatat nota pengeluaran baru.
+                        Data contoh BPP telah dibersihkan. Anda dapat menarik transaksi belanja riil dari Penerimaan Barang (GRN) yang terhubung dengan PO, atau mencatat pengeluaran kas kecil baru.
                       </p>
                       <div className="flex flex-wrap items-center justify-center gap-2 pt-2">
                         <button
@@ -2534,19 +2350,11 @@ export const PettyCashSettlementView: React.FC<PettyCashSettlementViewProps> = (
                       {formatRupiah(item.kredit)}
                     </td>
 
-                    {/* BUKTI NOTA */}
-                    <td className="px-3 py-2.5 text-center">
-                      <button
-                        onClick={() => {
-                          setProofModalActiveIndex(0);
-                          setSelectedProofModal(item);
-                        }}
-                        className="px-2.5 py-1 rounded-lg bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-400 border border-emerald-500/30 font-semibold text-[10px] inline-flex items-center gap-1.5 transition-all shadow-sm group"
-                        title="Klik untuk melihat bukti fisik nota / struk / kwitansi"
-                      >
-                        <FileCheck className="w-3 h-3 text-emerald-400 group-hover:scale-110 transition-transform" />
-                        <span className="truncate max-w-[90px]">{item.receiptNumber}</span>
-                      </button>
+                    {/* COST CENTER PEMBEBANAN */}
+                    <td className="px-3 py-2.5 text-left">
+                      <span className="px-2.5 py-1 rounded-lg bg-cyan-500/10 text-cyan-300 border border-cyan-500/25 font-semibold text-[10px] inline-block leading-snug">
+                        {resolveItemCostCenter(item)}
+                      </span>
                     </td>
 
                     {/* AKSI */}
@@ -2662,7 +2470,7 @@ export const PettyCashSettlementView: React.FC<PettyCashSettlementViewProps> = (
                   <CheckCircle2 className="w-3 h-3 text-cyan-400" />
                   <span>Direview Finance Dept Head</span>
                 </span>
-                <span className="text-[9.5px] text-slate-500 mt-0.5">Sesuai Dokumen Kwitansi &amp; Nota GRN</span>
+                <span className="text-[9.5px] text-slate-500 mt-0.5">Sesuai Rekapitulasi Transaksi &amp; Cost Center</span>
               </div>
 
               <div>
@@ -2710,188 +2518,7 @@ export const PettyCashSettlementView: React.FC<PettyCashSettlementViewProps> = (
         </div>
       </div>
 
-      {/* MODAL 1: LIHAT BUKTI FISIK NOTA / KWITANSI / STRUK */}
-      {selectedProofModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-slate-950/85 backdrop-blur-md overflow-hidden">
-          <div className="bg-slate-900 border border-slate-700 text-slate-100 rounded-2xl max-w-2xl w-full shadow-2xl overflow-hidden flex flex-col max-h-[92vh]">
-            {/* Header */}
-            <div className="flex items-center justify-between px-5 py-3.5 border-b border-slate-800 bg-slate-800/60 shrink-0">
-              <div className="flex items-center gap-2">
-                <FileCheck className="w-5 h-5 text-emerald-400" />
-                <div>
-                  <h3 className="font-bold text-white text-sm">
-                    Bukti Fisik Nota / Struk Pengadaan Barang
-                  </h3>
-                  <div className="text-[10px] text-slate-400 font-mono">
-                    Nomor: {selectedProofModal.receiptNumber} • {selectedProofModal.vendorName}
-                  </div>
-                </div>
-              </div>
-              <button
-                onClick={() => setSelectedProofModal(null)}
-                className="p-1 rounded-lg hover:bg-slate-700 text-slate-400 hover:text-white"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-
-            {/* Body */}
-            {(() => {
-              const modalProofList = (selectedProofModal.receiptProofItems && selectedProofModal.receiptProofItems.length > 0)
-                ? selectedProofModal.receiptProofItems
-                : (selectedProofModal.proofImages && selectedProofModal.proofImages.length > 0)
-                ? selectedProofModal.proofImages.map((img, idx) => ({
-                    id: `p-${idx}`,
-                    orderIndex: idx + 1,
-                    proofNumber: `${selectedProofModal.receiptNumber}-${String(idx + 1).padStart(2, '0')}`,
-                    imageUrl: img,
-                    caption: `Foto Nota #${idx + 1}`
-                  }))
-                : selectedProofModal.proofImageUrl
-                ? [{
-                    id: 'p-0',
-                    orderIndex: 1,
-                    proofNumber: `${selectedProofModal.receiptNumber}-01`,
-                    imageUrl: selectedProofModal.proofImageUrl,
-                    caption: 'Bukti Nota Utama'
-                  }]
-                : [];
-
-              const currentPhoto = modalProofList[proofModalActiveIndex] || modalProofList[0];
-
-              return (
-                <div className="p-5 overflow-y-auto space-y-4">
-                  {/* Multi-Photo Carousel / Tabs if > 1 photos */}
-                  {modalProofList.length > 1 && (
-                    <div className="flex items-center justify-between pb-2 border-b border-slate-800">
-                      <div className="flex items-center gap-1.5 overflow-x-auto pb-1 max-w-[80%]">
-                        {modalProofList.map((item, idx) => (
-                          <button
-                            key={item.id}
-                            type="button"
-                            onClick={() => setProofModalActiveIndex(idx)}
-                            className={`px-3 py-1 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 shrink-0 ${
-                              proofModalActiveIndex === idx
-                                ? 'bg-cyan-500 text-slate-950 shadow-md shadow-cyan-500/20'
-                                : 'bg-slate-800 text-slate-300 hover:bg-slate-700'
-                            }`}
-                          >
-                            <span>Nota #{item.orderIndex}</span>
-                            <span className="font-mono text-[10px] opacity-80">({item.proofNumber})</span>
-                          </button>
-                        ))}
-                      </div>
-                      <span className="text-[11px] font-mono text-cyan-400 font-bold shrink-0">
-                        {proofModalActiveIndex + 1} / {modalProofList.length}
-                      </span>
-                    </div>
-                  )}
-
-                  {/* Receipt Preview Image */}
-                  <div className="border border-slate-800 rounded-xl overflow-hidden bg-slate-950 flex flex-col items-center justify-center p-2 shadow-inner relative">
-                    {(() => {
-                      const resolvedPhotoSrc = resolveReceiptImageSrc(
-                        currentPhoto?.imageUrl,
-                        () => generateReceiptSvg(
-                          selectedProofModal.vendorName,
-                          selectedProofModal.receiptNumber,
-                          sanitizeDateString(selectedProofModal.date),
-                          selectedProofModal.amount,
-                          selectedProofModal.description
-                        )
-                      );
-                      return resolvedPhotoSrc ? (
-                        <>
-                          <img 
-                            src={resolvedPhotoSrc} 
-                            alt={`Bukti ${currentPhoto?.proofNumber || selectedProofModal.receiptNumber}`}
-                            className="max-h-[380px] w-auto object-contain rounded-lg shadow-lg"
-                            onError={(e) => {
-                              const img = e.currentTarget;
-                              if (img.dataset.fallbackApplied) return;
-                              img.dataset.fallbackApplied = '1';
-                              img.src = generateReceiptSvg(
-                                selectedProofModal.vendorName,
-                                selectedProofModal.receiptNumber,
-                                sanitizeDateString(selectedProofModal.date),
-                                selectedProofModal.amount,
-                                selectedProofModal.description
-                              );
-                            }}
-                          />
-                          {currentPhoto?.caption && (
-                            <div className="mt-2 text-center text-xs text-slate-400 italic">
-                              {currentPhoto.caption}
-                            </div>
-                          )}
-                          <span className="absolute top-3 left-3 px-2 py-0.5 rounded bg-slate-950/85 text-cyan-300 font-mono text-[11px] font-bold border border-cyan-500/30">
-                            {currentPhoto?.proofNumber || selectedProofModal.receiptNumber}
-                          </span>
-                        </>
-                      ) : (
-                        <div className="p-8 text-center text-slate-500 italic">
-                          Scan bukti nota fisik tidak tersedia.
-                        </div>
-                      );
-                    })()}
-                  </div>
-
-              {/* Transaction Metadata */}
-              <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 p-3 rounded-xl bg-slate-800/60 border border-slate-700 text-xs">
-                <div>
-                  <span className="text-slate-400 block text-[10px] uppercase">Tanggal Transaksi</span>
-                  <span className="font-mono font-bold text-white">{sanitizeDateString(selectedProofModal.date)}</span>
-                </div>
-                <div>
-                  <span className="text-slate-400 block text-[10px] uppercase">Total Nilai Nota</span>
-                  <span className="font-mono font-bold text-cyan-400">{formatRupiah(selectedProofModal.amount)}</span>
-                </div>
-                <div>
-                  <span className="text-slate-400 block text-[10px] uppercase">Departemen Pembebanan</span>
-                  <span className="font-bold text-white">{selectedProofModal.department}</span>
-                </div>
-                <div>
-                  <span className="text-slate-400 block text-[10px] uppercase">Akun GL Pembukuan</span>
-                  <span className="font-mono text-amber-300 font-bold">{selectedProofModal.glAccountCode}</span>
-                </div>
-                <div>
-                  <span className="text-slate-400 block text-[10px] uppercase">Petugas Penanggung Jawab</span>
-                  <span className="font-bold text-slate-200">{selectedProofModal.paidBy || 'Agus'}</span>
-                </div>
-                <div>
-                  <span className="text-slate-400 block text-[10px] uppercase">Status Validasi</span>
-                  <span className="px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-300 font-bold text-[10px]">
-                    ✓ Disetujui Finance
-                  </span>
-                </div>
-              </div>
-            </div>
-            ); })()}
-
-            {/* Footer */}
-            <div className="px-5 py-3 border-t border-slate-800 bg-slate-950 flex items-center justify-between">
-              <button
-                onClick={() => {
-                  setSelectedJvModal(selectedProofModal);
-                  setSelectedProofModal(null);
-                }}
-                className="px-3.5 py-1.5 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-white text-xs font-bold flex items-center gap-1.5 transition-colors"
-              >
-                <FileText className="w-3.5 h-3.5" />
-                <span>Lihat Formulir Journal Voucher (JV)</span>
-              </button>
-              <button
-                onClick={() => setSelectedProofModal(null)}
-                className="px-4 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-bold"
-              >
-                Tutup
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* MODAL 2: JOURNAL VOUCHER (JV) ENTRY FORM SESUAI DOKUMEN PDF (HALAMAN 2-31) */}
+      {/* MODAL 1: JOURNAL VOUCHER (JV) ENTRY FORM */}
       {selectedJvModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-slate-950/85 backdrop-blur-md overflow-hidden">
           <div className="bg-white text-slate-900 rounded-2xl max-w-3xl w-full shadow-2xl overflow-hidden flex flex-col max-h-[92vh]">
@@ -2982,24 +2609,20 @@ export const PettyCashSettlementView: React.FC<PettyCashSettlementViewProps> = (
                 </table>
               </div>
 
-              {/* Supporting Document Reference */}
-              <div className="p-3.5 rounded-xl border border-dashed border-slate-300 bg-slate-50 flex items-center justify-between">
+              {/* Cost Center Pembebanan & Supporting Reference */}
+              <div className="p-3.5 rounded-xl border border-dashed border-slate-300 bg-slate-50 flex flex-wrap items-center justify-between gap-2">
                 <div>
-                  <span className="font-bold text-slate-900 block">Lampiran Bukti Nota / Kwitansi Asli:</span>
-                  <span className="text-slate-600 font-mono text-[11px]">
-                    No: {selectedJvModal.receiptNumber} • Toko: {selectedJvModal.vendorName}
+                  <span className="font-bold text-slate-900 block">Cost Center Pembebanan:</span>
+                  <span className="text-cyan-800 font-bold text-xs">
+                    {resolveItemCostCenter(selectedJvModal)}
                   </span>
                 </div>
-                <button
-                  onClick={() => {
-                    setSelectedProofModal(selectedJvModal);
-                    setSelectedJvModal(null);
-                  }}
-                  className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs flex items-center gap-1.5"
-                >
-                  <Eye className="w-3.5 h-3.5" />
-                  <span>Buka Scan Bukti Fisik</span>
-                </button>
+                <div className="text-right">
+                  <span className="text-slate-500 block text-[10px] uppercase font-bold">Rekanan / Referensi</span>
+                  <span className="text-slate-700 font-mono text-[11px]">
+                    {selectedJvModal.vendorName}{selectedJvModal.poNumber ? ` • ${selectedJvModal.poNumber}` : ''}
+                  </span>
+                </div>
               </div>
 
               {/* Signatures on Voucher */}
@@ -3048,14 +2671,14 @@ export const PettyCashSettlementView: React.FC<PettyCashSettlementViewProps> = (
         </div>
       )}
 
-      {/* MODAL 3: TAMBAH NOTA / PENGELUARAN MANUAL */}
+      {/* MODAL 2: TAMBAH PENGELUARAN KAS KECIL MANUAL (TANPA NOTA FISIK) */}
       {showAddExpenseModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-slate-950/85 backdrop-blur-md overflow-hidden">
           <div className="bg-slate-900 border border-slate-700 text-slate-100 rounded-2xl max-w-xl w-full shadow-2xl overflow-hidden flex flex-col max-h-[92vh]">
             <div className="flex items-center justify-between px-5 py-3.5 border-b border-slate-800 bg-slate-800/60 shrink-0">
               <h3 className="font-bold text-white text-sm flex items-center gap-2">
                 <Plus className="w-4 h-4 text-emerald-400" />
-                <span>Tambah Transaksi Nota Pengeluaran Baru</span>
+                <span>Tambah Pengeluaran Kas Kecil Baru</span>
               </h3>
               <button
                 onClick={() => setShowAddExpenseModal(false)}
@@ -3067,7 +2690,6 @@ export const PettyCashSettlementView: React.FC<PettyCashSettlementViewProps> = (
 
             <form
               onSubmit={handleSaveNewExpense}
-              onPaste={handleManualNotaImagePaste}
               className="p-5 overflow-y-auto space-y-4 text-xs"
             >
               <div className="grid grid-cols-2 gap-3">
@@ -3083,25 +2705,19 @@ export const PettyCashSettlementView: React.FC<PettyCashSettlementViewProps> = (
                   />
                 </div>
                 <div>
-                  <label className="block text-slate-300 font-semibold mb-1">
-                    Nomor Nota / Kwitansi Fisik * <span className="text-[10px] text-cyan-400 font-normal">(Bisa Ctrl+V foto nota)</span>
-                  </label>
-                  <input
-                    type="text"
-                    value={newReceiptNumber}
-                    onChange={(e) => {
-                      setNewReceiptNumber(e.target.value);
-                      if (manualExpenseError) setManualExpenseError(null);
-                    }}
-                    onPaste={handleManualNotaImagePaste}
-                    placeholder="Masukkan no. nota atau Ctrl+V gambar nota..."
-                    className={`w-full px-3 py-2 rounded-xl bg-slate-800 border text-white font-mono focus:outline-none ${
-                      !newReceiptNumber.trim()
-                        ? 'border-amber-500/70 focus:border-amber-400'
-                        : 'border-slate-700 focus:border-cyan-500'
-                    }`}
+                  <label className="block text-slate-300 font-semibold mb-1">Cost Center Pembebanan *</label>
+                  <select
+                    value={newCostCenter}
+                    onChange={(e) => setNewCostCenter(e.target.value)}
+                    className="w-full px-3 py-2 rounded-xl bg-slate-800 border border-slate-700 text-cyan-300 font-semibold"
                     required
-                  />
+                  >
+                    {costCenters.map(cc => (
+                      <option key={cc.id} value={cc.name}>
+                        {cc.code ? `${cc.code} - ` : ''}{cc.name}
+                      </option>
+                    ))}
+                  </select>
                 </div>
               </div>
 
@@ -3165,7 +2781,7 @@ export const PettyCashSettlementView: React.FC<PettyCashSettlementViewProps> = (
 
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="block text-slate-300 font-semibold mb-1">Nominal Nota (IDR) *</label>
+                  <label className="block text-slate-300 font-semibold mb-1">Nominal Pengeluaran (IDR) *</label>
                   <input
                     type="text"
                     inputMode="numeric"
@@ -3185,7 +2801,7 @@ export const PettyCashSettlementView: React.FC<PettyCashSettlementViewProps> = (
                     onChange={(e) => {
                       const res = sanitizeStrictNumericInput(e.target.value, false);
                       if (!res.valid) {
-                        setManualExpenseError('Kolom Nominal Nota hanya menerima angka bulat positif (0-9) tanpa huruf atau simbol.');
+                        setManualExpenseError('Kolom Nominal Pengeluaran hanya menerima angka bulat positif (0-9) tanpa huruf atau simbol.');
                         return;
                       }
                       setManualExpenseError(null);
@@ -3198,115 +2814,21 @@ export const PettyCashSettlementView: React.FC<PettyCashSettlementViewProps> = (
                   />
                 </div>
                 <div>
-                  <label className="block text-slate-300 font-semibold mb-1">Jenis Bukti Fisik</label>
-                  <select
-                    value={newProofType}
-                    onChange={(e) => setNewProofType(e.target.value as any)}
+                  <label className="block text-slate-300 font-semibold mb-1">Penanggung Jawab (PIC)</label>
+                  <input
+                    type="text"
+                    value={newPaidBy}
+                    onChange={(e) => setNewPaidBy(e.target.value)}
+                    placeholder="Nama staf penanggung jawab..."
                     className="w-full px-3 py-2 rounded-xl bg-slate-800 border border-slate-700 text-white"
-                  >
-                    <option value="NOTA_KONTAN">Nota Kontan Toko</option>
-                    <option value="KWITANSI">Kwitansi Asli Lunas</option>
-                    <option value="STRUK_KASIR">Struk Kasir / Mesin Kasir / SPBU</option>
-                    <option value="BUKTI_TRANSFER">Bukti Transfer Bank / KlikBCA</option>
-                    <option value="INVOICE">Faktur / Invoice Vendor</option>
-                  </select>
+                  />
                 </div>
               </div>
 
-              {/* Upload atau Paste Bukti Nota Fisik (Wajib) */}
-              <div
-                tabIndex={0}
-                onPaste={handleManualNotaImagePaste}
-                className="pt-2 border-t border-slate-800 space-y-2.5 outline-none rounded-xl"
-              >
-                <div className="flex items-center justify-between gap-2">
-                  <label className="block text-slate-300 font-semibold">
-                    Unggah / Tempel (Paste) Foto Bukti Nota Fisik *
-                  </label>
-                  <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full border ${
-                    newProofImage
-                      ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
-                      : 'bg-amber-500/15 text-amber-300 border-amber-500/40'
-                  }`}>
-                    {newProofImage ? '✓ Foto Nota Siap' : 'Wajib Diunggah / Paste'}
-                  </span>
-                </div>
-
-                <div className="flex flex-wrap items-center gap-2.5">
-                  <label className="px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-cyan-400 font-bold text-xs flex items-center gap-2 cursor-pointer transition-colors">
-                    <Upload className="w-3.5 h-3.5" />
-                    <span>{newProofImage ? 'Ganti Berkas Nota...' : 'Pilih Berkas Foto Nota...'}</span>
-                    <input
-                      type="file"
-                      accept="image/*"
-                      onChange={(e) => {
-                        setManualExpenseError(null);
-                        setManualPasteNotice(null);
-                        handleUploadReceiptImage(e);
-                      }}
-                      className="hidden"
-                    />
-                  </label>
-                  <button
-                    type="button"
-                    onClick={() => void handleReadManualClipboardImage()}
-                    className="px-3.5 py-2 rounded-xl bg-emerald-600/20 hover:bg-emerald-600/35 border border-emerald-500/40 text-emerald-300 font-bold text-xs flex items-center gap-1.5 transition-colors"
-                    title="Tempel gambar nota dari clipboard (Ctrl+V)"
-                  >
-                    <ClipboardPaste className="w-3.5 h-3.5" />
-                    <span>Tempel Gambar (Ctrl+V)</span>
-                  </button>
-                  {newProofImage ? (
-                    <div className="flex items-center gap-2">
-                      <img
-                        src={resolveReceiptImageSrc(newProofImage)}
-                        alt="Pratinjau Nota"
-                        className="h-12 w-12 rounded-lg object-cover border border-emerald-500/40 bg-slate-950"
-                      />
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setNewProofImage('');
-                          setManualPasteNotice(null);
-                        }}
-                        className="text-[11px] text-rose-400 hover:text-rose-300 font-semibold underline"
-                      >
-                        Hapus Foto
-                      </button>
-                    </div>
-                  ) : (
-                    <div
-                      tabIndex={0}
-                      onPaste={handleManualNotaImagePaste}
-                      className="w-full p-2.5 rounded-xl bg-slate-950/70 border border-dashed border-amber-500/50 hover:border-cyan-400/70 focus:border-cyan-400 outline-none text-[11px] text-amber-200/90 cursor-pointer transition-colors"
-                    >
-                      Pilih file foto nota atau langsung tekan <b>Ctrl+V</b> di kolom Nomor Nota / area ini untuk menempel gambar nota.
-                    </div>
-                  )}
-                </div>
-
-                {manualPasteNotice && (
-                  <div className={`px-3 py-1.5 rounded-xl border text-[11px] font-semibold flex items-center gap-2 ${
-                    manualPasteNotice.type === 'success'
-                      ? 'bg-emerald-500/15 border-emerald-500/35 text-emerald-300'
-                      : 'bg-cyan-500/10 border-cyan-500/30 text-cyan-200'
-                  }`}>
-                    <ClipboardPaste className="w-3.5 h-3.5 shrink-0" />
-                    <span>{manualPasteNotice.text}</span>
-                  </div>
-                )}
-              </div>
-
-              {(manualExpenseError || !newReceiptNumber.trim() || !newProofImage) && (
-                <div className={`p-2.5 rounded-xl border text-[11px] flex items-center gap-2 ${
-                  manualExpenseError
-                    ? 'bg-rose-950/60 border-rose-500/40 text-rose-200'
-                    : 'bg-amber-950/40 border-amber-500/30 text-amber-200'
-                }`}>
-                  <AlertCircle className={`w-4 h-4 shrink-0 ${manualExpenseError ? 'text-rose-400' : 'text-amber-400'}`} />
-                  <span>
-                    {manualExpenseError || 'Masukkan Nomor Nota fisik dan unggah Foto Bukti Nota agar dapat menyimpan pengeluaran.'}
-                  </span>
+              {manualExpenseError && (
+                <div className="p-2.5 rounded-xl border text-[11px] flex items-center gap-2 bg-rose-950/60 border-rose-500/40 text-rose-200">
+                  <AlertCircle className="w-4 h-4 shrink-0 text-rose-400" />
+                  <span>{manualExpenseError}</span>
                 </div>
               )}
 
@@ -3323,9 +2845,9 @@ export const PettyCashSettlementView: React.FC<PettyCashSettlementViewProps> = (
                 </button>
                 <button
                   type="submit"
-                  disabled={!newReceiptNumber.trim() || !newProofImage}
+                  disabled={!newDescription.trim() || newAmount <= 0}
                   className={`px-5 py-2 rounded-xl font-bold transition-all ${
-                    !newReceiptNumber.trim() || !newProofImage
+                    !newDescription.trim() || newAmount <= 0
                       ? 'bg-slate-800 text-slate-500 border border-slate-700 cursor-not-allowed'
                       : 'bg-cyan-600 hover:bg-cyan-500 text-white shadow-lg shadow-cyan-600/30'
                   }`}
@@ -3338,7 +2860,7 @@ export const PettyCashSettlementView: React.FC<PettyCashSettlementViewProps> = (
         </div>
       )}
 
-      {/* MODAL 4: CETAK FORMAT PDF RESMI (REKAP KAS KECIL + LAMPIRAN BUKTI NOTA UKURAN SERAGAM) */}
+      {/* MODAL 3: CETAK FORMAT PDF RESMI (REKAP KAS KECIL TANPA NOTA) */}
       {showPrintModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-2 sm:p-4 bg-slate-950/90 backdrop-blur-md overflow-hidden print:p-0 print:bg-white print:static">
           <div className="bg-white text-slate-900 rounded-2xl max-w-5xl w-full shadow-2xl overflow-hidden flex flex-col max-h-[95vh] border border-slate-300 print:border-none print:shadow-none print:max-h-none print:overflow-visible">
@@ -3352,64 +2874,13 @@ export const PettyCashSettlementView: React.FC<PettyCashSettlementViewProps> = (
                     Pratinjau Cetak &amp; PDF Resmi GMCC
                   </span>
                   <span className="text-[10px] text-slate-500">
-                    Rekapitulasi Kas Kecil &amp; Lampiran Bukti Nota Berukuran Seragam
+                    Rekapitulasi Resmi Pertanggungjawaban Kas Kecil &amp; Cost Center Pembebanan
                   </span>
                 </div>
               </div>
 
               {/* Print Configuration Controls */}
               <div className="flex flex-wrap items-center gap-2">
-                {/* Checkbox: Include Proofs */}
-                <label className="flex items-center gap-1.5 cursor-pointer bg-white px-2.5 py-1.5 rounded-lg border border-slate-300 text-xs font-bold text-slate-800 hover:bg-slate-50 transition-colors shadow-xs">
-                  <input
-                    type="checkbox"
-                    checked={printIncludeProofs}
-                    onChange={(e) => setPrintIncludeProofs(e.target.checked)}
-                    className="rounded text-cyan-600 focus:ring-cyan-500 w-3.5 h-3.5 cursor-pointer"
-                  />
-                  <span>Sertakan Nota ({expandedPrintProofs.length})</span>
-                </label>
-
-                {/* Layout Density Selector (when proofs enabled) */}
-                {printIncludeProofs && (
-                  <div className="flex items-center gap-1 bg-white p-1 rounded-lg border border-slate-300 text-[11px] font-semibold">
-                    <span className="text-[9px] text-slate-400 font-bold px-1 uppercase">Layout:</span>
-                    <button
-                      onClick={() => setPrintLayout('grid-2')}
-                      className={`px-2 py-0.5 rounded transition-colors ${
-                        printLayout === 'grid-2'
-                          ? 'bg-cyan-600 text-white font-bold'
-                          : 'text-slate-600 hover:bg-slate-100'
-                      }`}
-                      title="2 Nota per baris - Ukuran standar besar & paling mudah dibaca"
-                    >
-                      2 Nota / Baris
-                    </button>
-                    <button
-                      onClick={() => setPrintLayout('grid-3')}
-                      className={`px-2 py-0.5 rounded transition-colors ${
-                        printLayout === 'grid-3'
-                          ? 'bg-cyan-600 text-white font-bold'
-                          : 'text-slate-600 hover:bg-slate-100'
-                      }`}
-                      title="3 Nota per baris - Format rapi arsip dokumen"
-                    >
-                      3 Nota / Baris
-                    </button>
-                    <button
-                      onClick={() => setPrintLayout('grid-4')}
-                      className={`px-2 py-0.5 rounded transition-colors ${
-                        printLayout === 'grid-4'
-                          ? 'bg-cyan-600 text-white font-bold'
-                          : 'text-slate-600 hover:bg-slate-100'
-                      }`}
-                      title="4 Nota per lembar - Grid 2x2 kompak"
-                    >
-                      4 per Lembar (2x2)
-                    </button>
-                  </div>
-                )}
-
                 {/* Filter Scope Selector */}
                 {selectedDepartment !== 'ALL' && (
                   <div className="flex items-center gap-1 bg-white p-1 rounded-lg border border-slate-300 text-[11px] font-semibold">
@@ -3509,7 +2980,7 @@ export const PettyCashSettlementView: React.FC<PettyCashSettlementViewProps> = (
                       <th className="px-3 py-2 border-r border-slate-300">KETERANGAN PENGELUARAN</th>
                       <th className="px-2 py-2 text-right border-r border-slate-300 w-28">DEBIT (IDR)</th>
                       <th className="px-2 py-2 text-right border-r border-slate-300 w-28">KREDIT (IDR)</th>
-                      <th className="px-2 py-2 text-center w-24">NO. NOTA</th>
+                      <th className="px-2 py-2 text-left w-36">COST CENTER PEMBEBANAN</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-200">
@@ -3524,7 +2995,7 @@ export const PettyCashSettlementView: React.FC<PettyCashSettlementViewProps> = (
                         </td>
                         <td className="px-2 py-1.5 text-right font-mono font-bold border-r border-slate-200">{formatRupiah(it.debit)}</td>
                         <td className="px-2 py-1.5 text-right font-mono font-bold border-r border-slate-200">{formatRupiah(it.kredit)}</td>
-                        <td className="px-2 py-1.5 text-center font-mono text-[9px] text-slate-600">{it.receiptNumber}</td>
+                        <td className="px-2 py-1.5 text-left font-semibold text-[9px] text-slate-800">{resolveItemCostCenter(it)}</td>
                       </tr>
                     ))}
                   </tbody>
@@ -3637,161 +3108,6 @@ export const PettyCashSettlementView: React.FC<PettyCashSettlementViewProps> = (
                 </table>
               </div>
 
-              {/* LEMBAR 2+: LAMPIRAN BUKTI FISIK NOTA & STRUK DENGAN UKURAN SERAGAM (SESUAI REQUEST USER) */}
-              {printIncludeProofs && (
-                <div className="break-before-page pt-8 border-t-2 border-slate-900 mt-8 space-y-5">
-                  {/* Appendix Official Letterhead */}
-                  <div className="flex items-center justify-between border-b-2 border-slate-900 pb-3">
-                    <div className="flex items-center gap-3">
-                      <img 
-                        src={GMCC_LOGO_DARK} 
-                        alt="GMCC Logo" 
-                        className="gmcc-logo h-8 w-auto object-contain shrink-0" 
-                        style={{ maxHeight: '32px', height: '32px', maxWidth: '130px', width: 'auto', objectFit: 'contain' }}
-                      />
-                      <div>
-                        <h2 className="text-sm font-black uppercase text-slate-950 tracking-wide">
-                          LAMPIRAN BUKTI FISIK NOTA, KWITANSI &amp; STRUK PENGELUARAN
-                        </h2>
-                        <div className="text-[10px] text-slate-600 font-medium">
-                          GOLO MORI CONVENTION CENTER • FINANCE &amp; ACCOUNTING HUBS
-                        </div>
-                      </div>
-                    </div>
-                    <div className="text-right">
-                      <span className="px-2.5 py-1 rounded bg-slate-900 text-white font-mono text-[10px] font-bold uppercase">
-                        LAMPIRAN DOKUMEN PROOF
-                      </span>
-                      <div className="text-[10px] text-slate-500 font-mono mt-0.5">
-                        Periode: {activePeriodDisplayLabel}{activePeriod.itdcInvoiceNumber ? ` • Inv ITDC: ${activePeriod.itdcInvoiceNumber}` : ''}
-                      </div>
-                    </div>
-                  </div>
-
-                  {/* Appendix Audit Note & Summary */}
-                  <div className="p-3 bg-slate-50 border border-slate-300 rounded-lg flex flex-col sm:flex-row items-start sm:items-center justify-between gap-2 text-[10px]">
-                    <div className="text-slate-700">
-                      <b>Keterangan Lampiran:</b> Seluruh bukti fisik nota, struk kasir, faktur dan kwitansi di bawah ini telah diverifikasi keabsahannya dan dicocokkan dengan fisik barang oleh Tim Gudang &amp; Finance GMCC. Nomor urut (#) terindeks langsung dengan nomor baris rekapitulasi kas kecil di halaman 1.
-                    </div>
-                    <div className="shrink-0 font-mono font-bold text-slate-900 bg-white px-2.5 py-1 rounded border border-slate-200">
-                      Total Lampiran: <span className="text-cyan-800">{expandedPrintProofs.length} Nota</span> • Nilai: <span className="text-emerald-700">{formatRupiah(itemsToPrintTotal)}</span>
-                    </div>
-                  </div>
-
-                  {/* UNIFORM RECEIPT PROOF GRID - SEMUA FOTO NOTA FISIK TERLAMPIR */}
-                  <div 
-                    className={`receipt-grid-container grid gap-3.5 ${printLayout === 'grid-3' ? 'grid-cols-3 print:grid-cols-3' : 'grid-cols-2 print:grid-cols-2'}`}
-                    style={{
-                      display: 'grid',
-                      gridTemplateColumns: printLayout === 'grid-3' ? 'repeat(3, minmax(0, 1fr))' : 'repeat(2, minmax(0, 1fr))',
-                      gap: '12px',
-                      width: '100%'
-                    }}
-                  >
-                    {expandedPrintProofs.map((proofCard) => {
-                      const item = proofCard.sourceItem;
-
-                      return (
-                        <div 
-                          key={proofCard.key}
-                          className="receipt-card-item avoid-page-break border-2 border-slate-800 rounded-xl overflow-hidden bg-white shadow-sm flex flex-col justify-between"
-                          style={{ pageBreakInside: 'avoid', breakInside: 'avoid' }}
-                        >
-                          {/* Card Header Strip */}
-                          <div className="receipt-card-header bg-slate-900 text-white px-3 py-1.5 flex items-center justify-between">
-                            <div className="flex items-center gap-2 min-w-0">
-                              <span className="px-1.5 py-0.5 rounded bg-cyan-400 text-slate-950 font-black text-xs font-mono shrink-0">
-                                #{proofCard.globalIndex}
-                              </span>
-                              <span className="font-mono text-[10px] font-bold text-cyan-200 truncate max-w-[160px]">
-                                {proofCard.receiptNumber}
-                              </span>
-                              {proofCard.photoTotalInParent > 1 && (
-                                <span className="px-1 py-0.5 rounded bg-slate-700 text-slate-200 text-[8.5px] font-mono shrink-0">
-                                  {proofCard.photoIndexInParent}/{proofCard.photoTotalInParent}
-                                </span>
-                              )}
-                            </div>
-                            <span className="font-mono font-black text-amber-300 text-xs shrink-0">
-                              {formatRupiah(proofCard.amount)}
-                            </span>
-                          </div>
-
-                          {/* Secondary Meta Bar */}
-                          <div className="receipt-card-sub px-2.5 py-1 bg-slate-100 border-b border-slate-200 text-[9px] flex items-center justify-between text-slate-700">
-                            <div className="truncate max-w-[190px]">
-                              <span>Tgl: <b className="font-mono">{sanitizeDateString(proofCard.date)}</b></span>
-                              <span className="mx-1">•</span>
-                              <span className="font-semibold">{proofCard.vendorName}</span>
-                            </div>
-                            <span className="px-1.5 py-0.5 rounded text-[8.5px] font-bold bg-slate-200 text-slate-800 uppercase shrink-0">
-                              {proofCard.department} | {proofCard.glAccountCode}
-                            </span>
-                          </div>
-
-                          {/* Standardized Uniform Receipt Frame */}
-                          <div 
-                            className="receipt-card-imgbox h-40 p-2 bg-slate-50 flex items-center justify-center border-b border-slate-200 relative overflow-hidden"
-                            style={{ height: '150px', maxHeight: '150px' }}
-                          >
-                            <img 
-                              src={proofCard.imageUrl} 
-                              alt={`Bukti Nota #${proofCard.globalIndex} - ${proofCard.receiptNumber}`}
-                              className="h-full w-full object-contain filter contrast-105"
-                              style={{ maxHeight: '140px', maxWidth: '100%', objectFit: 'contain' }}
-                              loading="lazy"
-                              onError={(e) => {
-                                const img = e.currentTarget;
-                                if (img.dataset.fallbackApplied) return;
-                                img.dataset.fallbackApplied = '1';
-                                img.src = generateReceiptSvg(
-                                  item.vendorName,
-                                  proofCard.receiptNumber,
-                                  sanitizeDateString(item.date),
-                                  proofCard.amount,
-                                  proofCard.caption || item.description
-                                );
-                              }}
-                            />
-                            {/* Verified watermark badge */}
-                            <div className="absolute bottom-1.5 right-1.5 px-1.5 py-0.5 rounded bg-emerald-600/90 text-white text-[8px] font-black uppercase tracking-wider shadow">
-                              ✓ VALIDATED FINANCE
-                            </div>
-                          </div>
-
-                          {/* Card Footer Bar */}
-                          <div className="receipt-card-footer p-2 bg-slate-50/80 text-[9px] flex items-center justify-between text-slate-600">
-                            <div className="truncate max-w-[240px]">
-                              <span className="font-semibold text-slate-900 block truncate">
-                                {proofCard.caption ? `${proofCard.caption} — ${proofCard.description}` : proofCard.description}
-                              </span>
-                              <span className="block text-[8px] text-slate-500 font-mono">
-                                Baris #{proofCard.parentRowIndex} • PIC: {proofCard.paidBy || 'Purchasing'} • Ref JV: {proofCard.jvNumber || '-'}
-                              </span>
-                            </div>
-                            <div className="text-right shrink-0">
-                              <span className="text-[8.5px] font-bold text-emerald-700 bg-emerald-50 px-1.5 py-0.5 rounded border border-emerald-300">
-                                LUNAS
-                              </span>
-                            </div>
-                          </div>
-                        </div>
-                      );
-                    })}
-                  </div>
-
-                  {/* Appendix Verification Signoff */}
-                  <div className="avoid-page-break pt-4 border-t border-slate-300 text-[10px] text-slate-500 flex items-center justify-between">
-                    <div>
-                      Lembar Lampiran Dokumen Bukti Fisik Kas Kecil (Petty Cash Settlement Proof Appendix) • GMCC by ITDC
-                    </div>
-                    <div className="font-mono">
-                      Halaman Lampiran • Total {expandedPrintProofs.length} Bukti Nota Terverifikasi Seragam
-                    </div>
-                  </div>
-                </div>
-              )}
-
             </div>
           </div>
         </div>
@@ -3812,7 +3128,7 @@ export const PettyCashSettlementView: React.FC<PettyCashSettlementViewProps> = (
                     Integrasi Data PO &amp; Goods Receiving ke Kas Kecil (Petty Cash)
                   </h2>
                   <p className="text-xs text-slate-400">
-                    Target Periode Rekap: <b className="text-cyan-400">{activePeriod.periodName}</b> • Tarik otomatis bukti fisik nota penerimaan barang yang dibayar tunai / kas kecil.
+                    Target Periode Rekap: <b className="text-cyan-400">{activePeriod.periodName}</b> • Tarik otomatis transaksi penerimaan barang yang dibayar tunai / kas kecil beserta Cost Center Pembebanan.
                   </p>
                 </div>
               </div>
@@ -3904,7 +3220,7 @@ export const PettyCashSettlementView: React.FC<PettyCashSettlementViewProps> = (
                             <th className="px-3 py-2.5 text-right w-28">Total Nota (Audit)</th>
                             <th className="px-3 py-2.5 w-44">Akun GL &amp; Beban</th>
                             <th className="px-3 py-2.5 w-28">Penanggung Jawab</th>
-                            <th className="px-3 py-2.5 text-center w-20">Bukti Nota</th>
+                            <th className="px-3 py-2.5 text-left w-36">Cost Center Pembebanan</th>
                           </tr>
                         </thead>
                         <tbody className="divide-y divide-slate-800 text-slate-300">
@@ -4021,31 +3337,11 @@ export const PettyCashSettlementView: React.FC<PettyCashSettlementViewProps> = (
                               />
                             </td>
 
-                            {/* Thumbnail Bukti Nota Fisik */}
-                            <td className="px-3 py-2.5 text-center">
-                              {grn.receiptProofImage ? (
-                                <div className="h-9 w-12 mx-auto rounded overflow-hidden border border-slate-700 bg-slate-950">
-                                  <img 
-                                    src={resolveReceiptImageSrc(grn.receiptProofImage)} 
-                                    alt="Nota" 
-                                    className="h-full w-full object-cover" 
-                                    onError={(e) => {
-                                      const img = e.currentTarget;
-                                      if (img.dataset.fallbackApplied) return;
-                                      img.dataset.fallbackApplied = '1';
-                                      img.src = generateReceiptSvg(
-                                        grn.vendorName,
-                                        grn.receiptProofNumber || grn.deliveryOrderNumber || grn.grnNumber,
-                                        sanitizeDateString(grn.receiptDate.split(' ')[0]),
-                                        grn.totalInvoiceAudited,
-                                        grn.items.map(i => i.itemName).join(', ')
-                                      );
-                                    }}
-                                  />
-                                </div>
-                              ) : (
-                                <span className="text-[10px] text-slate-500">Auto SVG</span>
-                              )}
+                            {/* Cost Center Pembebanan */}
+                            <td className="px-3 py-2.5 text-left">
+                              <span className="px-2 py-0.5 rounded-md bg-cyan-500/10 text-cyan-300 border border-cyan-500/25 text-[10px] font-semibold inline-block">
+                                {grn.costCenterName || pos.find(p => p.id === grn.poId || p.poNumber === grn.poNumber)?.costCenterName || grn.department || '-'}
+                              </span>
                             </td>
                           </tr>
                         );
@@ -4061,7 +3357,7 @@ export const PettyCashSettlementView: React.FC<PettyCashSettlementViewProps> = (
             {/* Modal Bottom Sticky Bar */}
             <div className="flex items-center justify-between px-6 py-4 bg-slate-950/90 border-t border-slate-800 shrink-0">
               <div className="text-xs text-slate-300">
-                <span>Terpilih: <b className="text-cyan-400 font-bold">{selectedGrnIdsToPull.length} Bukti Nota</b></span>
+                <span>Terpilih: <b className="text-cyan-400 font-bold">{selectedGrnIdsToPull.length} Transaksi GRN</b></span>
                 <span className="mx-2">•</span>
                 <span>Total Estimasi Tarikan: <b className="text-white font-mono font-bold">{formatRupiah(
                   grns
@@ -4089,7 +3385,7 @@ export const PettyCashSettlementView: React.FC<PettyCashSettlementViewProps> = (
                   }`}
                 >
                   <CheckCircle2 className="w-4 h-4" />
-                  <span>Impor {selectedGrnIdsToPull.length} Nota ke Rekap Kas Kecil</span>
+                  <span>Impor {selectedGrnIdsToPull.length} Transaksi ke Rekap Kas Kecil</span>
                 </button>
               </div>
             </div>
@@ -4117,7 +3413,7 @@ export const PettyCashSettlementView: React.FC<PettyCashSettlementViewProps> = (
                     </span>
                   </div>
                   <p className="text-xs text-slate-400 mt-0.5">
-                    Data ditarik dari Penerimaan Barang (GRN) lengkap dengan bukti kwitansi fisik. Aturan integritas tanggal: transaksi pada tanggal yang sama tidak akan dipotong separuh.
+                    Data ditarik dari Penerimaan Barang (GRN) lengkap dengan informasi Cost Center Pembebanan. Aturan integritas tanggal: transaksi pada tanggal yang sama tidak akan dipotong separuh.
                   </p>
                 </div>
               </div>
@@ -4327,7 +3623,7 @@ export const PettyCashSettlementView: React.FC<PettyCashSettlementViewProps> = (
                   </div>
                   <div className="flex items-center justify-between text-[11px] text-slate-400">
                     <span>Sisa Kuota File: <b className="text-cyan-400 font-mono">{formatRupiah(generatorResult.remainingQuota)}</b></span>
-                    <span>Transaksi Terpilih: <b className="text-white font-bold">{generatorResult.acceptedCount} Nota</b> dari {generatorResult.totalFound} temuan</span>
+                    <span>Transaksi Terpilih: <b className="text-white font-bold">{generatorResult.acceptedCount} Transaksi</b> dari {generatorResult.totalFound} temuan</span>
                   </div>
                 </div>
 
@@ -4398,10 +3694,9 @@ export const PettyCashSettlementView: React.FC<PettyCashSettlementViewProps> = (
                         <th className="px-3 py-3 text-center w-10">No</th>
                         <th className="px-3 py-3 w-24">Tanggal</th>
                         <th className="px-3 py-3 w-28">COA Akun</th>
-                        <th className="px-3 py-3 w-28">Cost Center</th>
                         <th className="px-4 py-3">Vendor &amp; Deskripsi Pengadaan</th>
-                        <th className="px-3 py-3 text-center w-24">Bukti Kwitansi</th>
                         <th className="px-3 py-3 text-right w-32">Nominal (IDR)</th>
+                        <th className="px-3 py-3 text-left w-40">Cost Center Pembebanan</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-800/80 text-slate-300">
@@ -4415,81 +3710,33 @@ export const PettyCashSettlementView: React.FC<PettyCashSettlementViewProps> = (
                             </span>
                             <div className="text-[10px] text-slate-500 font-mono mt-0.5">{cand.glAccountCode}</div>
                           </td>
-                          <td className="px-3 py-2.5">
-                            <span className="px-2 py-0.5 rounded bg-slate-800 text-slate-300 font-medium text-[10px]">
-                              {cand.costCenterName}
-                            </span>
-                          </td>
                           <td className="px-4 py-2.5">
                             <div className="font-semibold text-white">{cand.description}</div>
                             <div className="text-[10px] text-slate-400">
                               Vendor: <span className="text-slate-200">{cand.vendorName}</span> • PO: <span className="font-mono text-cyan-400">{cand.poNumber}</span>
                             </div>
                           </td>
-                          <td className="px-3 py-2.5 text-center">
-                            {cand.proofImageUrl ? (
-                              <button
-                                type="button"
-                                onClick={() => setSelectedProofModal({
-                                  id: cand.grnId,
-                                  receiptNumber: cand.receiptNumber,
-                                  date: cand.displayDate,
-                                  vendorName: cand.vendorName,
-                                  department: cand.department,
-                                  glAccountCode: cand.glAccountCode,
-                                  glAccountName: cand.glAccountName,
-                                  description: cand.description,
-                                  amount: cand.amount,
-                                  debit: cand.amount,
-                                  kredit: cand.amount,
-                                  proofType: cand.proofType,
-                                  jvNumber: `JV/GRN/${cand.grnNumber}`,
-                                  sourceType: 'PO_RECEIVING',
-                                  poNumber: cand.poNumber,
-                                  grnNumber: cand.grnNumber,
-                                  proofImageUrl: cand.proofImageUrl,
-                                  status: 'VERIFIED'
-                                })}
-                                className="group relative inline-block"
-                                title="Klik untuk pratinjau bukti nota asli"
-                              >
-                                <div className="h-9 w-12 rounded overflow-hidden border border-slate-700 group-hover:border-cyan-400 transition-colors bg-slate-900 shadow">
-                                  <img 
-                                    src={resolveReceiptImageSrc(cand.proofImageUrl)} 
-                                    alt="Nota" 
-                                    className="h-full w-full object-cover group-hover:scale-105 transition-transform" 
-                                    onError={(e) => {
-                                      const img = e.currentTarget;
-                                      if (img.dataset.fallbackApplied) return;
-                                      img.dataset.fallbackApplied = '1';
-                                      img.src = generateReceiptSvg(
-                                        cand.vendorName,
-                                        cand.receiptNumber,
-                                        sanitizeDateString(cand.displayDate),
-                                        cand.amount,
-                                        cand.description
-                                      );
-                                    }}
-                                  />
-                                </div>
-                              </button>
-                            ) : (
-                              <span className="text-[10px] text-slate-500">Auto GRN</span>
-                            )}
-                          </td>
                           <td className="px-3 py-2.5 text-right font-mono font-bold text-emerald-400">
                             {formatRupiah(cand.amount)}
+                          </td>
+                          <td className="px-3 py-2.5">
+                            <span className="px-2 py-0.5 rounded bg-cyan-500/10 text-cyan-300 border border-cyan-500/25 font-semibold text-[10px] inline-block">
+                              {cand.costCenterName}
+                            </span>
                           </td>
                         </tr>
                       ))}
                     </tbody>
                     <tfoot className="bg-slate-900 border-t-2 border-slate-700 font-bold text-xs text-white">
                       <tr>
-                        <td colSpan={6} className="px-4 py-3 text-right uppercase tracking-wider text-slate-300">
-                          Total Kas Kecil Terpilih ({generatorResult.acceptedCount} Nota):
+                        <td colSpan={4} className="px-4 py-3 text-right uppercase tracking-wider text-slate-300">
+                          Total Kas Kecil Terpilih ({generatorResult.acceptedCount} Transaksi):
                         </td>
                         <td className="px-3 py-3 text-right font-mono font-black text-cyan-400 text-sm">
                           {formatRupiah(generatorResult.acceptedTotal)}
+                        </td>
+                        <td className="px-3 py-3 text-center text-[10px] text-emerald-400 font-bold">
+                          ✓ SIAP TARIK
                         </td>
                       </tr>
                     </tfoot>
@@ -4591,8 +3838,8 @@ export const PettyCashSettlementView: React.FC<PettyCashSettlementViewProps> = (
                   </span>
                 </div>
                 <div className="flex items-center justify-between text-slate-400">
-                  <span>Jumlah Bukti Nota Fisik:</span>
-                  <span className="font-bold text-cyan-300">{activePeriod.items.length} Nota Kwitansi</span>
+                  <span>Jumlah Item Transaksi:</span>
+                  <span className="font-bold text-cyan-300">{activePeriod.items.length} Transaksi</span>
                 </div>
                 <div className="pt-2 border-t border-slate-800 flex items-center justify-between">
                   <span className="font-semibold text-slate-300">Total Nominal Tagihan:</span>
