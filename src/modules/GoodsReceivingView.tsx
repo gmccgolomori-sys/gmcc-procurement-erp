@@ -1548,6 +1548,7 @@ export const GoodsReceivingView: React.FC<GoodsReceivingViewProps> = ({
         <OfficialGrnModal
           grn={selectedGrnForModal}
           users={users}
+          vendors={vendors}
           onClose={() => setSelectedGrnForModal(null)}
         />
       )}

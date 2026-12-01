@@ -9,7 +9,8 @@ import {
   CostCenter,
   PettyCashBillingFile,
   ReceiptProofItem,
-  formatItdcInvoiceNumber
+  formatItdcInvoiceNumber,
+  expandExpenseReceiptProofs
 } from '../types/procurement';
 import { generateReceiptSvg, INITIAL_PETTY_CASH_PERIOD } from '../data/pettyCashMock';
 import { INITIAL_CHART_OF_ACCOUNTS, INITIAL_COST_CENTERS, SAMPLE_SIGNATURES } from '../data/procurementMock';
@@ -1122,6 +1123,21 @@ export const PettyCashSettlementView: React.FC<PettyCashSettlementViewProps> = (
     return itemsToPrint.reduce((acc, curr) => acc + (Number(curr.amount) || Number(curr.debit) || 0), 0);
   }, [itemsToPrint]);
 
+  // Expand ALL physical receipt photos across every Petty Cash item (including multi-nota GRN proofs)
+  const expandedPrintProofs = useMemo(() => {
+    return expandExpenseReceiptProofs(itemsToPrint, grns, (raw, item) =>
+      resolveReceiptImageSrc(raw, () =>
+        generateReceiptSvg(
+          item.vendorName || 'Vendor GMCC',
+          item.receiptNumber || 'NOTA',
+          sanitizeDateString(item.date),
+          Number(item.amount) || 0,
+          item.description || 'Pengeluaran Kas Kecil GMCC'
+        )
+      )
+    );
+  }, [itemsToPrint, grns]);
+
   // Isolated Clean Landscape Print Handler (Image 2 style, no dark dashboard)
   const handlePrintDocument = () => {
     const printContent = document.getElementById('petty-cash-print-sheet');
@@ -1228,10 +1244,10 @@ export const PettyCashSettlementView: React.FC<PettyCashSettlementViewProps> = (
                 page-break-before: always;
                 break-before: page;
               }
-              /* 2 Nota per baris, pas muat dalam lembar cetak */
+              /* Grid nota sesuai pilihan layout user */
               .receipt-grid-container {
                 display: grid !important;
-                grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+                grid-template-columns: repeat(${printLayout === 'grid-3' ? 3 : 2}, minmax(0, 1fr)) !important;
                 gap: 12px !important;
                 width: 100% !important;
                 margin-top: 10px !important;
@@ -3258,7 +3274,7 @@ export const PettyCashSettlementView: React.FC<PettyCashSettlementViewProps> = (
                     onChange={(e) => setPrintIncludeProofs(e.target.checked)}
                     className="rounded text-cyan-600 focus:ring-cyan-500 w-3.5 h-3.5 cursor-pointer"
                   />
-                  <span>Sertakan Nota ({itemsToPrint.length})</span>
+                  <span>Sertakan Nota ({expandedPrintProofs.length})</span>
                 </label>
 
                 {/* Layout Density Selector (when proofs enabled) */}
@@ -3404,7 +3420,7 @@ export const PettyCashSettlementView: React.FC<PettyCashSettlementViewProps> = (
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-200">
-                    {activePeriod.items.map((it, idx) => (
+                    {itemsToPrint.map((it, idx) => (
                       <tr key={it.id} className={idx % 2 === 1 ? 'bg-slate-50' : 'bg-white'}>
                         <td className="px-2 py-1.5 text-center font-mono border-r border-slate-200">{idx + 1}</td>
                         <td className="px-2 py-1.5 text-center font-mono border-r border-slate-200">{sanitizeDateString(it.date)}</td>
@@ -3422,8 +3438,8 @@ export const PettyCashSettlementView: React.FC<PettyCashSettlementViewProps> = (
                   <tfoot className="bg-slate-200 border-t-2 border-slate-800 font-bold text-xs">
                     <tr>
                       <td colSpan={4} className="px-3 py-2 text-right uppercase">TOTAL:</td>
-                      <td className="px-2 py-2 text-right font-mono font-black text-slate-950">{formatRupiah(totalDebit)}</td>
-                      <td className="px-2 py-2 text-right font-mono font-black text-slate-950">{formatRupiah(totalKredit)}</td>
+                      <td className="px-2 py-2 text-right font-mono font-black text-slate-950">{formatRupiah(itemsToPrintTotal)}</td>
+                      <td className="px-2 py-2 text-right font-mono font-black text-slate-950">{formatRupiah(itemsToPrintTotal)}</td>
                       <td className="px-2 py-2 text-center font-semibold text-[9px] text-emerald-800">BALANCE</td>
                     </tr>
                   </tfoot>
@@ -3565,64 +3581,69 @@ export const PettyCashSettlementView: React.FC<PettyCashSettlementViewProps> = (
                       <b>Keterangan Lampiran:</b> Seluruh bukti fisik nota, struk kasir, faktur dan kwitansi di bawah ini telah diverifikasi keabsahannya dan dicocokkan dengan fisik barang oleh Tim Gudang &amp; Finance GMCC. Nomor urut (#) terindeks langsung dengan nomor baris rekapitulasi kas kecil di halaman 1.
                     </div>
                     <div className="shrink-0 font-mono font-bold text-slate-900 bg-white px-2.5 py-1 rounded border border-slate-200">
-                      Total Lampiran: <span className="text-cyan-800">{itemsToPrint.length} Nota</span> • Nilai: <span className="text-emerald-700">{formatRupiah(itemsToPrintTotal)}</span>
+                      Total Lampiran: <span className="text-cyan-800">{expandedPrintProofs.length} Nota</span> • Nilai: <span className="text-emerald-700">{formatRupiah(itemsToPrintTotal)}</span>
                     </div>
                   </div>
 
-                  {/* UNIFORM RECEIPT PROOF GRID - 1 BARIS ISI 2 NOTA (SESUAI REQUEST USER) */}
+                  {/* UNIFORM RECEIPT PROOF GRID - SEMUA FOTO NOTA FISIK TERLAMPIR */}
                   <div 
-                    className="receipt-grid-container grid grid-cols-2 gap-3.5 print:grid-cols-2"
+                    className={`receipt-grid-container grid gap-3.5 ${printLayout === 'grid-3' ? 'grid-cols-3 print:grid-cols-3' : 'grid-cols-2 print:grid-cols-2'}`}
                     style={{
                       display: 'grid',
-                      gridTemplateColumns: 'repeat(2, minmax(0, 1fr))',
+                      gridTemplateColumns: printLayout === 'grid-3' ? 'repeat(3, minmax(0, 1fr))' : 'repeat(2, minmax(0, 1fr))',
                       gap: '12px',
                       width: '100%'
                     }}
                   >
-                    {itemsToPrint.map((item, idx) => {
-                      const proofSrc = getItemProofSrc(item);
+                    {expandedPrintProofs.map((proofCard) => {
+                      const item = proofCard.sourceItem;
 
                       return (
                         <div 
-                          key={item.id}
+                          key={proofCard.key}
                           className="receipt-card-item avoid-page-break border-2 border-slate-800 rounded-xl overflow-hidden bg-white shadow-sm flex flex-col justify-between"
                           style={{ pageBreakInside: 'avoid', breakInside: 'avoid' }}
                         >
                           {/* Card Header Strip */}
                           <div className="receipt-card-header bg-slate-900 text-white px-3 py-1.5 flex items-center justify-between">
-                            <div className="flex items-center gap-2">
-                              <span className="px-1.5 py-0.5 rounded bg-cyan-400 text-slate-950 font-black text-xs font-mono">
-                                #{idx + 1}
+                            <div className="flex items-center gap-2 min-w-0">
+                              <span className="px-1.5 py-0.5 rounded bg-cyan-400 text-slate-950 font-black text-xs font-mono shrink-0">
+                                #{proofCard.globalIndex}
                               </span>
                               <span className="font-mono text-[10px] font-bold text-cyan-200 truncate max-w-[160px]">
-                                {item.receiptNumber}
+                                {proofCard.receiptNumber}
                               </span>
+                              {proofCard.photoTotalInParent > 1 && (
+                                <span className="px-1 py-0.5 rounded bg-slate-700 text-slate-200 text-[8.5px] font-mono shrink-0">
+                                  {proofCard.photoIndexInParent}/{proofCard.photoTotalInParent}
+                                </span>
+                              )}
                             </div>
-                            <span className="font-mono font-black text-amber-300 text-xs">
-                              {formatRupiah(item.amount)}
+                            <span className="font-mono font-black text-amber-300 text-xs shrink-0">
+                              {formatRupiah(proofCard.amount)}
                             </span>
                           </div>
 
                           {/* Secondary Meta Bar */}
                           <div className="receipt-card-sub px-2.5 py-1 bg-slate-100 border-b border-slate-200 text-[9px] flex items-center justify-between text-slate-700">
                             <div className="truncate max-w-[190px]">
-                              <span>Tgl: <b className="font-mono">{sanitizeDateString(item.date)}</b></span>
+                              <span>Tgl: <b className="font-mono">{sanitizeDateString(proofCard.date)}</b></span>
                               <span className="mx-1">•</span>
-                              <span className="font-semibold">{item.vendorName}</span>
+                              <span className="font-semibold">{proofCard.vendorName}</span>
                             </div>
                             <span className="px-1.5 py-0.5 rounded text-[8.5px] font-bold bg-slate-200 text-slate-800 uppercase shrink-0">
-                              {item.department} | {item.glAccountCode}
+                              {proofCard.department} | {proofCard.glAccountCode}
                             </span>
                           </div>
 
-                          {/* Standardized Uniform Receipt Frame (Ukuran Seragam Pas 1 Baris 2 Nota) */}
+                          {/* Standardized Uniform Receipt Frame */}
                           <div 
                             className="receipt-card-imgbox h-40 p-2 bg-slate-50 flex items-center justify-center border-b border-slate-200 relative overflow-hidden"
                             style={{ height: '150px', maxHeight: '150px' }}
                           >
                             <img 
-                              src={proofSrc} 
-                              alt={`Bukti Nota #${idx + 1} - ${item.receiptNumber}`}
+                              src={proofCard.imageUrl} 
+                              alt={`Bukti Nota #${proofCard.globalIndex} - ${proofCard.receiptNumber}`}
                               className="h-full w-full object-contain filter contrast-105"
                               style={{ maxHeight: '140px', maxWidth: '100%', objectFit: 'contain' }}
                               loading="lazy"
@@ -3632,10 +3653,10 @@ export const PettyCashSettlementView: React.FC<PettyCashSettlementViewProps> = (
                                 img.dataset.fallbackApplied = '1';
                                 img.src = generateReceiptSvg(
                                   item.vendorName,
-                                  item.receiptNumber,
+                                  proofCard.receiptNumber,
                                   sanitizeDateString(item.date),
-                                  item.amount,
-                                  item.description
+                                  proofCard.amount,
+                                  proofCard.caption || item.description
                                 );
                               }}
                             />
@@ -3648,9 +3669,11 @@ export const PettyCashSettlementView: React.FC<PettyCashSettlementViewProps> = (
                           {/* Card Footer Bar */}
                           <div className="receipt-card-footer p-2 bg-slate-50/80 text-[9px] flex items-center justify-between text-slate-600">
                             <div className="truncate max-w-[240px]">
-                              <span className="font-semibold text-slate-900 block truncate">{item.description}</span>
+                              <span className="font-semibold text-slate-900 block truncate">
+                                {proofCard.caption ? `${proofCard.caption} — ${proofCard.description}` : proofCard.description}
+                              </span>
                               <span className="block text-[8px] text-slate-500 font-mono">
-                                PIC: {item.paidBy || 'Agus'} • Ref JV: {item.jvNumber || '-'}
+                                Baris #{proofCard.parentRowIndex} • PIC: {proofCard.paidBy || 'Purchasing'} • Ref JV: {proofCard.jvNumber || '-'}
                               </span>
                             </div>
                             <div className="text-right shrink-0">
@@ -3670,7 +3693,7 @@ export const PettyCashSettlementView: React.FC<PettyCashSettlementViewProps> = (
                       Lembar Lampiran Dokumen Bukti Fisik Kas Kecil (Petty Cash Settlement Proof Appendix) • GMCC by ITDC
                     </div>
                     <div className="font-mono">
-                      Halaman Lampiran • Total {itemsToPrint.length} Bukti Terverifikasi Seragam
+                      Halaman Lampiran • Total {expandedPrintProofs.length} Bukti Nota Terverifikasi Seragam
                     </div>
                   </div>
                 </div>

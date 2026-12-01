@@ -732,6 +732,246 @@ export const canApprovePRStage = (
   return false;
 };
 
+const STALE_HARDCODED_VENDOR_ADDRESSES = new Set([
+  'jl. trans flores, labuan bajo, ntt',
+  'labuan bajo, nusa tenggara timur'
+]);
+
+const STALE_HARDCODED_VENDOR_PHONES = new Set([
+  '0812-3982-1100'
+]);
+
+/**
+ * Cari data Vendor resmi dari Master Data berdasarkan vendorId, code, atau nama vendor.
+ */
+export const findMasterVendor = (
+  vendors: Vendor[] | undefined,
+  ref: { vendorId?: string; vendorName?: string }
+): Vendor | undefined => {
+  if (!vendors || vendors.length === 0) return undefined;
+  if (ref.vendorId) {
+    const byId = vendors.find(v => v.id === ref.vendorId || v.code === ref.vendorId);
+    if (byId) return byId;
+  }
+  const targetName = (ref.vendorName || '').trim().toLowerCase();
+  if (targetName) {
+    const exact = vendors.find(v => (v.name || '').trim().toLowerCase() === targetName);
+    if (exact) return exact;
+    const partial = vendors.find(v => {
+      const vn = (v.name || '').trim().toLowerCase();
+      return vn.length > 2 && (vn.includes(targetName) || targetName.includes(vn));
+    });
+    if (partial) return partial;
+  }
+  return undefined;
+};
+
+/**
+ * Resolve detail kontak vendor secara langsung dari Master Data (alamat, no telp, bank, syarat bayar).
+ * Menghindari kebocoran alamat/telepon dummy lama saat Master Data sudah memiliki data vendor resmi.
+ */
+export const resolveVendorContact = (
+  vendors: Vendor[] | undefined,
+  ref: {
+    vendorId?: string;
+    vendorName?: string;
+    fallbackAddress?: string;
+    fallbackPhone?: string;
+  }
+) => {
+  const master = findMasterVendor(vendors, ref);
+  const rawFallbackAddr = (ref.fallbackAddress || '').trim();
+  const rawFallbackPhone = (ref.fallbackPhone || '').trim();
+
+  const cleanFallbackAddr =
+    rawFallbackAddr && !STALE_HARDCODED_VENDOR_ADDRESSES.has(rawFallbackAddr.toLowerCase())
+      ? rawFallbackAddr
+      : '';
+  const cleanFallbackPhone =
+    rawFallbackPhone && !STALE_HARDCODED_VENDOR_PHONES.has(rawFallbackPhone.toLowerCase())
+      ? rawFallbackPhone
+      : '';
+
+  const masterAddrParts = [master?.address?.trim(), master?.city?.trim()].filter(
+    (s): s is string => Boolean(s)
+  );
+  const masterAddr = masterAddrParts
+    .filter((part, idx) => idx === 0 || !masterAddrParts[0].toLowerCase().includes(part.toLowerCase()))
+    .join(', ');
+
+  const address = masterAddr || cleanFallbackAddr || '-';
+  const phone = master?.phone?.trim() || cleanFallbackPhone || '-';
+  const paymentTermsLabel = master
+    ? master.paymentTerm === 'CASH_PURCHASE'
+      ? 'Cash / Petty Cash (Tunai)'
+      : 'Credit / Net 30 Days (Transfer Bank)'
+    : 'Net 30 Days (Transfer Bank)';
+
+  return {
+    vendor: master,
+    vendorId: master?.id || ref.vendorId || '',
+    name: master?.name || ref.vendorName || '-',
+    address,
+    phone,
+    email: master?.email?.trim() || '',
+    contactPerson: master?.contactPerson?.trim() || '',
+    bankName: master?.bankAccount?.bank?.trim() || '',
+    bankAccount: master?.bankAccount?.number?.trim() || '',
+    bankAccountName: master?.bankAccount?.holder?.trim() || '',
+    paymentTermsLabel
+  };
+};
+
+export interface ExpandedReceiptProofCard {
+  key: string;
+  globalIndex: number;
+  parentRowIndex: number;
+  photoIndexInParent: number;
+  photoTotalInParent: number;
+  receiptNumber: string;
+  date: string;
+  vendorName: string;
+  department: string;
+  glAccountCode: string;
+  coaName?: string;
+  description: string;
+  caption?: string;
+  amount: number;
+  paidBy?: string;
+  jvNumber?: string;
+  poNumber?: string;
+  grnNumber?: string;
+  imageUrl: string;
+  statusLabel: string;
+  sourceItem: ExpenseReceiptProof;
+}
+
+/**
+ * Ekspansi seluruh bukti foto nota fisik dari daftar transaksi Kas Kecil / Billing (termasuk multi-foto dari GRN).
+ * Jika 1 transaksi memuat 5 foto nota, seluruh 5 foto akan tampil sebagai kartu lampiran terpisah saat cetak PDF.
+ */
+export const expandExpenseReceiptProofs = (
+  items: ExpenseReceiptProof[],
+  grns: GoodsReceipt[] = [],
+  resolveSrc: (raw: string | undefined, item: ExpenseReceiptProof) => string
+): ExpandedReceiptProofCard[] => {
+  const result: ExpandedReceiptProofCard[] = [];
+  let globalIdx = 0;
+
+  (items || []).forEach((item, parentIdx) => {
+    const matchedGrn = grns.find(
+      g =>
+        (item.grnNumber && g.grnNumber === item.grnNumber) ||
+        (item.poNumber && g.poNumber === item.poNumber)
+    );
+
+    type RawPhoto = {
+      id: string;
+      proofNumber: string;
+      caption?: string;
+      amount?: number;
+      imageUrl: string;
+    };
+
+    const itemProofItems = Array.isArray(item.receiptProofItems) ? item.receiptProofItems : [];
+    const grnProofItems = Array.isArray(matchedGrn?.receiptProofItems) ? matchedGrn!.receiptProofItems! : [];
+    const bestProofItems = grnProofItems.length > itemProofItems.length ? grnProofItems : itemProofItems;
+
+    const itemProofImages = Array.isArray(item.proofImages) ? item.proofImages : [];
+    const grnProofImages = Array.isArray(matchedGrn?.receiptProofImages) ? matchedGrn!.receiptProofImages! : [];
+    const bestProofImages = grnProofImages.length > itemProofImages.length ? grnProofImages : itemProofImages;
+
+    const collected: RawPhoto[] = [];
+    const seenUrls = new Set<string>();
+
+    const pushPhoto = (photo: RawPhoto) => {
+      const resolved = resolveSrc(photo.imageUrl, item);
+      if (!resolved) return;
+      if (seenUrls.has(resolved)) return;
+      seenUrls.add(resolved);
+      collected.push({ ...photo, imageUrl: resolved });
+    };
+
+    if (bestProofItems.length > 0) {
+      bestProofItems.forEach((p, idx) => {
+        pushPhoto({
+          id: p.id || `${item.id}-pi-${idx}`,
+          proofNumber: p.proofNumber || `${item.receiptNumber || 'NOTA'}-${String(idx + 1).padStart(2, '0')}`,
+          caption: p.caption,
+          amount: typeof p.amount === 'number' && p.amount > 0 ? p.amount : undefined,
+          imageUrl: p.imageUrl
+        });
+      });
+    }
+
+    if (bestProofImages.length > 0) {
+      bestProofImages.forEach((img, idx) => {
+        pushPhoto({
+          id: `${item.id}-img-${idx}`,
+          proofNumber:
+            bestProofImages.length > 1
+              ? `${item.receiptNumber || 'NOTA'}-${String(idx + 1).padStart(2, '0')}`
+              : item.receiptNumber || 'NOTA',
+          imageUrl: img
+        });
+      });
+    }
+
+    if (item.proofImageUrl) {
+      pushPhoto({
+        id: `${item.id}-primary`,
+        proofNumber: item.receiptNumber || 'NOTA',
+        imageUrl: item.proofImageUrl
+      });
+    } else if (matchedGrn?.receiptProofImage) {
+      pushPhoto({
+        id: `${item.id}-grn-primary`,
+        proofNumber: item.receiptNumber || matchedGrn.receiptProofNumber || 'NOTA',
+        imageUrl: matchedGrn.receiptProofImage
+      });
+    }
+
+    if (collected.length === 0) {
+      const fallbackUrl = resolveSrc(undefined, item);
+      collected.push({
+        id: `${item.id}-fallback`,
+        proofNumber: item.receiptNumber || 'NOTA',
+        imageUrl: fallbackUrl
+      });
+    }
+
+    const totalInParent = collected.length;
+    collected.forEach((photo, photoIdx) => {
+      globalIdx += 1;
+      result.push({
+        key: `${item.id || parentIdx}-${photo.id}-${photoIdx}`,
+        globalIndex: globalIdx,
+        parentRowIndex: parentIdx + 1,
+        photoIndexInParent: photoIdx + 1,
+        photoTotalInParent: totalInParent,
+        receiptNumber: photo.proofNumber || item.receiptNumber || 'NOTA',
+        date: item.date,
+        vendorName: item.vendorName,
+        department: item.department,
+        glAccountCode: item.glAccountCode,
+        coaName: item.coaName,
+        description: item.description,
+        caption: photo.caption,
+        amount: photo.amount !== undefined ? photo.amount : Number(item.amount) || Number(item.debit) || 0,
+        paidBy: item.paidBy,
+        jvNumber: item.jvNumber,
+        poNumber: item.poNumber,
+        grnNumber: item.grnNumber,
+        imageUrl: photo.imageUrl,
+        statusLabel: 'LUNAS',
+        sourceItem: item
+      });
+    });
+  });
+
+  return result;
+};
+
 export interface FoodFlashRecord {
   id: string;
   date: string; // YYYY-MM-DD

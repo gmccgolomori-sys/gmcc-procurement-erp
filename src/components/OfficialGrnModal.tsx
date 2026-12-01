@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { GoodsReceipt, UserAccount } from '../types/procurement';
+import { GoodsReceipt, UserAccount, Vendor, resolveVendorContact } from '../types/procurement';
 import { generateReceiptSvg } from '../data/pettyCashMock';
 import { OFFICIAL_GMCC_ADDRESS, SAMPLE_SIGNATURES } from '../data/procurementMock';
 import { GMCC_LOGO_DARK } from '../data/gmccLogo';
@@ -11,6 +11,7 @@ interface OfficialGrnModalProps {
   grn: GoodsReceipt;
   onClose: () => void;
   users?: UserAccount[];
+  vendors?: Vendor[];
 }
 
 const escapeHtml = (value?: string | number | null): string => {
@@ -23,8 +24,12 @@ const escapeHtml = (value?: string | number | null): string => {
     .replace(/'/g, '&#39;');
 };
 
-export const OfficialGrnModal: React.FC<OfficialGrnModalProps> = ({ grn, onClose, users = [] }) => {
+export const OfficialGrnModal: React.FC<OfficialGrnModalProps> = ({ grn, onClose, users = [], vendors = [] }) => {
   const [includeReceiptProof, setIncludeReceiptProof] = useState(true);
+
+  const vendorInfo = resolveVendorContact(vendors, {
+    vendorName: grn.vendorName
+  });
 
   const formatRupiah = (val?: number) => {
     const num = typeof val === 'number' && !isNaN(val) ? val : 0;
@@ -305,8 +310,18 @@ export const OfficialGrnModal: React.FC<OfficialGrnModalProps> = ({ grn, onClose
                     VENDOR / REKANAN:
                   </div>
                   <div style="font-size: 12px; font-weight: 900; color: #0f172a; margin-bottom: 2px;">
-                    ${escapeHtml(grn.vendorName)}
+                    ${escapeHtml(vendorInfo.name !== '-' ? vendorInfo.name : grn.vendorName)}
                   </div>
+                  ${
+                    vendorInfo.address && vendorInfo.address !== '-'
+                      ? `<div style="font-size: 9px; color: #334155; line-height: 1.3; margin-bottom: 1px;">${escapeHtml(vendorInfo.address)}${vendorInfo.contactPerson ? ` • ${escapeHtml(vendorInfo.contactPerson)}` : ''}</div>`
+                      : ''
+                  }
+                  ${
+                    vendorInfo.phone && vendorInfo.phone !== '-'
+                      ? `<div style="font-size: 9px; color: #64748b; margin-bottom: 3px;">Telp: ${escapeHtml(vendorInfo.phone)}</div>`
+                      : ''
+                  }
                   <div style="font-size: 9.5px; color: #334155; line-height: 1.35;">
                     <span style="font-weight: bold; color: #475569;">No. Surat Jalan:</span>
                     <span style="font-family: monospace; font-weight: bold; color: #0f172a;">${escapeHtml(grn.deliveryOrderNumber || '-')}</span>
@@ -584,7 +599,15 @@ export const OfficialGrnModal: React.FC<OfficialGrnModalProps> = ({ grn, onClose
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 sm:gap-4 p-3 rounded-lg bg-slate-50 border border-slate-300 text-[10.5px]">
             <div className="space-y-0.5">
               <div className="uppercase font-bold text-slate-500 text-[9px] tracking-wider">VENDOR / REKANAN:</div>
-              <div className="font-black text-slate-900 text-xs">{grn.vendorName}</div>
+              <div className="font-black text-slate-900 text-xs">{vendorInfo.name !== '-' ? vendorInfo.name : grn.vendorName}</div>
+              {vendorInfo.address && vendorInfo.address !== '-' && (
+                <div className="text-[10px] text-slate-700 leading-snug">
+                  {vendorInfo.address}{vendorInfo.contactPerson ? ` • ${vendorInfo.contactPerson}` : ''}
+                </div>
+              )}
+              {vendorInfo.phone && vendorInfo.phone !== '-' && (
+                <div className="text-[10px] text-slate-600">Telp: {vendorInfo.phone}</div>
+              )}
               <div className="text-slate-700">
                 <span className="font-bold text-slate-500">No. Surat Jalan: </span>
                 <span className="font-mono font-bold text-slate-900">{grn.deliveryOrderNumber || '-'}</span>

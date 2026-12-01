@@ -1,5 +1,13 @@
 import React, { useState, useMemo } from 'react';
-import { PurchaseOrder, UserAccount } from '../types/procurement';
+import {
+  PurchaseOrder,
+  UserAccount,
+  Vendor,
+  GoodsReceipt,
+  PettyCashSettlementPeriod,
+  PettyCashBillingFile,
+  resolveVendorContact
+} from '../types/procurement';
 import { OfficialPoModal } from '../components/OfficialPoModal';
 import { 
   Package, 
@@ -18,11 +26,23 @@ import {
 
 interface PurchaseOrdersViewProps {
   pos: PurchaseOrder[];
+  vendors?: Vendor[];
+  grns?: GoodsReceipt[];
+  pettyCashPeriods?: PettyCashSettlementPeriod[];
+  billingFiles?: PettyCashBillingFile[];
   onUpdatePO?: (updatedPO: PurchaseOrder) => void;
   users?: UserAccount[];
 }
 
-export const PurchaseOrdersView: React.FC<PurchaseOrdersViewProps> = ({ pos, onUpdatePO, users = [] }) => {
+export const PurchaseOrdersView: React.FC<PurchaseOrdersViewProps> = ({
+  pos,
+  vendors = [],
+  grns = [],
+  pettyCashPeriods = [],
+  billingFiles = [],
+  onUpdatePO,
+  users = []
+}) => {
   const [searchTerm, setSearchTerm] = useState('');
   const [statusFilter, setStatusFilter] = useState('ALL');
   const [selectedPoForModal, setSelectedPoForModal] = useState<PurchaseOrder | null>(null);
@@ -331,10 +351,27 @@ export const PurchaseOrdersView: React.FC<PurchaseOrdersViewProps> = ({ pos, onU
               ) : (
                 filteredPos.map((po) => {
                   const isTax = po.isTaxable !== false && po.taxPpn > 0;
+                  const vendorInfo = resolveVendorContact(vendors, {
+                    vendorId: po.vendorId,
+                    vendorName: po.vendorName,
+                    fallbackAddress: po.vendorAddress,
+                    fallbackPhone: po.vendorPhone
+                  });
+                  const linkedGrns = grns.filter(g => g.poId === po.id || g.poNumber === po.poNumber);
+                  const linkedProofCount = linkedGrns.reduce((sum, g) => {
+                    if (g.receiptProofItems && g.receiptProofItems.length > 0) return sum + g.receiptProofItems.length;
+                    if (g.receiptProofImages && g.receiptProofImages.length > 0) return sum + g.receiptProofImages.length;
+                    return sum + (g.receiptProofImage ? 1 : 0);
+                  }, 0);
                   return (
                     <tr key={po.id} className="hover:bg-slate-800/40 transition-colors">
                       <td className="px-5 py-3.5 font-mono font-bold text-white">
-                        {po.poNumber}
+                        <div>{po.poNumber}</div>
+                        {linkedProofCount > 0 && (
+                          <span className="mt-1 inline-flex items-center px-1.5 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 text-[9px] font-sans font-bold">
+                            {linkedProofCount} Lampiran Nota
+                          </span>
+                        )}
                       </td>
 
                       <td className="px-4 py-3.5 font-mono text-slate-400">
@@ -342,8 +379,10 @@ export const PurchaseOrdersView: React.FC<PurchaseOrdersViewProps> = ({ pos, onU
                       </td>
 
                       <td className="px-4 py-3.5">
-                        <div className="font-semibold text-white">{po.vendorName}</div>
-                        <div className="text-[10px] text-slate-500">{po.vendorAddress}</div>
+                        <div className="font-semibold text-white">{vendorInfo.name !== '-' ? vendorInfo.name : po.vendorName}</div>
+                        <div className="text-[10px] text-slate-400">
+                          {vendorInfo.address}{vendorInfo.phone && vendorInfo.phone !== '-' ? ` • ${vendorInfo.phone}` : ''}
+                        </div>
                       </td>
 
                       <td className="px-4 py-3.5 text-slate-300">
@@ -414,6 +453,10 @@ export const PurchaseOrdersView: React.FC<PurchaseOrdersViewProps> = ({ pos, onU
           po={selectedPoForModal}
           onClose={() => setSelectedPoForModal(null)}
           users={users}
+          vendors={vendors}
+          grns={grns}
+          pettyCashPeriods={pettyCashPeriods}
+          billingFiles={billingFiles}
         />
       )}
     </div>

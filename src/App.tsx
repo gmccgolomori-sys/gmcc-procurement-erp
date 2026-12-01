@@ -1775,6 +1775,7 @@ export default function App() {
             <ApprovalCenterView
               prs={prs}
               pos={pos}
+              vendors={vendors}
               currentUser={currentUser}
               allUsers={users}
               onUpdatePRStatus={handleUpdatePRStatus}
@@ -1785,6 +1786,10 @@ export default function App() {
           {activeTab === 'purchase-orders' && (
             <PurchaseOrdersView
               pos={pos}
+              vendors={vendors}
+              grns={grns}
+              pettyCashPeriods={pettyCashPeriods}
+              billingFiles={billingFiles}
               onUpdatePO={handleUpdatePO}
               users={users}
             />
@@ -1957,6 +1962,7 @@ export default function App() {
             hasRestrictedModuleAccess(currentUser) ? (
               <PettyCashBillingView
                 billingFiles={billingFiles}
+                grns={grns}
                 onUpdateBillingFile={handleUpdateBillingFile}
                 onDeleteBillingFile={handleDeleteBillingFile}
                 currentUser={currentUser}

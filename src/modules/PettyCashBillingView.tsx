@@ -3,7 +3,9 @@ import {
   PettyCashBillingFile, 
   UserAccount, 
   ExpenseReceiptProof,
-  formatItdcInvoiceNumber
+  GoodsReceipt,
+  formatItdcInvoiceNumber,
+  expandExpenseReceiptProofs
 } from '../types/procurement';
 import { generateReceiptSvg } from '../data/pettyCashMock';
 import { GMCC_LOGO_DARK } from '../data/gmccLogo';
@@ -40,6 +42,7 @@ import {
 
 interface PettyCashBillingViewProps {
   billingFiles: PettyCashBillingFile[];
+  grns?: GoodsReceipt[];
   onUpdateBillingFile: (updatedFile: PettyCashBillingFile) => void;
   onDeleteBillingFile?: (fileId: string) => void;
   currentUser: UserAccount;
@@ -64,6 +67,7 @@ const MONTH_OPTIONS = [
 
 export const PettyCashBillingView: React.FC<PettyCashBillingViewProps> = ({
   billingFiles,
+  grns = [],
   onUpdateBillingFile,
   onDeleteBillingFile,
   currentUser,
@@ -1313,83 +1317,102 @@ export const PettyCashBillingView: React.FC<PettyCashBillingViewProps> = ({
                       );
                     })()}
 
-                    {/* LEMBAR 2: LAMPIRAN BUKTI FISIK 1 BARIS ISI 2 NOTA (SESUAI REQUEST USER) */}
-                    <div className="break-before-page pt-6 border-t-2 border-slate-900 space-y-4">
-                      <div className="flex items-center justify-between border-b-2 border-slate-900 pb-3">
-                        <div className="flex items-center gap-3">
-                          <img 
-                            src={GMCC_LOGO_DARK} 
-                            alt="GMCC Logo" 
-                            className="gmcc-logo h-8 w-auto object-contain shrink-0" 
-                            style={{ maxHeight: '32px', height: '32px', maxWidth: '130px', width: 'auto', objectFit: 'contain' }}
-                          />
-                          <div>
-                            <h2 className="text-xs font-black uppercase text-slate-950">
-                              LAMPIRAN BUKTI NOTA FISIK • 1 BARIS 2 NOTA
-                            </h2>
-                            <div className="text-[9px] text-slate-600">
-                              BERKAS TAGIHAN NO: {file.fileNumber}{file.itdcInvoiceNumber ? ` • NO. INV ITDC: ${file.itdcInvoiceNumber}` : ''} • TOTAL {file.items.length} BUKTI NOTA RESMI
+                    {/* LEMBAR 2: LAMPIRAN BUKTI FISIK 1 BARIS ISI 2 NOTA (SEMUA FOTO NOTA) */}
+                    {(() => {
+                      const expandedFileProofs = expandExpenseReceiptProofs(file.items, grns, (raw, it) =>
+                        resolveReceiptImageSrc(raw, () =>
+                          generateReceiptSvg(
+                            it.vendorName || 'Vendor GMCC',
+                            it.receiptNumber || 'NOTA',
+                            toDisplayDate(it.date),
+                            Number(it.amount) || 0,
+                            it.description || 'Bukti Kas Kecil GMCC'
+                          )
+                        )
+                      );
+                      return (
+                        <div className="break-before-page pt-6 border-t-2 border-slate-900 space-y-4">
+                          <div className="flex items-center justify-between border-b-2 border-slate-900 pb-3">
+                            <div className="flex items-center gap-3">
+                              <img 
+                                src={GMCC_LOGO_DARK} 
+                                alt="GMCC Logo" 
+                                className="gmcc-logo h-8 w-auto object-contain shrink-0" 
+                                style={{ maxHeight: '32px', height: '32px', maxWidth: '130px', width: 'auto', objectFit: 'contain' }}
+                              />
+                              <div>
+                                <h2 className="text-xs font-black uppercase text-slate-950">
+                                  LAMPIRAN BUKTI NOTA FISIK • 1 BARIS 2 NOTA
+                                </h2>
+                                <div className="text-[9px] text-slate-600">
+                                  BERKAS TAGIHAN NO: {file.fileNumber}{file.itdcInvoiceNumber ? ` • NO. INV ITDC: ${file.itdcInvoiceNumber}` : ''} • TOTAL {expandedFileProofs.length} BUKTI NOTA RESMI
+                                </div>
+                              </div>
+                            </div>
+                            <div className="text-right">
+                              <span className="font-mono font-bold text-xs text-slate-900 bg-slate-100 px-2.5 py-1 rounded border border-slate-300">
+                                Total: {formatRupiah(file.totalAmount)}
+                              </span>
                             </div>
                           </div>
+
+                          {/* 1 Baris 2 Nota Grid Container */}
+                          <div className="receipt-grid-container">
+                            {expandedFileProofs.map((proofCard) => {
+                              const cleanItemDate = toDisplayDate(proofCard.date);
+
+                              return (
+                                <div key={proofCard.key} className="receipt-card-item">
+                                  <div className="receipt-card-header">
+                                    <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                                      <span style={{ background: '#06b6d4', color: '#0f172a', fontWeight: 'bold', padding: '1px 5px', borderRadius: '3px' }}>
+                                        #{proofCard.globalIndex}
+                                      </span>
+                                      <span className="font-mono font-bold" style={{ color: '#bae6fd' }}>
+                                        {proofCard.receiptNumber}
+                                      </span>
+                                      {proofCard.photoTotalInParent > 1 && (
+                                        <span style={{ background: '#334155', color: '#e2e8f0', padding: '1px 4px', borderRadius: '3px', fontSize: '8px' }}>
+                                          {proofCard.photoIndexInParent}/{proofCard.photoTotalInParent}
+                                        </span>
+                                      )}
+                                    </div>
+                                    <span className="font-mono font-black" style={{ color: '#fde047' }}>
+                                      {formatRupiah(proofCard.amount)}
+                                    </span>
+                                  </div>
+
+                                  <div className="receipt-card-sub">
+                                    <div>
+                                      <b>{cleanItemDate}</b> • {proofCard.vendorName}
+                                    </div>
+                                    <span style={{ fontWeight: 'bold', textTransform: 'uppercase' }}>
+                                      {proofCard.department} | {proofCard.glAccountCode}
+                                    </span>
+                                  </div>
+
+                                  <div className="receipt-card-imgbox">
+                                    <img 
+                                      src={proofCard.imageUrl} 
+                                      alt={`Nota #${proofCard.globalIndex}`}
+                                    />
+                                  </div>
+
+                                  <div className="receipt-card-footer">
+                                    <div style={{ maxWidth: '75%', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                                      <b>{proofCard.caption ? `${proofCard.caption} — ${proofCard.description}` : proofCard.description}</b>
+                                    </div>
+                                    <div style={{ fontWeight: 'bold', color: '#047857' }}>
+                                      LUNAS
+                                    </div>
+                                  </div>
+                                </div>
+                              );
+                            })}
+                          </div>
                         </div>
-                        <div className="text-right">
-                          <span className="font-mono font-bold text-xs text-slate-900 bg-slate-100 px-2.5 py-1 rounded border border-slate-300">
-                            Total: {formatRupiah(file.totalAmount)}
-                          </span>
-                        </div>
-                      </div>
-
-                      {/* 1 Baris 2 Nota Grid Container */}
-                      <div className="receipt-grid-container">
-                        {file.items.map((item, idx) => {
-                          const proofSrc = getReceiptProofSrc(item);
-                          const cleanItemDate = toDisplayDate(item.date);
-
-                          return (
-                            <div key={item.id || idx} className="receipt-card-item">
-                              <div className="receipt-card-header">
-                                <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                                  <span style={{ background: '#06b6d4', color: '#0f172a', fontWeight: 'bold', padding: '1px 5px', borderRadius: '3px' }}>
-                                    #{idx + 1}
-                                  </span>
-                                  <span className="font-mono font-bold" style={{ color: '#bae6fd' }}>
-                                    {item.receiptNumber}
-                                  </span>
-                                </div>
-                                <span className="font-mono font-black" style={{ color: '#fde047' }}>
-                                  {formatRupiah(item.amount)}
-                                </span>
-                              </div>
-
-                              <div className="receipt-card-sub">
-                                <div>
-                                  <b>{cleanItemDate}</b> • {item.vendorName}
-                                </div>
-                                <span style={{ fontWeight: 'bold', textTransform: 'uppercase' }}>
-                                  {item.department} | {item.glAccountCode}
-                                </span>
-                              </div>
-
-                              <div className="receipt-card-imgbox">
-                                <img 
-                                  src={proofSrc} 
-                                  alt={`Nota #${idx + 1}`}
-                                />
-                              </div>
-
-                              <div className="receipt-card-footer">
-                                <div style={{ maxWidth: '75%', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                                  <b>{item.description}</b>
-                                </div>
-                                <div style={{ fontWeight: 'bold', color: '#047857' }}>
-                                  LUNAS
-                                </div>
-                              </div>
-                            </div>
-                          );
-                        })}
-                      </div>
-                    </div>
+                      );
+                    })()}
                   </div>
                 </div>
 
@@ -1774,96 +1797,115 @@ export const PettyCashBillingView: React.FC<PettyCashBillingViewProps> = ({
                             );
                           })()}
 
-                          {/* LEMBAR 2: LAMPIRAN BUKTI FISIK 1 BARIS ISI 2 NOTA */}
-                          <div className="break-before-page pt-6 border-t-2 border-slate-900 space-y-4">
-                            <div className="flex items-center justify-between border-b-2 border-slate-900 pb-3">
-                              <div className="flex items-center gap-3">
-                                <img 
-                                  src={GMCC_LOGO_DARK} 
-                                  alt="GMCC Logo" 
-                                  className="gmcc-logo h-8 w-auto object-contain shrink-0" 
-                                  style={{ maxHeight: '32px', height: '32px', maxWidth: '130px', width: 'auto', objectFit: 'contain' }}
-                                />
-                                <div>
-                                  <h2 className="text-xs font-black uppercase text-slate-950">
-                                    LAMPIRAN BUKTI NOTA FISIK • 1 BARIS 2 NOTA
-                                  </h2>
-                                  <div className="text-[9px] text-slate-600">
-                                    BERKAS TAGIHAN NO: {file.fileNumber}{file.itdcInvoiceNumber ? ` • NO. INV ITDC: ${file.itdcInvoiceNumber}` : ''} • TOTAL {file.items.length} BUKTI NOTA RESMI • STATUS: SUDAH TERBAYARKAN
-                                  </div>
-                                </div>
-                              </div>
-                              <div className="text-right">
-                                <span className="font-mono font-bold text-xs text-slate-900 bg-slate-100 px-2.5 py-1 rounded border border-slate-300">
-                                  Total: {formatRupiah(file.totalAmount)}
-                                </span>
-                              </div>
-                            </div>
-
-                            {file.disbursementProofImage && !file.disbursementProofImage.startsWith('data:application/pdf') && (
-                              <div style={{ border: '1.5px solid #10b981', borderRadius: '8px', padding: '10px', background: '#ecfdf5', marginBottom: '10px' }}>
-                                <div style={{ fontSize: '9px', fontWeight: 'bold', textTransform: 'uppercase', color: '#047857', marginBottom: '6px' }}>
-                                  BUKTI TRANSFER PENCAIRAN RESMI ({file.disbursementProofFileName || 'Bukti TF'}) • TGL CAIR: {file.disbursementDate ? toDisplayDate(file.disbursementDate) : '-'}
-                                </div>
-                                <img
-                                  src={file.disbursementProofImage}
-                                  alt="Bukti Transfer Pencairan"
-                                  style={{ maxHeight: '180px', width: 'auto', objectFit: 'contain', borderRadius: '4px', border: '1px solid #a7f3d0' }}
-                                />
-                              </div>
-                            )}
-
-                            {/* 1 Baris 2 Nota Grid Container */}
-                            <div className="receipt-grid-container">
-                              {file.items.map((item, idx) => {
-                                const proofSrc = getReceiptProofSrc(item);
-                                const cleanItemDate = toDisplayDate(item.date);
-
-                                return (
-                                  <div key={item.id || idx} className="receipt-card-item">
-                                    <div className="receipt-card-header">
-                                      <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                                        <span style={{ background: '#06b6d4', color: '#0f172a', fontWeight: 'bold', padding: '1px 5px', borderRadius: '3px' }}>
-                                          #{idx + 1}
-                                        </span>
-                                        <span className="font-mono font-bold" style={{ color: '#bae6fd' }}>
-                                          {item.receiptNumber}
-                                        </span>
-                                      </div>
-                                      <span className="font-mono font-black" style={{ color: '#fde047' }}>
-                                        {formatRupiah(item.amount)}
-                                      </span>
-                                    </div>
-
-                                    <div className="receipt-card-sub">
-                                      <div>
-                                        <b>{cleanItemDate}</b> • {item.vendorName}
-                                      </div>
-                                      <span style={{ fontWeight: 'bold', textTransform: 'uppercase' }}>
-                                        {item.department} | {item.glAccountCode}
-                                      </span>
-                                    </div>
-
-                                    <div className="receipt-card-imgbox">
-                                      <img 
-                                        src={proofSrc} 
-                                        alt={`Nota #${idx + 1}`}
-                                      />
-                                    </div>
-
-                                    <div className="receipt-card-footer">
-                                      <div style={{ maxWidth: '75%', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                                        <b>{item.description}</b>
-                                      </div>
-                                      <div style={{ fontWeight: 'bold', color: '#047857' }}>
-                                        LUNAS
+                          {/* LEMBAR 2: LAMPIRAN BUKTI FISIK 1 BARIS ISI 2 NOTA (SEMUA FOTO NOTA) */}
+                          {(() => {
+                            const expandedPaidProofs = expandExpenseReceiptProofs(file.items, grns, (raw, it) =>
+                              resolveReceiptImageSrc(raw, () =>
+                                generateReceiptSvg(
+                                  it.vendorName || 'Vendor GMCC',
+                                  it.receiptNumber || 'NOTA',
+                                  toDisplayDate(it.date),
+                                  Number(it.amount) || 0,
+                                  it.description || 'Bukti Kas Kecil GMCC'
+                                )
+                              )
+                            );
+                            return (
+                              <div className="break-before-page pt-6 border-t-2 border-slate-900 space-y-4">
+                                <div className="flex items-center justify-between border-b-2 border-slate-900 pb-3">
+                                  <div className="flex items-center gap-3">
+                                    <img 
+                                      src={GMCC_LOGO_DARK} 
+                                      alt="GMCC Logo" 
+                                      className="gmcc-logo h-8 w-auto object-contain shrink-0" 
+                                      style={{ maxHeight: '32px', height: '32px', maxWidth: '130px', width: 'auto', objectFit: 'contain' }}
+                                    />
+                                    <div>
+                                      <h2 className="text-xs font-black uppercase text-slate-950">
+                                        LAMPIRAN BUKTI NOTA FISIK • 1 BARIS 2 NOTA
+                                      </h2>
+                                      <div className="text-[9px] text-slate-600">
+                                        BERKAS TAGIHAN NO: {file.fileNumber}{file.itdcInvoiceNumber ? ` • NO. INV ITDC: ${file.itdcInvoiceNumber}` : ''} • TOTAL {expandedPaidProofs.length} BUKTI NOTA RESMI • STATUS: SUDAH TERBAYARKAN
                                       </div>
                                     </div>
                                   </div>
-                                );
-                              })}
-                            </div>
-                          </div>
+                                  <div className="text-right">
+                                    <span className="font-mono font-bold text-xs text-slate-900 bg-slate-100 px-2.5 py-1 rounded border border-slate-300">
+                                      Total: {formatRupiah(file.totalAmount)}
+                                    </span>
+                                  </div>
+                                </div>
+
+                                {file.disbursementProofImage && !file.disbursementProofImage.startsWith('data:application/pdf') && (
+                                  <div style={{ border: '1.5px solid #10b981', borderRadius: '8px', padding: '10px', background: '#ecfdf5', marginBottom: '10px' }}>
+                                    <div style={{ fontSize: '9px', fontWeight: 'bold', textTransform: 'uppercase', color: '#047857', marginBottom: '6px' }}>
+                                      BUKTI TRANSFER PENCAIRAN RESMI ({file.disbursementProofFileName || 'Bukti TF'}) • TGL CAIR: {file.disbursementDate ? toDisplayDate(file.disbursementDate) : '-'}
+                                    </div>
+                                    <img
+                                      src={file.disbursementProofImage}
+                                      alt="Bukti Transfer Pencairan"
+                                      style={{ maxHeight: '180px', width: 'auto', objectFit: 'contain', borderRadius: '4px', border: '1px solid #a7f3d0' }}
+                                    />
+                                  </div>
+                                )}
+
+                                {/* 1 Baris 2 Nota Grid Container */}
+                                <div className="receipt-grid-container">
+                                  {expandedPaidProofs.map((proofCard) => {
+                                    const cleanItemDate = toDisplayDate(proofCard.date);
+
+                                    return (
+                                      <div key={proofCard.key} className="receipt-card-item">
+                                        <div className="receipt-card-header">
+                                          <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                                            <span style={{ background: '#06b6d4', color: '#0f172a', fontWeight: 'bold', padding: '1px 5px', borderRadius: '3px' }}>
+                                              #{proofCard.globalIndex}
+                                            </span>
+                                            <span className="font-mono font-bold" style={{ color: '#bae6fd' }}>
+                                              {proofCard.receiptNumber}
+                                            </span>
+                                            {proofCard.photoTotalInParent > 1 && (
+                                              <span style={{ background: '#334155', color: '#e2e8f0', padding: '1px 4px', borderRadius: '3px', fontSize: '8px' }}>
+                                                {proofCard.photoIndexInParent}/{proofCard.photoTotalInParent}
+                                              </span>
+                                            )}
+                                          </div>
+                                          <span className="font-mono font-black" style={{ color: '#fde047' }}>
+                                            {formatRupiah(proofCard.amount)}
+                                          </span>
+                                        </div>
+
+                                        <div className="receipt-card-sub">
+                                          <div>
+                                            <b>{cleanItemDate}</b> • {proofCard.vendorName}
+                                          </div>
+                                          <span style={{ fontWeight: 'bold', textTransform: 'uppercase' }}>
+                                            {proofCard.department} | {proofCard.glAccountCode}
+                                          </span>
+                                        </div>
+
+                                        <div className="receipt-card-imgbox">
+                                          <img 
+                                            src={proofCard.imageUrl} 
+                                            alt={`Nota #${proofCard.globalIndex}`}
+                                          />
+                                        </div>
+
+                                        <div className="receipt-card-footer">
+                                          <div style={{ maxWidth: '75%', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                                            <b>{proofCard.caption ? `${proofCard.caption} — ${proofCard.description}` : proofCard.description}</b>
+                                          </div>
+                                          <div style={{ fontWeight: 'bold', color: '#047857' }}>
+                                            LUNAS
+                                          </div>
+                                        </div>
+                                      </div>
+                                    );
+                                  })}
+                                </div>
+                              </div>
+                            );
+                          })()}
                         </div>
                       </div>
                     </div>

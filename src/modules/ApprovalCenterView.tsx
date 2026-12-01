@@ -3,6 +3,7 @@ import {
   PurchaseRequisition, 
   PurchaseOrder, 
   UserAccount, 
+  Vendor,
   POItemLine,
   isStrictBppCoa,
   isEventCoa,
@@ -11,7 +12,8 @@ import {
   isFinanceDeptHead,
   findFinanceDeptHeadUser,
   isPurchasingApprover,
-  findPurchasingApproverUser
+  findPurchasingApproverUser,
+  resolveVendorContact
 } from '../types/procurement';
 import { OFFICIAL_GMCC_ADDRESS, SAMPLE_SIGNATURES } from '../data/procurementMock';
 import { allocateDocumentNumber } from '../utils/documentNumbering';
@@ -33,6 +35,7 @@ import {
 interface ApprovalCenterViewProps {
   prs: PurchaseRequisition[];
   pos?: PurchaseOrder[];
+  vendors?: Vendor[];
   currentUser: UserAccount;
   allUsers: UserAccount[];
   onUpdatePRStatus: (updatedPr: PurchaseRequisition) => void;
@@ -42,6 +45,7 @@ interface ApprovalCenterViewProps {
 export const ApprovalCenterView: React.FC<ApprovalCenterViewProps> = ({
   prs,
   pos = [],
+  vendors = [],
   currentUser,
   allUsers,
   onUpdatePRStatus,
@@ -220,6 +224,11 @@ export const ApprovalCenterView: React.FC<ApprovalCenterViewProps> = ({
         : undefined;
       const financeAccount = financeHistoryUser || findFinanceDeptHeadUser(allUsers);
 
+      const resolvedVendor = resolveVendorContact(vendors, {
+        vendorId: pr.suggestedVendorId,
+        vendorName: pr.suggestedVendorName
+      });
+
       const newPO: PurchaseOrder = {
         id: `po-${Date.now()}`,
         poNumber,
@@ -227,10 +236,10 @@ export const ApprovalCenterView: React.FC<ApprovalCenterViewProps> = ({
         prNumber: pr.prNumber,
         orderDate: todayIso,
         expectedDeliveryDate: pr.requiredDate,
-        vendorId: pr.suggestedVendorId || 'ven-1',
-        vendorName: pr.suggestedVendorName || 'PT Flores Fresh Agro Mandiri',
-        vendorAddress: 'Jl. Trans Flores, Labuan Bajo, NTT',
-        vendorPhone: '0812-3982-1100',
+        vendorId: resolvedVendor.vendorId || pr.suggestedVendorId || '',
+        vendorName: resolvedVendor.name !== '-' ? resolvedVendor.name : (pr.suggestedVendorName || 'Vendor GMCC'),
+        vendorAddress: resolvedVendor.address,
+        vendorPhone: resolvedVendor.phone,
         deliveryAddress: OFFICIAL_GMCC_ADDRESS,
         department: pr.department,
         costCenterName: pr.costCenterName,
@@ -243,7 +252,7 @@ export const ApprovalCenterView: React.FC<ApprovalCenterViewProps> = ({
         taxRate,
         taxPpn,
         grandTotal,
-        paymentTerms: 'Net 30 Days (Transfer Bank)',
+        paymentTerms: resolvedVendor.paymentTermsLabel,
         status: 'ISSUED',
         signatures: {
           requestor: { 
