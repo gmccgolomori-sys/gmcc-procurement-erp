@@ -10,8 +10,15 @@ import {
   PettyCashBillingFile,
   ReceiptProofItem,
   formatItdcInvoiceNumber,
-  expandExpenseReceiptProofs
+  expandExpenseReceiptProofs,
+  toSafeNumber
 } from '../types/procurement';
+import {
+  handleStrictNumericKeyDown,
+  handleStrictNumericPaste,
+  sanitizeStrictNumericInput,
+  isPettyCashEligibleGrn
+} from '../utils/numericInput';
 import { generateReceiptSvg, INITIAL_PETTY_CASH_PERIOD } from '../data/pettyCashMock';
 import { INITIAL_CHART_OF_ACCOUNTS, INITIAL_COST_CENTERS, SAMPLE_SIGNATURES } from '../data/procurementMock';
 import { GMCC_LOGO_DARK, GMCC_LOGO_WHITE } from '../data/gmccLogo';
@@ -74,7 +81,7 @@ interface PettyCashSettlementViewProps {
 }
 
 const formatRupiah = (val?: number) => {
-  const num = typeof val === 'number' && !isNaN(val) ? val : 0;
+  const num = toSafeNumber(val);
   return new Intl.NumberFormat('id-ID', {
     style: 'currency',
     currency: 'IDR',
@@ -394,7 +401,9 @@ export const PettyCashSettlementView: React.FC<PettyCashSettlementViewProps> = (
     const rawCandidates: GeneratorCandidate[] = [];
 
     grns.forEach(g => {
-      // Skip GRNs that have already been confirmed/moved into Berkas Tagihan Kas Kecil
+      // Strictly exclude AP Tempo / Unpaid AP GRNs and already-settled/billed GRNs from Petty Cash
+      if (!isPettyCashEligibleGrn(g)) return;
+      if (g.settlementStatus === 'SETTLED_PETTY_CASH') return;
       if (g.grnNumber && billedGrnNumbersSet.has(g.grnNumber.trim().toUpperCase())) return;
 
       const rawDate = g.receiptProofDate || g.receiptDate;
@@ -689,12 +698,14 @@ export const PettyCashSettlementView: React.FC<PettyCashSettlementViewProps> = (
   const [newGlName, setNewGlName] = useState('Kitchen Operating Expense');
   const [newDescription, setNewDescription] = useState('');
   const [newAmount, setNewAmount] = useState<number>(0);
+  const [newAmountRaw, setNewAmountRaw] = useState<string>('');
   const [newReceiptNumber, setNewReceiptNumber] = useState('');
   const [newProofType, setNewProofType] = useState<ExpenseReceiptProof['proofType']>('NOTA_KONTAN');
   const [newPaidBy, setNewPaidBy] = useState('Agus');
   const [newProofImage, setNewProofImage] = useState<string>('');
   const [manualExpenseError, setManualExpenseError] = useState<string | null>(null);
   const [manualPasteNotice, setManualPasteNotice] = useState<{ type: 'success' | 'info'; text: string } | null>(null);
+  const [confirmDeletePeriodId, setConfirmDeletePeriodId] = useState<string | null>(null);
 
   // Distinct departments in active period
   const departmentsList = useMemo(() => {
@@ -1334,9 +1345,10 @@ export const PettyCashSettlementView: React.FC<PettyCashSettlementViewProps> = (
   const handleOpenPullModal = () => {
     if (!activePeriod) return;
 
-    // Look for GRNs that have received status, audited invoices, and have NOT been pulled or billed yet
+    // Look for GRNs eligible for Petty Cash (exclude AP Tempo / UNPAID_AP, already settled, or already pulled/billed)
     const unpulledEligibleGrns = grns.filter(g => {
-      if (g.totalInvoiceAudited <= 0) return false;
+      if (!isPettyCashEligibleGrn(g)) return false;
+      if (g.settlementStatus === 'SETTLED_PETTY_CASH') return false;
       const grnKey = (g.grnNumber || '').trim().toUpperCase();
       if (grnKey && billedGrnNumbersSet.has(grnKey)) return false;
       const alreadyInActive = (activePeriod?.items || []).some(it => it.grnNumber === g.grnNumber);
@@ -1345,7 +1357,13 @@ export const PettyCashSettlementView: React.FC<PettyCashSettlementViewProps> = (
     });
 
     if (unpulledEligibleGrns.length === 0) {
-      showStatusBanner('info', 'Semua data Penerimaan Barang (GRN) berbukti nota telah ditarik atau sudah masuk ke Berkas Tagihan Kas Kecil. Tidak ada data baru yang belum ditarik.');
+      const apOnlyCount = grns.filter(g => (g.paymentMethod === 'AP_INVOICE' || g.paymentStatus === 'UNPAID_AP') && toSafeNumber(g.totalInvoiceAudited) > 0).length;
+      showStatusBanner(
+        'info',
+        apOnlyCount > 0
+          ? `Tidak ada GRN jalur Kas Kecil baru untuk ditarik (${apOnlyCount} GRN berstatus AP Tempo / Hutang otomatis masuk ke modul AP Aging, bukan Kas Kecil).`
+          : 'Semua data Penerimaan Barang (GRN) jalur Kas Kecil telah ditarik atau sudah masuk ke Berkas Tagihan Kas Kecil. Tidak ada data baru yang belum ditarik.'
+      );
       return;
     }
 
@@ -1405,13 +1423,32 @@ export const PettyCashSettlementView: React.FC<PettyCashSettlementViewProps> = (
 
   const handleExecutePullSelected = () => {
     if (!activePeriod) return;
-    const selectedGrns = grns.filter(g => selectedGrnIdsToPull.includes(g.id));
+    const selectedGrns = grns.filter(g => {
+      if (!selectedGrnIdsToPull.includes(g.id)) return false;
+      if (!isPettyCashEligibleGrn(g)) return false;
+      if (g.settlementStatus === 'SETTLED_PETTY_CASH') return false;
+      const grnKey = (g.grnNumber || '').trim().toUpperCase();
+      if (grnKey && billedGrnNumbersSet.has(grnKey)) return false;
+      return true;
+    });
     if (selectedGrns.length === 0) {
-      showStatusBanner('error', 'Pilih minimal 1 data penerimaan barang (GRN) untuk ditarik ke kas kecil.');
+      showStatusBanner('error', 'Pilih minimal 1 data penerimaan barang (GRN) jalur Kas Kecil yang valid untuk ditarik.');
       return;
     }
 
-    const newItems: ExpenseReceiptProof[] = [...(activePeriod.items || [])];
+    const existingItems = activePeriod.items || [];
+    const currentTotal = existingItems.reduce((acc, curr) => acc + toSafeNumber(curr.debit || curr.amount), 0);
+    const incomingNewGrns = selectedGrns.filter(grn => !existingItems.some(it => it.grnNumber === grn.grnNumber));
+    const incomingTotal = incomingNewGrns.reduce((acc, grn) => acc + toSafeNumber(grn.totalInvoiceAudited || grn.receiptProofAmount), 0);
+    if (currentTotal + incomingTotal > 50000000) {
+      showStatusBanner(
+        'error',
+        `Penarikan dibatalkan: total gabungan (${formatRupiah(currentTotal + incomingTotal)}) melebihi pagu maksimal Rp 50.000.000 per berkas kas kecil. Kurangi GRN terpilih atau gunakan "Bangun Kas Kecil Otomatis (50 Jt)".`
+      );
+      return;
+    }
+
+    const newItems: ExpenseReceiptProof[] = [...existingItems];
     let pulledCount = 0;
 
     selectedGrns.forEach((grn, idx) => {
@@ -1666,12 +1703,21 @@ export const PettyCashSettlementView: React.FC<PettyCashSettlementViewProps> = (
       setManualExpenseError('Nomor Nota / Kwitansi wajib diisi manual sebelum melanjutkan.');
       return;
     }
-    if (!newDescription.trim() || newAmount <= 0) {
-      setManualExpenseError('Deskripsi barang dan nominal pengeluaran wajib diisi.');
+    const parsedNominal = sanitizeStrictNumericInput(newAmountRaw || String(newAmount || ''), false);
+    if (!parsedNominal.valid || parsedNominal.value <= 0) {
+      setManualExpenseError('Nominal pengeluaran hanya menerima angka bulat positif (> 0) tanpa huruf atau simbol.');
+      return;
+    }
+    if (!newDescription.trim()) {
+      setManualExpenseError('Deskripsi barang / keterangan pengeluaran wajib diisi.');
       return;
     }
     if (!newProofImage) {
       setManualExpenseError('Foto / scan bukti nota fisik wajib diunggah sebelum menyimpan transaksi.');
+      return;
+    }
+    if (totalDebit + parsedNominal.value > 50000000) {
+      setManualExpenseError(`Nominal ini membuat total periode menjadi ${formatRupiah(totalDebit + parsedNominal.value)}, melebihi pagu maksimal Rp 50.000.000. Konfirmasi berkas berjalan terlebih dahulu atau buat periode baru.`);
       return;
     }
 
@@ -1683,6 +1729,9 @@ export const PettyCashSettlementView: React.FC<PettyCashSettlementViewProps> = (
     recordUsedDocumentNumber('NOTA', notaNo);
     const jvNo = allocateDocumentNumber('JV', allExistingJvs);
     const proofImg = resolveReceiptImageSrc(newProofImage);
+    const matchedCoa = (coas || []).find(
+      c => (c.glAccountCode || '').trim() === newGlCode.trim()
+    );
 
     const newItem: ExpenseReceiptProof = {
       id: `exp-${Date.now()}`,
@@ -1691,12 +1740,13 @@ export const PettyCashSettlementView: React.FC<PettyCashSettlementViewProps> = (
       date: cleanDate,
       vendorName: newVendor.trim() || 'Vendor Toko Labuan Bajo',
       department: newDepartment,
+      coaName: matchedCoa?.name || (newGlCode === '732-001' ? 'BPP' : 'NON BPP'),
       glAccountCode: newGlCode,
       glAccountName: newGlName,
       description: newDescription.trim(),
-      amount: newAmount,
-      debit: newAmount,
-      kredit: newAmount,
+      amount: parsedNominal.value,
+      debit: parsedNominal.value,
+      kredit: parsedNominal.value,
       proofType: newProofType,
       jvNumber: jvNo,
       sourceType: 'DIRECT_PETTY_CASH',
@@ -1709,8 +1759,8 @@ export const PettyCashSettlementView: React.FC<PettyCashSettlementViewProps> = (
     const updatedPeriod: PettyCashSettlementPeriod = {
       ...activePeriod,
       items: updatedItems,
-      totalDebit: updatedItems.reduce((acc, curr) => acc + (Number(curr.debit) || 0), 0),
-      totalKredit: updatedItems.reduce((acc, curr) => acc + (Number(curr.kredit) || 0), 0),
+      totalDebit: updatedItems.reduce((acc, curr) => acc + toSafeNumber(curr.debit), 0),
+      totalKredit: updatedItems.reduce((acc, curr) => acc + toSafeNumber(curr.kredit), 0),
       createdBy: activePeriod.createdBy || buildCreatorStamp()
     };
 
@@ -1720,6 +1770,7 @@ export const PettyCashSettlementView: React.FC<PettyCashSettlementViewProps> = (
     // Reset
     setNewDescription('');
     setNewAmount(0);
+    setNewAmountRaw('');
     setNewVendor('');
     setNewReceiptNumber('');
     setNewProofImage('');
@@ -1864,19 +1915,40 @@ export const PettyCashSettlementView: React.FC<PettyCashSettlementViewProps> = (
           </div>
 
           {onDeletePeriod && periods.length > 1 && (
-            <button
-              onClick={() => {
-                if (confirm(`Yakin ingin menghapus file / periode kas kecil "${activePeriod.periodName}"?`)) {
-                  onDeletePeriod(activePeriod.id);
-                  const remaining = periods.filter(p => p.id !== activePeriod.id);
-                  if (remaining[0]) setSelectedPeriodId(remaining[0].id);
-                }
-              }}
-              className="p-2 rounded-xl bg-slate-800 hover:bg-rose-900/40 text-slate-400 hover:text-rose-400 border border-slate-700 transition-colors"
-              title="Hapus periode kas kecil ini"
-            >
-              <Trash2 className="w-3.5 h-3.5" />
-            </button>
+            confirmDeletePeriodId === activePeriod.id ? (
+              <div className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-rose-950/70 border border-rose-500/40 text-xs">
+                <span className="text-rose-200 font-semibold">Hapus periode?</span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onDeletePeriod(activePeriod.id);
+                    const remaining = periods.filter(p => p.id !== activePeriod.id);
+                    if (remaining[0]) setSelectedPeriodId(remaining[0].id);
+                    setConfirmDeletePeriodId(null);
+                    showStatusBanner('info', `Periode kas kecil "${activePeriod.periodName}" berhasil dihapus.`);
+                  }}
+                  className="px-2 py-0.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white font-bold text-[11px]"
+                >
+                  Ya
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setConfirmDeletePeriodId(null)}
+                  className="px-2 py-0.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 text-[11px]"
+                >
+                  Batal
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setConfirmDeletePeriodId(activePeriod.id)}
+                className="p-2 rounded-xl bg-slate-800 hover:bg-rose-900/40 text-slate-400 hover:text-rose-400 border border-slate-700 transition-colors"
+                title="Hapus periode kas kecil ini"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+              </button>
+            )
           )}
 
           {/* Bangun Kas Kecil Otomatis (COA, Cost Center, Periode, Maks 50jt) */}
@@ -3095,10 +3167,31 @@ export const PettyCashSettlementView: React.FC<PettyCashSettlementViewProps> = (
                 <div>
                   <label className="block text-slate-300 font-semibold mb-1">Nominal Nota (IDR) *</label>
                   <input
-                    type="number"
-                    min="1"
-                    value={newAmount || ''}
-                    onChange={(e) => setNewAmount(Number(e.target.value) || 0)}
+                    type="text"
+                    inputMode="numeric"
+                    value={newAmountRaw}
+                    onKeyDown={(e) =>
+                      handleStrictNumericKeyDown(e, {
+                        allowDecimal: false,
+                        onInvalidInput: (msg) => setManualExpenseError(msg)
+                      })
+                    }
+                    onPaste={(e) =>
+                      handleStrictNumericPaste(e, {
+                        allowDecimal: false,
+                        onInvalidInput: (msg) => setManualExpenseError(msg)
+                      })
+                    }
+                    onChange={(e) => {
+                      const res = sanitizeStrictNumericInput(e.target.value, false);
+                      if (!res.valid) {
+                        setManualExpenseError('Kolom Nominal Nota hanya menerima angka bulat positif (0-9) tanpa huruf atau simbol.');
+                        return;
+                      }
+                      setManualExpenseError(null);
+                      setNewAmountRaw(res.cleaned);
+                      setNewAmount(res.value);
+                    }}
                     placeholder="Contoh: 350000"
                     className="w-full px-3 py-2 rounded-xl bg-slate-800 border border-slate-700 text-cyan-300 font-mono font-bold"
                     required
@@ -3735,20 +3828,17 @@ export const PettyCashSettlementView: React.FC<PettyCashSettlementViewProps> = (
             {/* Modal Sub-Header & Controls */}
             {(() => {
               const unpulledEligibleList = grns.filter(g => {
-                if (g.totalInvoiceAudited <= 0) return false;
+                if (!isPettyCashEligibleGrn(g)) return false;
+                if (g.settlementStatus === 'SETTLED_PETTY_CASH') return false;
+                const grnKey = (g.grnNumber || '').trim().toUpperCase();
+                if (grnKey && billedGrnNumbersSet.has(grnKey)) return false;
                 const alreadyInActive = (activePeriod?.items || []).some(it => it.grnNumber === g.grnNumber);
                 const alreadyInAny = (periods || []).some(p => (p.items || []).some(it => it.grnNumber === g.grnNumber));
                 if (alreadyInActive || alreadyInAny) return false;
-                if (pullFilterType === 'PETTY_CASH' && g.paymentMethod === 'AP_INVOICE') return false;
                 return true;
               });
 
-              const allUnpulledCount = grns.filter(g => {
-                if (g.totalInvoiceAudited <= 0) return false;
-                const alreadyInActive = (activePeriod?.items || []).some(it => it.grnNumber === g.grnNumber);
-                const alreadyInAny = (periods || []).some(p => (p.items || []).some(it => it.grnNumber === g.grnNumber));
-                return !alreadyInActive && !alreadyInAny;
-              }).length;
+              const allUnpulledCount = unpulledEligibleList.length;
 
               return (
                 <>

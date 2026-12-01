@@ -5,7 +5,8 @@ import {
   ExpenseReceiptProof,
   GoodsReceipt,
   formatItdcInvoiceNumber,
-  expandExpenseReceiptProofs
+  expandExpenseReceiptProofs,
+  toSafeNumber
 } from '../types/procurement';
 import { generateReceiptSvg } from '../data/pettyCashMock';
 import { GMCC_LOGO_DARK } from '../data/gmccLogo';
@@ -154,7 +155,7 @@ export const PettyCashBillingView: React.FC<PettyCashBillingViewProps> = ({
   };
 
   const formatRupiah = (val?: number) => {
-    const num = typeof val === 'number' && !isNaN(val) ? val : 0;
+    const num = toSafeNumber(val);
     return new Intl.NumberFormat('id-ID', {
       style: 'currency',
       currency: 'IDR',

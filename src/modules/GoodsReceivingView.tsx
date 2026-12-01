@@ -17,6 +17,11 @@ import { OfficialGrnModal } from '../components/OfficialGrnModal';
 import { generateReceiptSvg } from '../data/pettyCashMock';
 import { previewNextDocumentNumber, allocateDocumentNumber } from '../utils/documentNumbering';
 import { optimizeReceiptImage, resolveReceiptImageSrc, sanitizeDateString } from '../utils/imageOptimizer';
+import {
+  handleStrictNumericKeyDown,
+  handleStrictNumericPaste,
+  sanitizeStrictNumericInput
+} from '../utils/numericInput';
 import { 
   Truck, 
   Search, 
@@ -89,6 +94,8 @@ export const GoodsReceivingView: React.FC<GoodsReceivingViewProps> = ({
   const [editPaymentMethod, setEditPaymentMethod] = useState<'PETTY_CASH' | 'AP_INVOICE' | 'COD_CASH'>('PETTY_CASH');
   const [editNotes, setEditNotes] = useState('');
   const [editItems, setEditItems] = useState<GoodsReceiptItem[]>([]);
+  const [editGrnError, setEditGrnError] = useState<string | null>(null);
+  const [editRawNumericMap, setEditRawNumericMap] = useState<Record<string, string>>({});
 
   const handleOpenEditGrn = (grn: GoodsReceipt) => {
     setEditingGrn(grn);
@@ -101,6 +108,8 @@ export const GoodsReceivingView: React.FC<GoodsReceivingViewProps> = ({
     setEditPaymentMethod(grn.paymentMethod || 'PETTY_CASH');
     setEditNotes(grn.notes || '');
     setEditItems((grn.items || []).map(i => ({ ...i })));
+    setEditRawNumericMap({});
+    setEditGrnError(null);
 
     // Load multiple receipt photos with sequential numbering
     const initialList: ReceiptProofItem[] = (grn.receiptProofItems && grn.receiptProofItems.length > 0)
@@ -126,19 +135,68 @@ export const GoodsReceivingView: React.FC<GoodsReceivingViewProps> = ({
   const handleEditItemChange = (idx: number, field: keyof GoodsReceiptItem, val: any) => {
     setEditItems(prev => prev.map((item, i) => {
       if (i !== idx) return item;
-      const updated = { ...item, [field]: val };
+      const numericFields: Array<keyof GoodsReceiptItem> = ['qtyReceived', 'qtyRejected', 'unitPriceNota'];
+      const normalizedVal = numericFields.includes(field) ? Math.max(0, toSafeNumber(val)) : val;
+      const updated = { ...item, [field]: normalizedVal };
       if (field === 'qtyReceived' || field === 'unitPriceNota') {
-        const qty = field === 'qtyReceived' ? Number(val) : item.qtyReceived;
-        const price = field === 'unitPriceNota' ? Number(val) : item.unitPriceNota;
-        updated.totalPriceNota = (qty || 0) * (price || 0);
+        const qty = field === 'qtyReceived' ? Math.max(0, toSafeNumber(val)) : toSafeNumber(item.qtyReceived);
+        const price = field === 'unitPriceNota' ? Math.max(0, toSafeNumber(val)) : toSafeNumber(item.unitPriceNota);
+        updated.totalPriceNota = qty * price;
       }
       return updated;
     }));
   };
 
+  const handleEditNumericCellChange = (
+    idx: number,
+    field: 'qtyReceived' | 'qtyRejected' | 'unitPriceNota',
+    rawValue: string,
+    allowDecimal: boolean
+  ) => {
+    const result = sanitizeStrictNumericInput(rawValue, allowDecimal);
+    if (result.hadInvalidChars) {
+      setEditGrnError(
+        `Kolom ${field === 'unitPriceNota' ? 'Harga Nota' : field === 'qtyRejected' ? 'Qty Reject' : 'Qty Diterima'} hanya menerima angka (0-9) dan tidak menerima huruf atau simbol.`
+      );
+      return;
+    }
+    setEditGrnError(null);
+    setEditRawNumericMap(prev => ({ ...prev, [`${idx}:${field}`]: result.cleaned }));
+    handleEditItemChange(idx, field, result.value);
+  };
+
   const handleSaveEditedGrn = () => {
     if (!editingGrn) return;
-    const recalculatedTotal = editItems.reduce((acc, curr) => acc + (Number(curr.totalPriceNota) || (Number(curr.qtyReceived) * Number(curr.unitPriceNota))), 0);
+    setEditGrnError(null);
+
+    const totalQtyReceived = editItems.reduce((acc, curr) => acc + toSafeNumber(curr.qtyReceived), 0);
+    if (totalQtyReceived <= 0) {
+      setEditGrnError('Minimal 1 barang harus memiliki Qty Diterima lebih besar dari 0.');
+      return;
+    }
+    const zeroPriceItem = editItems.find(it => toSafeNumber(it.qtyReceived) > 0 && toSafeNumber(it.unitPriceNota) <= 0);
+    if (zeroPriceItem) {
+      setEditGrnError(`Harga nota untuk "${zeroPriceItem.itemName}" harus berupa angka lebih besar dari Rp 0.`);
+      return;
+    }
+
+    const sanitizedItems = editItems.map(it => {
+      const qty = Math.max(0, toSafeNumber(it.qtyReceived));
+      const rej = Math.max(0, toSafeNumber(it.qtyRejected));
+      const price = Math.max(0, toSafeNumber(it.unitPriceNota));
+      return {
+        ...it,
+        qtyReceived: qty,
+        qtyRejected: rej,
+        unitPriceNota: price,
+        totalPriceNota: qty * price
+      };
+    });
+    const recalculatedTotal = sanitizedItems.reduce((acc, curr) => acc + toSafeNumber(curr.totalPriceNota), 0);
+    if (recalculatedTotal <= 0) {
+      setEditGrnError('Total nota diaudit harus lebih besar dari Rp 0.');
+      return;
+    }
 
     const finalEditProofItems = editProofItems.length > 0
       ? editProofItems
@@ -149,6 +207,11 @@ export const GoodsReceivingView: React.FC<GoodsReceivingViewProps> = ({
           imageUrl: editProofImage,
           caption: `Nota Fisik #1`
         }] : [];
+
+    const nextPaymentStatus =
+      editPaymentMethod === 'AP_INVOICE'
+        ? (editingGrn.paymentStatus === 'PAID' && editingGrn.paymentMethod === 'AP_INVOICE' ? 'PAID' : 'UNPAID_AP')
+        : 'PAID';
 
     const updated: GoodsReceipt = {
       ...editingGrn,
@@ -161,16 +224,20 @@ export const GoodsReceivingView: React.FC<GoodsReceivingViewProps> = ({
       receiptProofImages: finalEditProofItems.map(it => it.imageUrl),
       receiptProofItems: finalEditProofItems,
       paymentMethod: editPaymentMethod,
+      paymentStatus: nextPaymentStatus,
       settlementStatus: editPaymentMethod === 'PETTY_CASH' ? (editingGrn.settlementStatus || 'UNSETTLED') : undefined,
       notes: editNotes,
-      items: editItems,
-      totalInvoiceAudited: recalculatedTotal
+      items: sanitizedItems,
+      totalInvoiceAudited: recalculatedTotal,
+      receiptProofAmount: recalculatedTotal
     };
 
     if (onUpdateGRN) {
       onUpdateGRN(updated);
     }
     setEditingGrn(null);
+    setEditRawNumericMap({});
+    setEditGrnError(null);
     setStatusBanner({
       type: 'success',
       text: `Bukti Penerimaan Barang ${updated.grnNumber} berhasil diperbarui oleh ${currentUser.name} (${isGmUser ? 'General Manager' : 'IT System Administrator'}).`
@@ -206,6 +273,7 @@ export const GoodsReceivingView: React.FC<GoodsReceivingViewProps> = ({
 
   // Editable receiving items state
   const [auditItems, setAuditItems] = useState<GoodsReceiptItem[]>([]);
+  const [auditRawNumericMap, setAuditRawNumericMap] = useState<Record<string, string>>({});
   const [closePoOnSave, setClosePoOnSave] = useState<boolean>(true);
   const [receivingFormError, setReceivingFormError] = useState<string | null>(null);
   const [statusBanner, setStatusBanner] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
@@ -250,6 +318,8 @@ export const GoodsReceivingView: React.FC<GoodsReceivingViewProps> = ({
     }
 
     setStatusBanner(null);
+    setReceivingFormError(null);
+    setAuditRawNumericMap({});
     setClosePoOnSave(true);
     setTargetPoForReceiving(po);
     const todayStr = sanitizeDateString(new Date().toLocaleDateString('id-ID'));
@@ -506,18 +576,36 @@ export const GoodsReceivingView: React.FC<GoodsReceivingViewProps> = ({
       if (idx === index) {
         const numericFields: Array<keyof GoodsReceiptItem> = ['qtyReceived', 'qtyRejected', 'unitPriceNota'];
         const normalizedVal = numericFields.includes(field)
-          ? Math.max(0, Number(value) || 0)
+          ? Math.max(0, toSafeNumber(value))
           : value;
         const updated = { ...item, [field]: normalizedVal };
         if (field === 'qtyReceived' || field === 'unitPriceNota') {
-          const qty = field === 'qtyReceived' ? Math.max(0, Number(value) || 0) : (Number(item.qtyReceived) || 0);
-          const price = field === 'unitPriceNota' ? Math.max(0, Number(value) || 0) : (Number(item.unitPriceNota) || 0);
+          const qty = field === 'qtyReceived' ? Math.max(0, toSafeNumber(value)) : toSafeNumber(item.qtyReceived);
+          const price = field === 'unitPriceNota' ? Math.max(0, toSafeNumber(value)) : toSafeNumber(item.unitPriceNota);
           updated.totalPriceNota = qty * price;
         }
         return updated;
       }
       return item;
     }));
+  };
+
+  const handleAuditNumericCellChange = (
+    idx: number,
+    field: 'qtyReceived' | 'qtyRejected' | 'unitPriceNota',
+    rawValue: string,
+    allowDecimal: boolean
+  ) => {
+    const result = sanitizeStrictNumericInput(rawValue, allowDecimal);
+    if (result.hadInvalidChars) {
+      setReceivingFormError(
+        `Kolom ${field === 'unitPriceNota' ? 'Harga Nota' : field === 'qtyRejected' ? 'Qty Reject' : 'Qty Diterima'} hanya menerima angka (0-9) dan tidak menerima huruf atau simbol.`
+      );
+      return;
+    }
+    setReceivingFormError(null);
+    setAuditRawNumericMap(prev => ({ ...prev, [`${idx}:${field}`]: result.cleaned }));
+    handleItemAuditChange(idx, field, result.value);
   };
 
   const totalAuditedNota = auditItems.reduce((acc, curr) => acc + (Number(curr.totalPriceNota) || 0), 0);
@@ -543,6 +631,21 @@ export const GoodsReceivingView: React.FC<GoodsReceivingViewProps> = ({
     }
     if (receiptProofItems.length === 0) {
       setReceivingFormError('Foto bukti nota fisik wajib diunggah (minimal 1 foto) sebelum melanjutkan penyimpanan GRN.');
+      return;
+    }
+
+    const totalQtyReceived = auditItems.reduce((acc, curr) => acc + toSafeNumber(curr.qtyReceived), 0);
+    if (totalQtyReceived <= 0) {
+      setReceivingFormError('Minimal 1 item barang harus memiliki Qty Diterima berupa angka lebih besar dari 0.');
+      return;
+    }
+    const zeroPriceItem = auditItems.find(it => toSafeNumber(it.qtyReceived) > 0 && toSafeNumber(it.unitPriceNota) <= 0);
+    if (zeroPriceItem) {
+      setReceivingFormError(`Harga Nota untuk "${zeroPriceItem.itemName}" harus berupa angka lebih besar dari Rp 0.`);
+      return;
+    }
+    if (totalAuditedNota <= 0) {
+      setReceivingFormError('Total nilai nota diaudit harus lebih besar dari Rp 0.');
       return;
     }
 
@@ -645,9 +748,14 @@ export const GoodsReceivingView: React.FC<GoodsReceivingViewProps> = ({
 
     onSaveGRN(newGRN, updatedPO);
     setTargetPoForReceiving(null);
+    setAuditRawNumericMap({});
+    const routingInfo =
+      newGRN.paymentMethod === 'AP_INVOICE'
+        ? 'Data otomatis masuk ke modul AP Aging (Hutang Dagang Tempo).'
+        : 'Data otomatis siap ditarik di modul Petty Cash & Settlement.';
     setStatusBanner({
       type: 'success',
-      text: `Penerimaan barang ${grnNumber} berhasil disimpan (${updatedPO.status === 'COMPLETED' ? 'PO Selesai & Ditutup' : 'Pengiriman Parsial'}). Data otomatis siap ditarik di modul Petty Cash & Settlement.`
+      text: `Penerimaan barang ${grnNumber} berhasil disimpan (${updatedPO.status === 'COMPLETED' ? 'PO Selesai & Ditutup' : 'Pengiriman Parsial'}). ${routingInfo}`
     });
   };
 
@@ -1046,14 +1154,32 @@ export const GoodsReceivingView: React.FC<GoodsReceivingViewProps> = ({
                           <td className="px-3 py-2 text-center font-mono text-slate-400">{it.unit}</td>
                           <td className="px-3 py-2 text-center font-mono">{it.qtyOrdered}</td>
                           
-                          {/* Qty Received Input (Mendukung penerimaan lebih dari Qty PO / over-delivery) */}
+                          {/* Qty Received Input (Mendukung penerimaan lebih dari Qty PO / over-delivery, hanya angka) */}
                           <td className="px-3 py-2">
                             <input
-                              type="number"
-                              min="0"
-                              step="any"
-                              value={it.qtyReceived}
-                              onChange={(e) => handleItemAuditChange(idx, 'qtyReceived', e.target.value)}
+                              type="text"
+                              inputMode="decimal"
+                              value={auditRawNumericMap[`${idx}:qtyReceived`] ?? String(it.qtyReceived)}
+                              onKeyDown={(e) =>
+                                handleStrictNumericKeyDown(e, {
+                                  allowDecimal: true,
+                                  onInvalidInput: (msg) => setReceivingFormError(msg)
+                                })
+                              }
+                              onPaste={(e) =>
+                                handleStrictNumericPaste(e, {
+                                  allowDecimal: true,
+                                  onInvalidInput: (msg) => setReceivingFormError(msg)
+                                })
+                              }
+                              onChange={(e) => handleAuditNumericCellChange(idx, 'qtyReceived', e.target.value, true)}
+                              onBlur={() => {
+                                setAuditRawNumericMap(prev => {
+                                  const copy = { ...prev };
+                                  delete copy[`${idx}:qtyReceived`];
+                                  return copy;
+                                });
+                              }}
                               className={`w-full text-center px-2 py-1 rounded bg-slate-800 border text-white font-mono font-bold focus:outline-none ${
                                 Number(it.qtyReceived) > Number(it.qtyOrdered)
                                   ? 'border-amber-400 text-amber-200 focus:border-amber-300'
@@ -1067,25 +1193,67 @@ export const GoodsReceivingView: React.FC<GoodsReceivingViewProps> = ({
                             )}
                           </td>
 
-                          {/* Qty Reject Input */}
+                          {/* Qty Reject Input (Hanya angka) */}
                           <td className="px-3 py-2">
                             <input
-                              type="number"
-                              min="0"
-                              value={it.qtyRejected}
-                              onChange={(e) => handleItemAuditChange(idx, 'qtyRejected', e.target.value)}
+                              type="text"
+                              inputMode="decimal"
+                              value={auditRawNumericMap[`${idx}:qtyRejected`] ?? String(it.qtyRejected)}
+                              onKeyDown={(e) =>
+                                handleStrictNumericKeyDown(e, {
+                                  allowDecimal: true,
+                                  onInvalidInput: (msg) => setReceivingFormError(msg)
+                                })
+                              }
+                              onPaste={(e) =>
+                                handleStrictNumericPaste(e, {
+                                  allowDecimal: true,
+                                  onInvalidInput: (msg) => setReceivingFormError(msg)
+                                })
+                              }
+                              onChange={(e) => handleAuditNumericCellChange(idx, 'qtyRejected', e.target.value, true)}
+                              onBlur={() => {
+                                setAuditRawNumericMap(prev => {
+                                  const copy = { ...prev };
+                                  delete copy[`${idx}:qtyRejected`];
+                                  return copy;
+                                });
+                              }}
                               className="w-full text-center px-2 py-1 rounded bg-slate-800 border border-rose-500/50 text-rose-300 font-mono font-bold focus:outline-none focus:border-rose-400"
                             />
                           </td>
 
-                          {/* Audit Unit Price Nota */}
+                          {/* Audit Unit Price Nota (Hanya angka) */}
                           <td className="px-3 py-2">
                             <input
-                              type="number"
-                              step="500"
-                              value={it.unitPriceNota}
-                              onChange={(e) => handleItemAuditChange(idx, 'unitPriceNota', e.target.value)}
-                              className="w-full text-right px-2 py-1 rounded bg-slate-800 border border-slate-700 text-white font-mono focus:outline-none focus:border-emerald-400"
+                              type="text"
+                              inputMode="numeric"
+                              value={auditRawNumericMap[`${idx}:unitPriceNota`] ?? String(it.unitPriceNota)}
+                              onKeyDown={(e) =>
+                                handleStrictNumericKeyDown(e, {
+                                  allowDecimal: false,
+                                  onInvalidInput: (msg) => setReceivingFormError(msg)
+                                })
+                              }
+                              onPaste={(e) =>
+                                handleStrictNumericPaste(e, {
+                                  allowDecimal: false,
+                                  onInvalidInput: (msg) => setReceivingFormError(msg)
+                                })
+                              }
+                              onChange={(e) => handleAuditNumericCellChange(idx, 'unitPriceNota', e.target.value, false)}
+                              onBlur={() => {
+                                setAuditRawNumericMap(prev => {
+                                  const copy = { ...prev };
+                                  delete copy[`${idx}:unitPriceNota`];
+                                  return copy;
+                                });
+                              }}
+                              className={`w-full text-right px-2 py-1 rounded bg-slate-800 border font-mono focus:outline-none ${
+                                toSafeNumber(it.qtyReceived) > 0 && toSafeNumber(it.unitPriceNota) <= 0
+                                  ? 'border-rose-500 text-rose-300 focus:border-rose-400'
+                                  : 'border-slate-700 text-white focus:border-emerald-400'
+                              }`}
                             />
                           </td>
 
@@ -2113,6 +2281,21 @@ export const GoodsReceivingView: React.FC<GoodsReceivingViewProps> = ({
 
               {/* Tabel Rincian Item Barang yang Diterima */}
               <div className="space-y-2">
+                {editGrnError && (
+                  <div className="p-3 rounded-xl bg-rose-500/15 border border-rose-500/50 text-rose-200 text-xs flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <AlertCircle className="w-4 h-4 text-rose-400 shrink-0" />
+                      <span>{editGrnError}</span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setEditGrnError(null)}
+                      className="text-rose-300 hover:text-white font-bold px-1.5"
+                    >
+                      ✕
+                    </button>
+                  </div>
+                )}
                 <div className="flex items-center justify-between">
                   <span className="font-bold text-white uppercase tracking-wider text-[11px]">
                     Rincian Audit Barang Penerimaan &amp; Harga Nota
@@ -2148,27 +2331,85 @@ export const GoodsReceivingView: React.FC<GoodsReceivingViewProps> = ({
                           <td className="px-2 py-2 text-center font-mono">{item.unit}</td>
                           <td className="px-2 py-2 text-center">
                             <input
-                              type="number"
-                              min="0"
-                              value={item.qtyReceived}
-                              onChange={(e) => handleEditItemChange(idx, 'qtyReceived', Number(e.target.value))}
+                              type="text"
+                              inputMode="decimal"
+                              value={editRawNumericMap[`${idx}:qtyReceived`] ?? String(item.qtyReceived)}
+                              onKeyDown={(e) =>
+                                handleStrictNumericKeyDown(e, {
+                                  allowDecimal: true,
+                                  onInvalidInput: (msg) => setEditGrnError(msg)
+                                })
+                              }
+                              onPaste={(e) =>
+                                handleStrictNumericPaste(e, {
+                                  allowDecimal: true,
+                                  onInvalidInput: (msg) => setEditGrnError(msg)
+                                })
+                              }
+                              onChange={(e) => handleEditNumericCellChange(idx, 'qtyReceived', e.target.value, true)}
+                              onBlur={() => {
+                                setEditRawNumericMap(prev => {
+                                  const copy = { ...prev };
+                                  delete copy[`${idx}:qtyReceived`];
+                                  return copy;
+                                });
+                              }}
                               className="w-16 text-center px-1 py-1 rounded bg-slate-800 border border-slate-700 text-white font-mono"
                             />
                           </td>
                           <td className="px-2 py-2 text-center">
                             <input
-                              type="number"
-                              min="0"
-                              value={item.qtyRejected}
-                              onChange={(e) => handleEditItemChange(idx, 'qtyRejected', Number(e.target.value))}
+                              type="text"
+                              inputMode="decimal"
+                              value={editRawNumericMap[`${idx}:qtyRejected`] ?? String(item.qtyRejected)}
+                              onKeyDown={(e) =>
+                                handleStrictNumericKeyDown(e, {
+                                  allowDecimal: true,
+                                  onInvalidInput: (msg) => setEditGrnError(msg)
+                                })
+                              }
+                              onPaste={(e) =>
+                                handleStrictNumericPaste(e, {
+                                  allowDecimal: true,
+                                  onInvalidInput: (msg) => setEditGrnError(msg)
+                                })
+                              }
+                              onChange={(e) => handleEditNumericCellChange(idx, 'qtyRejected', e.target.value, true)}
+                              onBlur={() => {
+                                setEditRawNumericMap(prev => {
+                                  const copy = { ...prev };
+                                  delete copy[`${idx}:qtyRejected`];
+                                  return copy;
+                                });
+                              }}
                               className="w-16 text-center px-1 py-1 rounded bg-slate-800 border border-slate-700 text-rose-300 font-mono"
                             />
                           </td>
                           <td className="px-3 py-2 text-right">
                             <input
-                              type="number"
-                              value={item.unitPriceNota}
-                              onChange={(e) => handleEditItemChange(idx, 'unitPriceNota', Number(e.target.value))}
+                              type="text"
+                              inputMode="numeric"
+                              value={editRawNumericMap[`${idx}:unitPriceNota`] ?? String(item.unitPriceNota)}
+                              onKeyDown={(e) =>
+                                handleStrictNumericKeyDown(e, {
+                                  allowDecimal: false,
+                                  onInvalidInput: (msg) => setEditGrnError(msg)
+                                })
+                              }
+                              onPaste={(e) =>
+                                handleStrictNumericPaste(e, {
+                                  allowDecimal: false,
+                                  onInvalidInput: (msg) => setEditGrnError(msg)
+                                })
+                              }
+                              onChange={(e) => handleEditNumericCellChange(idx, 'unitPriceNota', e.target.value, false)}
+                              onBlur={() => {
+                                setEditRawNumericMap(prev => {
+                                  const copy = { ...prev };
+                                  delete copy[`${idx}:unitPriceNota`];
+                                  return copy;
+                                });
+                              }}
                               className="w-24 text-right px-2 py-1 rounded bg-slate-800 border border-slate-700 text-white font-mono"
                             />
                           </td>

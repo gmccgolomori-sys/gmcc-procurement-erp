@@ -20,6 +20,11 @@ import {
   previewNextDocumentNumber,
   allocateDocumentNumber
 } from '../utils/documentNumbering';
+import {
+  handleStrictNumericKeyDown,
+  handleStrictNumericPaste,
+  sanitizeStrictNumericInput
+} from '../utils/numericInput';
 import { 
   FileText, 
   Plus, 
@@ -110,6 +115,8 @@ export const RequisitionCreateView: React.FC<RequisitionCreateViewProps> = ({
   const [purpose, setPurpose] = useState('');
   const [costCenterReview, setCostCenterReview] = useState('');
   const [error, setError] = useState('');
+  const [numericWarning, setNumericWarning] = useState<string | null>(null);
+  const [rawNumericMap, setRawNumericMap] = useState<Record<string, string>>({});
 
   // Item lines state with Cost Center & COA column & detail specification
   const [itemLines, setItemLines] = useState<PRItemLine[]>(() => {
@@ -226,6 +233,11 @@ export const RequisitionCreateView: React.FC<RequisitionCreateViewProps> = ({
             updated.specification = itemMaster.specification || '';
             updated.estimatedPrice = masterPrice;
             updated.totalEstimated = toSafeNumber(updated.quantityRequested) * masterPrice;
+            setRawNumericMap(prevMap => {
+              const copy = { ...prevMap };
+              delete copy[`${id}:estimatedPrice`];
+              return copy;
+            });
           }
         }
         if (field === 'coaName') {
@@ -246,6 +258,24 @@ export const RequisitionCreateView: React.FC<RequisitionCreateViewProps> = ({
       }
       return line;
     }));
+  };
+
+  const handleNumericFieldChange = (
+    lineId: string,
+    field: 'quantityRequested' | 'estimatedPrice',
+    rawValue: string,
+    allowDecimal: boolean
+  ) => {
+    const result = sanitizeStrictNumericInput(rawValue, allowDecimal);
+    if (result.hadInvalidChars) {
+      setNumericWarning(
+        `Kolom ${field === 'quantityRequested' ? 'Qty' : 'Harga Est.'} hanya menerima angka (0-9) dan tidak menerima huruf atau simbol.`
+      );
+      return;
+    }
+    setNumericWarning(null);
+    setRawNumericMap(prev => ({ ...prev, [`${lineId}:${field}`]: result.cleaned }));
+    handleUpdateItemLine(lineId, field, result.value);
   };
 
   const handleDeleteItemLine = (id: string) => {
@@ -271,6 +301,24 @@ export const RequisitionCreateView: React.FC<RequisitionCreateViewProps> = ({
     }
     if (itemLines.length === 0 || itemLines.some(l => !l.itemId || !l.itemName.trim())) {
       setError(`Mohon pilih minimal 1 item barang yang sudah terhubung ke COA "${selectedCoaName}". Jika daftar kosong, hubungkan item melalui Master Data -> Katalog Barang.`);
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+      return;
+    }
+    const invalidQtyLine = itemLines.find(l => !Number.isFinite(toSafeNumber(l.quantityRequested)) || toSafeNumber(l.quantityRequested) <= 0);
+    if (invalidQtyLine) {
+      setError(`Qty barang "${invalidQtyLine.itemName}" harus berupa angka lebih besar dari 0 (tidak boleh kosong, 0, atau huruf).`);
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+      return;
+    }
+    const invalidPriceLine = itemLines.find(l => !Number.isFinite(toSafeNumber(l.estimatedPrice)) || toSafeNumber(l.estimatedPrice) <= 0);
+    if (invalidPriceLine) {
+      setError(`Harga estimasi barang "${invalidPriceLine.itemName}" harus berupa angka lebih besar dari Rp 0.`);
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+      return;
+    }
+    if (subtotalEstimated <= 0) {
+      setError('Total estimasi pengajuan PR harus lebih besar dari Rp 0.');
+      window.scrollTo({ top: 0, behavior: 'smooth' });
       return;
     }
     if (subtotalEstimated > MAX_PR_LIMIT) {
@@ -716,6 +764,22 @@ export const RequisitionCreateView: React.FC<RequisitionCreateViewProps> = ({
             </button>
           </div>
 
+          {numericWarning && (
+            <div className="p-3 rounded-xl bg-amber-500/15 border border-amber-500/40 text-amber-200 text-xs flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <AlertCircle className="w-4 h-4 text-amber-400 shrink-0" />
+                <span>{numericWarning}</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setNumericWarning(null)}
+                className="text-amber-300 hover:text-white font-bold px-1.5"
+              >
+                ✕
+              </button>
+            </div>
+          )}
+
           <div className="overflow-x-auto">
             <table className="w-full text-left text-xs">
               <thead className="bg-slate-800/80 text-slate-400 uppercase text-[10px] font-bold border-b border-slate-700">
@@ -781,21 +845,67 @@ export const RequisitionCreateView: React.FC<RequisitionCreateViewProps> = ({
 
                     <td className="px-3 py-2">
                       <input
-                        type="number"
-                        min="1"
-                        value={line.quantityRequested}
-                        onChange={(e) => handleUpdateItemLine(line.id, 'quantityRequested', e.target.value)}
-                        className="w-full text-center px-1.5 py-1.5 rounded-lg bg-slate-800 border border-slate-700 text-white font-bold font-mono focus:outline-none focus:border-cyan-500"
+                        type="text"
+                        inputMode="decimal"
+                        value={rawNumericMap[`${line.id}:quantityRequested`] ?? String(line.quantityRequested)}
+                        onKeyDown={(e) =>
+                          handleStrictNumericKeyDown(e, {
+                            allowDecimal: true,
+                            onInvalidInput: (msg) => setNumericWarning(msg)
+                          })
+                        }
+                        onPaste={(e) =>
+                          handleStrictNumericPaste(e, {
+                            allowDecimal: true,
+                            onInvalidInput: (msg) => setNumericWarning(msg)
+                          })
+                        }
+                        onChange={(e) => handleNumericFieldChange(line.id, 'quantityRequested', e.target.value, true)}
+                        onBlur={() => {
+                          setRawNumericMap(prev => {
+                            const copy = { ...prev };
+                            delete copy[`${line.id}:quantityRequested`];
+                            return copy;
+                          });
+                        }}
+                        className={`w-full text-center px-1.5 py-1.5 rounded-lg bg-slate-800 border font-bold font-mono focus:outline-none ${
+                          toSafeNumber(line.quantityRequested) <= 0
+                            ? 'border-rose-500 text-rose-300 focus:border-rose-400'
+                            : 'border-slate-700 text-white focus:border-cyan-500'
+                        }`}
                       />
                     </td>
 
                     <td className="px-3 py-2">
                       <input
-                        type="number"
-                        step="1000"
-                        value={line.estimatedPrice}
-                        onChange={(e) => handleUpdateItemLine(line.id, 'estimatedPrice', e.target.value)}
-                        className="w-full text-right px-1.5 py-1.5 rounded-lg bg-slate-800 border border-slate-700 text-white font-mono focus:outline-none focus:border-cyan-500"
+                        type="text"
+                        inputMode="numeric"
+                        value={rawNumericMap[`${line.id}:estimatedPrice`] ?? String(line.estimatedPrice)}
+                        onKeyDown={(e) =>
+                          handleStrictNumericKeyDown(e, {
+                            allowDecimal: false,
+                            onInvalidInput: (msg) => setNumericWarning(msg)
+                          })
+                        }
+                        onPaste={(e) =>
+                          handleStrictNumericPaste(e, {
+                            allowDecimal: false,
+                            onInvalidInput: (msg) => setNumericWarning(msg)
+                          })
+                        }
+                        onChange={(e) => handleNumericFieldChange(line.id, 'estimatedPrice', e.target.value, false)}
+                        onBlur={() => {
+                          setRawNumericMap(prev => {
+                            const copy = { ...prev };
+                            delete copy[`${line.id}:estimatedPrice`];
+                            return copy;
+                          });
+                        }}
+                        className={`w-full text-right px-1.5 py-1.5 rounded-lg bg-slate-800 border font-mono focus:outline-none ${
+                          toSafeNumber(line.estimatedPrice) <= 0
+                            ? 'border-rose-500 text-rose-300 focus:border-rose-400'
+                            : 'border-slate-700 text-white focus:border-cyan-500'
+                        }`}
                       />
                     </td>
 

@@ -7,8 +7,14 @@ import {
   CostCenter,
   Department,
   ApAgingEntry,
-  ApEntryType
+  ApEntryType,
+  toSafeNumber
 } from '../types/procurement';
+import {
+  handleStrictNumericKeyDown,
+  handleStrictNumericPaste,
+  sanitizeStrictNumericInput
+} from '../utils/numericInput';
 import { getStoredBankAccounts } from '../utils/procurementStorage';
 import {
   previewNextDocumentNumber,
@@ -157,6 +163,7 @@ export const ApAgingView: React.FC<ApAgingViewProps> = ({
   const [formProofNumber, setFormProofNumber] = useState('');
   const [formProofImage, setFormProofImage] = useState('');
   const [entryPasteNotice, setEntryPasteNotice] = useState<string | null>(null);
+  const [entryFormError, setEntryFormError] = useState<string | null>(null);
 
   // Modal Pelunasan GRN
   const [payingGrn, setPayingGrn] = useState<GoodsReceipt | null>(null);
@@ -187,7 +194,7 @@ export const ApAgingView: React.FC<ApAgingViewProps> = ({
   } | null>(null);
 
   const formatRupiah = (val?: number) => {
-    const num = typeof val === 'number' && !isNaN(val) ? val : 0;
+    const num = toSafeNumber(val);
     return new Intl.NumberFormat('id-ID', {
       style: 'currency',
       currency: 'IDR',
@@ -196,7 +203,7 @@ export const ApAgingView: React.FC<ApAgingViewProps> = ({
   };
 
   const formatSignedRupiah = (val?: number) => {
-    const num = typeof val === 'number' && !isNaN(val) ? val : 0;
+    const num = toSafeNumber(val);
     if (num < 0) return `-${formatRupiah(Math.abs(num))}`;
     return formatRupiah(num);
   };
@@ -577,6 +584,7 @@ export const ApAgingView: React.FC<ApAgingViewProps> = ({
     setFormProofNumber('');
     setFormProofImage('');
     setEntryPasteNotice(null);
+    setEntryFormError(null);
     setShowEntryModal(true);
   };
 
@@ -597,6 +605,7 @@ export const ApAgingView: React.FC<ApAgingViewProps> = ({
     setFormRelatedVendorName(entry.relatedVendorName || '');
     setFormCoveredByName(entry.coveredByName || '');
     setEntryPasteNotice(null);
+    setEntryFormError(null);
 
     if (entry.entryType === 'VENDOR_TALANGAN') {
       setFormTalanganPartnerKind(entry.partnerType);
@@ -636,13 +645,19 @@ export const ApAgingView: React.FC<ApAgingViewProps> = ({
 
   const handleSaveEntrySubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    const numericAmount = Math.abs(Number(String(formAmount).replace(/[^0-9.]/g, '')) || 0);
+    setEntryFormError(null);
+    const parsedAmount = sanitizeStrictNumericInput(formAmount, false);
+    const numericAmount = parsedAmount.valid ? parsedAmount.value : 0;
     if (!formPartnerName.trim()) {
-      setFeedbackBanner({ type: 'error', text: 'Nama rekanan (karyawan / vendor) wajib diisi.' });
+      const msg = 'Nama rekanan (karyawan / vendor) wajib diisi.';
+      setEntryFormError(msg);
+      setFeedbackBanner({ type: 'error', text: msg });
       return;
     }
-    if (numericAmount <= 0) {
-      setFeedbackBanner({ type: 'error', text: 'Nominal transaksi harus lebih besar dari 0.' });
+    if (!parsedAmount.valid || numericAmount <= 0) {
+      const msg = 'Nominal transaksi hanya menerima angka bulat positif (> 0) tanpa huruf atau simbol.';
+      setEntryFormError(msg);
+      setFeedbackBanner({ type: 'error', text: msg });
       return;
     }
 
@@ -1947,17 +1962,43 @@ export const ApAgingView: React.FC<ApAgingViewProps> = ({
                     Nominal (IDR) *
                   </label>
                   <input
-                    type="number"
-                    min="1"
-                    step="any"
+                    type="text"
+                    inputMode="numeric"
                     value={formAmount}
-                    onChange={e => setFormAmount(e.target.value)}
+                    onKeyDown={(e) =>
+                      handleStrictNumericKeyDown(e, {
+                        allowDecimal: false,
+                        onInvalidInput: (msg) => setEntryFormError(msg)
+                      })
+                    }
+                    onPaste={(e) =>
+                      handleStrictNumericPaste(e, {
+                        allowDecimal: false,
+                        onInvalidInput: (msg) => setEntryFormError(msg)
+                      })
+                    }
+                    onChange={e => {
+                      const res = sanitizeStrictNumericInput(e.target.value, false);
+                      if (!res.valid) {
+                        setEntryFormError('Kolom Nominal hanya menerima angka bulat positif (0-9) tanpa huruf atau simbol.');
+                        return;
+                      }
+                      setEntryFormError(null);
+                      setFormAmount(res.cleaned);
+                    }}
                     placeholder="Contoh: 5000000"
                     className="w-full px-3 py-2 rounded-xl bg-slate-800 border border-slate-700 text-white font-mono font-bold text-xs focus:outline-none focus:border-violet-500"
                     required
                   />
                 </div>
               </div>
+
+              {entryFormError && (
+                <div className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/40 text-rose-200 text-xs font-semibold flex items-center gap-2">
+                  <AlertCircle className="w-4 h-4 text-rose-400 shrink-0" />
+                  <span>{entryFormError}</span>
+                </div>
+              )}
 
               {/* Live Accounting Preview Box */}
               <div

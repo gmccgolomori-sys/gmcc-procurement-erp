@@ -1303,6 +1303,36 @@ export default function App() {
       return updated;
     });
     safeCloudSyncRecord('BILLING_FILE', safeFile.id, safeFile);
+
+    // Stamp settlementStatus = 'SETTLED_PETTY_CASH' on GRNs included in this confirmed billing file
+    const billedGrnNumbers = new Set(
+      (safeFile.items || [])
+        .map(it => (it.grnNumber || '').trim().toUpperCase())
+        .filter(Boolean)
+    );
+    if (billedGrnNumbers.size > 0) {
+      setGrns(prev => {
+        let changed = false;
+        const updatedGrns = prev.map(g => {
+          const key = (g.grnNumber || '').trim().toUpperCase();
+          if (key && billedGrnNumbers.has(key) && g.settlementStatus !== 'SETTLED_PETTY_CASH') {
+            changed = true;
+            const stamped: GoodsReceipt = {
+              ...g,
+              settlementStatus: 'SETTLED_PETTY_CASH'
+            };
+            markLocalWrite(`GRN:${g.id}`);
+            safeCloudSyncRecord('GRN', g.id, stamped);
+            return stamped;
+          }
+          return g;
+        });
+        if (changed) {
+          saveStoredGRNs(updatedGrns);
+        }
+        return changed ? updatedGrns : prev;
+      });
+    }
     safeCloudSyncSequences();
   };
 
@@ -1324,11 +1354,58 @@ export default function App() {
     const target = billingFiles.find(f => f.id === fileId);
     if (target?.fileNumber) recordUsedDocumentNumber('BILLING', target.fileNumber);
     if (target?.itdcInvoiceNumber) recordUsedDocumentNumber('ITDC_INV', target.itdcInvoiceNumber);
+
+    const remainingFiles = billingFiles.filter(f => f.id !== fileId);
     setBillingFiles(prev => {
       const updated = prev.filter(f => f.id !== fileId);
       saveStoredBillingFiles(updated);
       return updated;
     });
+
+    // Revert GRN settlementStatus back to UNSETTLED if no other billing file references those GRNs
+    const targetGrnNumbers = new Set(
+      (target?.items || [])
+        .map(it => (it.grnNumber || '').trim().toUpperCase())
+        .filter(Boolean)
+    );
+    if (targetGrnNumbers.size > 0) {
+      const stillBilledSet = new Set<string>();
+      remainingFiles.forEach(bf => {
+        (bf.items || []).forEach(it => {
+          const k = (it.grnNumber || '').trim().toUpperCase();
+          if (k) stillBilledSet.add(k);
+        });
+      });
+
+      setGrns(prev => {
+        let changed = false;
+        const updatedGrns = prev.map(g => {
+          const key = (g.grnNumber || '').trim().toUpperCase();
+          if (
+            key &&
+            targetGrnNumbers.has(key) &&
+            !stillBilledSet.has(key) &&
+            g.paymentMethod !== 'AP_INVOICE' &&
+            g.settlementStatus === 'SETTLED_PETTY_CASH'
+          ) {
+            changed = true;
+            const reverted: GoodsReceipt = {
+              ...g,
+              settlementStatus: 'UNSETTLED'
+            };
+            markLocalWrite(`GRN:${g.id}`);
+            safeCloudSyncRecord('GRN', g.id, reverted);
+            return reverted;
+          }
+          return g;
+        });
+        if (changed) {
+          saveStoredGRNs(updatedGrns);
+        }
+        return changed ? updatedGrns : prev;
+      });
+    }
+
     safeCloudDeleteRecord('BILLING_FILE', fileId);
     safeCloudSyncSequences();
   };
@@ -1996,6 +2073,8 @@ export default function App() {
                 grns={grns}
                 pos={pos}
                 pettyCashPeriods={pettyCashPeriods}
+                billingFiles={billingFiles}
+                users={users}
                 coas={coas}
                 costCenters={costCenters}
                 currentUser={currentUser}

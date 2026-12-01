@@ -8,8 +8,12 @@ import {
   CostCenter, 
   UserAccount,
   ReceiptProofItem,
-  formatItdcInvoiceNumber
+  PettyCashBillingFile,
+  formatItdcInvoiceNumber,
+  toSafeNumber,
+  findFinanceDeptHeadUser
 } from '../types/procurement';
+import { isPettyCashEligibleGrn } from '../utils/numericInput';
 import { SAMPLE_SIGNATURES } from '../data/procurementMock';
 import { previewNextDocumentNumber } from '../utils/documentNumbering';
 import { 
@@ -40,6 +44,8 @@ interface PettyCashReconciliationViewProps {
   grns: GoodsReceipt[];
   pos: PurchaseOrder[];
   pettyCashPeriods: PettyCashSettlementPeriod[];
+  billingFiles?: PettyCashBillingFile[];
+  users?: UserAccount[];
   coas: ChartOfAccount[];
   costCenters: CostCenter[];
   currentUser: UserAccount;
@@ -78,6 +84,8 @@ export const PettyCashReconciliationView: React.FC<PettyCashReconciliationViewPr
   grns,
   pos,
   pettyCashPeriods,
+  billingFiles = [],
+  users = [],
   coas,
   costCenters,
   currentUser,
@@ -85,7 +93,7 @@ export const PettyCashReconciliationView: React.FC<PettyCashReconciliationViewPr
   onNavigateToPettyCash
 }) => {
   const formatRupiah = (val?: number) => {
-    const num = typeof val === 'number' && !isNaN(val) ? val : 0;
+    const num = toSafeNumber(val);
     return new Intl.NumberFormat('id-ID', {
       style: 'currency',
       currency: 'IDR',
@@ -143,105 +151,122 @@ export const PettyCashReconciliationView: React.FC<PettyCashReconciliationViewPr
   const [showCreateModal, setShowCreateModal] = useState(false);
   const [newPeriodNameInput, setNewPeriodNameInput] = useState('');
   const [newItdcInvoiceInput, setNewItdcInvoiceInput] = useState('');
+  const [reconcileBanner, setReconcileBanner] = useState<{ type: 'success' | 'error' | 'info'; text: string } | null>(null);
+  const [createModalError, setCreateModalError] = useState<string | null>(null);
 
   const MONTH_NAMES = [
     'Januari', 'Februari', 'Maret', 'April', 'Mei', 'Juni',
     'Juli', 'Agustus', 'September', 'Oktober', 'November', 'Desember'
   ];
 
-  // Map each GRN against all Petty Cash Periods items to evaluate settlement status
+  // Map each Petty Cash eligible GRN against active Petty Cash Periods AND confirmed Billing Files
   const reconciliationData: ReconciliationItem[] = useMemo(() => {
-    // Map of all items settled across any petty cash periods
     const settledMap: Record<string, { periodName: string; periodId: string; itdcInvoiceNumber?: string; jvNumber?: string; settledDate: string }> = {};
 
-    pettyCashPeriods.forEach(period => {
-      period.items.forEach(item => {
+    (pettyCashPeriods || []).forEach(period => {
+      (period.items || []).forEach(item => {
         const invNo = item.itdcInvoiceNumber || period.itdcInvoiceNumber;
+        const entry = {
+          periodName: period.periodName,
+          periodId: period.id,
+          itdcInvoiceNumber: invNo,
+          jvNumber: item.jvNumber || 'JV/PC',
+          settledDate: item.date
+        };
         if (item.grnNumber) {
-          settledMap[item.grnNumber] = {
-            periodName: period.periodName,
-            periodId: period.id,
-            itdcInvoiceNumber: invNo,
-            jvNumber: item.jvNumber || 'JV/2604/001',
-            settledDate: item.date
-          };
+          settledMap[item.grnNumber.trim().toUpperCase()] = entry;
         }
         if (item.receiptNumber) {
-          settledMap[item.receiptNumber] = {
-            periodName: period.periodName,
-            periodId: period.id,
-            itdcInvoiceNumber: invNo,
-            jvNumber: item.jvNumber || 'JV/2604/001',
-            settledDate: item.date
-          };
+          settledMap[item.receiptNumber.trim().toUpperCase()] = entry;
         }
       });
     });
 
-    const now = new Date('2026-11-04T12:00:00Z');
-
-    return grns.map(grn => {
-      const rawDate = grn.receiptProofDate || grn.receiptDate;
-      const iso = toStandardIso(rawDate) || '2026-10-15';
-      const dispDate = toDisplayDate(iso);
-
-      const poRef = pos.find(p => p.id === grn.poId || p.poNumber === grn.poNumber);
-      const coa = grn.coaName || (poRef?.items[0] as any)?.coaName || poRef?.coaName || 'BPP';
-      const costCenter = grn.costCenterName || poRef?.costCenterName || 'F&B Culinary Central Kitchen';
-
-      // Check if settled in any period
-      const matchByGrn = settledMap[grn.grnNumber];
-      const matchByReceipt = grn.receiptProofNumber ? settledMap[grn.receiptProofNumber] : undefined;
-      const match = matchByGrn || matchByReceipt;
-
-      const isSettled = !!match;
-
-      // Calculate days elapsed since receipt
-      const receiptDateObj = new Date(iso);
-      const diffMs = Math.max(0, now.getTime() - receiptDateObj.getTime());
-      const daysUnsettled = Math.floor(diffMs / (1000 * 60 * 60 * 24));
-
-      // Determine skipped status from period notes or high value
-      let status: 'SETTLED' | 'UNSETTLED' | 'SKIPPED_LIMIT' = isSettled ? 'SETTLED' : 'UNSETTLED';
-      if (!isSettled && daysUnsettled > 10) {
-        status = 'SKIPPED_LIMIT'; // Tertahan pagu atau tanggal sebelumnya
-      }
-
-      const desc = grn.items && grn.items.length > 0
-        ? grn.items.map(i => `${i.qtyReceived} ${i.unit} ${i.itemName}`).slice(0, 3).join(', ')
-        : grn.notes || 'Penerimaan barang operasional';
-
-      return {
-        id: grn.id,
-        grnNumber: grn.grnNumber,
-        poNumber: grn.poNumber,
-        receiptDate: dispDate,
-        isoDate: iso,
-        vendorName: grn.vendorName,
-        totalInvoiceAudited: grn.totalInvoiceAudited || grn.receiptProofAmount || 0,
-        deliveryOrderNumber: grn.deliveryOrderNumber || '-',
-        receiptProofNumber: grn.receiptProofNumber || grn.deliveryOrderNumber || grn.grnNumber,
-        receiptProofType: grn.receiptProofType || 'NOTA_KONTAN',
-        receiptProofImage: grn.receiptProofImage,
-        receiptProofImages: (grn.receiptProofImages && grn.receiptProofImages.length > 0)
-          ? grn.receiptProofImages
-          : (grn.receiptProofImage ? [grn.receiptProofImage] : undefined),
-        receiptProofItems: (grn.receiptProofItems && grn.receiptProofItems.length > 0)
-          ? grn.receiptProofItems
-          : undefined,
-        coaName: coa,
-        costCenterName: costCenter,
-        description: desc,
-        settlementStatus: status,
-        settledInPeriodName: match?.periodName,
-        settledInPeriodId: match?.periodId,
-        itdcInvoiceNumber: match?.itdcInvoiceNumber,
-        jvNumber: match?.jvNumber,
-        settledDate: match?.settledDate,
-        daysUnsettled
-      };
+    // Include confirmed Berkas Tagihan Kas Kecil so cleared active periods stay accurately reconciled as SETTLED
+    (billingFiles || []).forEach(file => {
+      (file.items || []).forEach(item => {
+        const invNo = item.itdcInvoiceNumber || file.itdcInvoiceNumber;
+        const entry = {
+          periodName: `Berkas ${file.fileNumber} (${file.periodName})`,
+          periodId: file.id,
+          itdcInvoiceNumber: invNo,
+          jvNumber: item.jvNumber || file.fileNumber,
+          settledDate: item.date
+        };
+        if (item.grnNumber) {
+          settledMap[item.grnNumber.trim().toUpperCase()] = entry;
+        }
+        if (item.receiptNumber) {
+          settledMap[item.receiptNumber.trim().toUpperCase()] = entry;
+        }
+      });
     });
-  }, [grns, pos, pettyCashPeriods]);
+
+    const now = new Date();
+
+    return grns
+      .filter(grn => isPettyCashEligibleGrn(grn))
+      .map(grn => {
+        const rawDate = grn.receiptProofDate || grn.receiptDate;
+        const iso = toStandardIso(rawDate) || now.toISOString().split('T')[0];
+        const dispDate = toDisplayDate(iso);
+
+        const poRef = pos.find(p => p.id === grn.poId || p.poNumber === grn.poNumber);
+        const coa = grn.coaName || (poRef?.items[0] as any)?.coaName || poRef?.coaName || 'BPP';
+        const costCenter = grn.costCenterName || poRef?.costCenterName || 'F&B Culinary Central Kitchen';
+
+        const grnKey = (grn.grnNumber || '').trim().toUpperCase();
+        const receiptKey = (grn.receiptProofNumber || '').trim().toUpperCase();
+        const matchByGrn = grnKey ? settledMap[grnKey] : undefined;
+        const matchByReceipt = receiptKey ? settledMap[receiptKey] : undefined;
+        const match = matchByGrn || matchByReceipt;
+
+        const isSettled = !!match || grn.settlementStatus === 'SETTLED_PETTY_CASH';
+
+        const receiptDateObj = new Date(iso);
+        const diffMs = isNaN(receiptDateObj.getTime()) ? 0 : Math.max(0, now.getTime() - receiptDateObj.getTime());
+        const daysUnsettled = Math.floor(diffMs / (1000 * 60 * 60 * 24));
+
+        let status: 'SETTLED' | 'UNSETTLED' | 'SKIPPED_LIMIT' = isSettled ? 'SETTLED' : 'UNSETTLED';
+        if (!isSettled && daysUnsettled > 10) {
+          status = 'SKIPPED_LIMIT';
+        }
+
+        const desc = grn.items && grn.items.length > 0
+          ? grn.items.map(i => `${i.qtyReceived} ${i.unit} ${i.itemName}`).slice(0, 3).join(', ')
+          : grn.notes || 'Penerimaan barang operasional';
+
+        return {
+          id: grn.id,
+          grnNumber: grn.grnNumber,
+          poNumber: grn.poNumber,
+          receiptDate: dispDate,
+          isoDate: iso,
+          vendorName: grn.vendorName,
+          totalInvoiceAudited: toSafeNumber(grn.totalInvoiceAudited) || toSafeNumber(grn.receiptProofAmount),
+          deliveryOrderNumber: grn.deliveryOrderNumber || '-',
+          receiptProofNumber: grn.receiptProofNumber || grn.deliveryOrderNumber || grn.grnNumber,
+          receiptProofType: grn.receiptProofType || 'NOTA_KONTAN',
+          receiptProofImage: grn.receiptProofImage,
+          receiptProofImages: (grn.receiptProofImages && grn.receiptProofImages.length > 0)
+            ? grn.receiptProofImages
+            : (grn.receiptProofImage ? [grn.receiptProofImage] : undefined),
+          receiptProofItems: (grn.receiptProofItems && grn.receiptProofItems.length > 0)
+            ? grn.receiptProofItems
+            : undefined,
+          coaName: coa,
+          costCenterName: costCenter,
+          description: desc,
+          settlementStatus: status,
+          settledInPeriodName: match?.periodName || (isSettled ? 'Berkas Tagihan Kas Kecil' : undefined),
+          settledInPeriodId: match?.periodId,
+          itdcInvoiceNumber: match?.itdcInvoiceNumber,
+          jvNumber: match?.jvNumber,
+          settledDate: match?.settledDate,
+          daysUnsettled
+        };
+      });
+  }, [grns, pos, pettyCashPeriods, billingFiles]);
 
   // Handle Preset Date changes
   const handlePresetChange = (preset: 'ALL' | '1-15' | '16-31' | 'CUSTOM', m: number, y: number) => {
@@ -449,56 +474,64 @@ export const PettyCashReconciliationView: React.FC<PettyCashReconciliationViewPr
 
   // Create new Petty Cash Period from selected items
   const handleExecuteCreateNewPeriod = () => {
+    setCreateModalError(null);
     if (selectedItems.length === 0) {
-      alert('Pilih minimal 1 transaksi yang belum ditagihkan.');
+      setCreateModalError('Pilih minimal 1 transaksi yang belum ditagihkan.');
       return;
     }
     if (isLimitExceeded) {
-      alert(`Total nominal transaksi terpilih (${formatRupiah(selectedTotalAmount)}) melebihi batas pagu Rp 50.000.000. Silakan kurangi pilihan Anda agar sesuai aturan pagu per file.`);
+      setCreateModalError(`Total nominal transaksi terpilih (${formatRupiah(selectedTotalAmount)}) melebihi batas pagu Rp 50.000.000. Kurangi pilihan Anda agar sesuai aturan pagu per file.`);
       return;
     }
 
     const itdcNo = newItdcInvoiceInput.trim().toUpperCase();
     if (!itdcNo) {
-      alert('No. Invoice ITDC (Wajib) harus diisi (contoh: INV/GMCC-ITDC/2026/X-001) agar terdapat sambungan track record di aplikasi lain!');
+      setCreateModalError('No. Invoice ITDC (Wajib) harus diisi (contoh: INV/GMCC-ITDC/2026/X-001) agar terdapat sambungan track record di aplikasi lain.');
       return;
     }
 
     const defaultName = newPeriodNameInput.trim() || `REKONSILIASI KAS KECIL - ${new Date().toLocaleDateString('id-ID', { month: 'long', year: 'numeric' }).toUpperCase()}`;
 
-    const newProofItems: ExpenseReceiptProof[] = selectedItems.map((it, idx) => ({
-      id: `rec-settle-${Date.now()}-${idx}`,
-      receiptNumber: it.receiptProofNumber,
-      itdcInvoiceNumber: itdcNo,
-      date: it.receiptDate,
-      vendorName: it.vendorName,
-      department: it.costCenterName,
-      costCenterName: it.costCenterName,
-      coaName: it.coaName,
-      glAccountCode: it.coaName === 'BPP' ? '732-001' : it.coaName === 'NON BPP' ? '732-002' : it.coaName === 'Transport' ? '741-001' : '752-001',
-      glAccountName: `${it.coaName} GMCC Operational`,
-      description: it.description,
-      amount: it.totalInvoiceAudited,
-      debit: it.totalInvoiceAudited,
-      kredit: it.totalInvoiceAudited,
-      proofType: it.receiptProofType as any,
-      jvNumber: `JV/REC/${Date.now().toString().slice(-4)}/${idx + 1}`,
-      sourceType: 'PO_RECEIVING',
-      poNumber: it.poNumber,
-      grnNumber: it.grnNumber,
-      paidBy: currentUser.name,
-      status: 'VERIFIED',
-      proofImageUrl: it.receiptProofImage,
-      proofImages: it.receiptProofImages,
-      receiptProofItems: it.receiptProofItems
-    }));
+    const newProofItems: ExpenseReceiptProof[] = selectedItems.map((it, idx) => {
+      const matchedCoa = (coas || []).find(c => c.name.trim().toLowerCase() === it.coaName.trim().toLowerCase());
+      return {
+        id: `rec-settle-${Date.now()}-${idx}`,
+        receiptNumber: it.receiptProofNumber,
+        itdcInvoiceNumber: itdcNo,
+        date: it.receiptDate,
+        vendorName: it.vendorName,
+        department: it.costCenterName,
+        costCenterName: it.costCenterName,
+        coaName: it.coaName,
+        glAccountCode: matchedCoa?.glAccountCode || (it.coaName === 'BPP' ? '732-001' : it.coaName === 'NON BPP' ? '732-002' : '752-001'),
+        glAccountName: matchedCoa?.description || `${it.coaName} GMCC Operational`,
+        description: it.description,
+        amount: it.totalInvoiceAudited,
+        debit: it.totalInvoiceAudited,
+        kredit: it.totalInvoiceAudited,
+        proofType: it.receiptProofType as any,
+        jvNumber: `JV/REC/${Date.now().toString().slice(-4)}/${idx + 1}`,
+        sourceType: 'PO_RECEIVING',
+        poNumber: it.poNumber,
+        grnNumber: it.grnNumber,
+        paidBy: currentUser.name,
+        status: 'VERIFIED',
+        proofImageUrl: it.receiptProofImage,
+        proofImages: it.receiptProofImages,
+        receiptProofItems: it.receiptProofItems
+      };
+    });
+
+    const financeHead = findFinanceDeptHeadUser(users);
+    const gmUser = users.find(u => u.role === 'GM');
+    const todayId = new Date().toLocaleDateString('id-ID');
 
     const newPeriod: PettyCashSettlementPeriod = {
       id: `period-rec-${Date.now()}`,
       periodName: defaultName,
       itdcInvoiceNumber: itdcNo,
-      startDate: selectedItems[0]?.isoDate || '2026-10-01',
-      endDate: selectedItems[selectedItems.length - 1]?.isoDate || '2026-10-31',
+      startDate: selectedItems[0]?.isoDate || new Date().toISOString().split('T')[0],
+      endDate: selectedItems[selectedItems.length - 1]?.isoDate || new Date().toISOString().split('T')[0],
       title: 'GOLOMORI PETTY CASH SETTLEMENT',
       currency: 'IDR',
       items: newProofItems,
@@ -508,24 +541,35 @@ export const PettyCashReconciliationView: React.FC<PettyCashReconciliationViewPr
       maxLimit: 50000000,
       coaFilter: selectedCoa,
       costCenterFilter: selectedCostCenter,
+      createdBy: {
+        name: currentUser.name,
+        title: 'Purchasing',
+        date: todayId,
+        signatureUrl: currentUser.signatureUrl || SAMPLE_SIGNATURES.PURCHASING,
+        userId: currentUser.id
+      },
       preparedBy: {
-        name: 'Agus Setiabudi',
-        title: 'Chief Accounting',
-        date: new Date().toLocaleDateString('id-ID'),
-        signatureUrl: SAMPLE_SIGNATURES.AGUS_ACCOUNTING
+        name: financeHead?.name || 'I Made Arya Dwi Semara Putra',
+        title: 'Finance Dept Head',
+        date: todayId,
+        signatureUrl: financeHead?.signatureUrl || SAMPLE_SIGNATURES.AGUS_ACCOUNTING
       },
       approvedBy: {
-        name: 'Ari Soplanit',
+        name: gmUser?.name || 'Ari Soplanit',
         title: 'General Manager',
-        date: new Date().toLocaleDateString('id-ID'),
-        signatureUrl: SAMPLE_SIGNATURES.ARI_GM
+        date: todayId,
+        signatureUrl: gmUser?.signatureUrl || SAMPLE_SIGNATURES.ARI_GM
       },
-      notes: `Dibuat melalui Modul Rekonsiliasi Kas Kecil (${selectedItems.length} transaksi GRN lunas) | No. Invoice ITDC: ${itdcNo}. Disahkan Chief Accounting & GM dengan tanda tangan digital resmi.`
+      notes: `Dibuat melalui Modul Rekonsiliasi Kas Kecil (${selectedItems.length} transaksi GRN lunas) | No. Invoice ITDC: ${itdcNo}.`
     };
 
     onSavePettyCashPeriod(newPeriod);
-    alert(`Sukses! File Kas Kecil baru "${defaultName}" (No. Invoice ITDC: ${itdcNo}) berhasil dibuat dengan ${selectedItems.length} nota senilai ${formatRupiah(selectedTotalAmount)}.`);
+    setReconcileBanner({
+      type: 'success',
+      text: `File Kas Kecil baru "${defaultName}" (No. Invoice ITDC: ${itdcNo}) berhasil dibuat dengan ${selectedItems.length} nota senilai ${formatRupiah(selectedTotalAmount)}.`
+    });
     setShowCreateModal(false);
+    setCreateModalError(null);
     setSelectedItemIds([]);
     setNewItdcInvoiceInput('');
     onNavigateToPettyCash();
@@ -533,6 +577,26 @@ export const PettyCashReconciliationView: React.FC<PettyCashReconciliationViewPr
 
   return (
     <div className="space-y-6">
+      {reconcileBanner && (
+        <div
+          className={`flex items-center justify-between gap-3 px-4 py-3 rounded-xl border text-xs font-semibold ${
+            reconcileBanner.type === 'error'
+              ? 'bg-rose-500/10 border-rose-500/40 text-rose-200'
+              : reconcileBanner.type === 'success'
+              ? 'bg-emerald-500/10 border-emerald-500/40 text-emerald-200'
+              : 'bg-cyan-500/10 border-cyan-500/40 text-cyan-200'
+          }`}
+        >
+          <span>{reconcileBanner.text}</span>
+          <button
+            type="button"
+            onClick={() => setReconcileBanner(null)}
+            className="text-slate-400 hover:text-white"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
       {/* Top Header */}
       <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
         <div>
@@ -1343,6 +1407,13 @@ export const PettyCashReconciliationView: React.FC<PettyCashReconciliationViewPr
               Anda akan menerbitkan 1 file rekapitulasi Kas Kecil resmi GMCC untuk <b>{selectedItems.length} transaksi GRN terpilih</b> dengan rincian berikut:
             </p>
 
+            {createModalError && (
+              <div className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/40 text-rose-200 text-xs font-semibold flex items-center gap-2">
+                <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0" />
+                <span>{createModalError}</span>
+              </div>
+            )}
+
             <div className="p-4 rounded-2xl bg-slate-950 border border-slate-800 space-y-2 text-xs">
               <div className="flex justify-between text-slate-400">
                 <span>Jumlah Transaksi:</span>
@@ -1358,7 +1429,7 @@ export const PettyCashReconciliationView: React.FC<PettyCashReconciliationViewPr
               </div>
               <div className="flex justify-between text-slate-400 pt-1 border-t border-slate-800">
                 <span>Otorisasi Pengesahan:</span>
-                <span className="text-emerald-400 font-semibold">Chief Accounting &amp; General Manager</span>
+                <span className="text-emerald-400 font-semibold">Purchasing, Finance Dept Head &amp; General Manager</span>
               </div>
             </div>
 

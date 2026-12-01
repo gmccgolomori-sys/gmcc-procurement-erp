@@ -1,5 +1,10 @@
 import React, { useState } from 'react';
 import { PurchaseRequisition, UserAccount, PRItemLine, Vendor, MasterItem, CostCenter, MAX_PR_LIMIT, toSafeNumber, resolveLineUnitPrice } from '../types/procurement';
+import {
+  handleStrictNumericKeyDown,
+  handleStrictNumericPaste,
+  sanitizeStrictNumericInput
+} from '../utils/numericInput';
 import { 
   FileText, 
   Search, 
@@ -54,6 +59,10 @@ export const RequisitionsListView: React.FC<RequisitionsListViewProps> = ({
   const [editCostCenterCode, setEditCostCenterCode] = useState('');
   const [editCostCenterName, setEditCostCenterName] = useState('');
   const [editItems, setEditItems] = useState<PRItemLine[]>([]);
+  const [editRawNumericMap, setEditRawNumericMap] = useState<Record<string, string>>({});
+  const [editModalError, setEditModalError] = useState<string | null>(null);
+  const [listBanner, setListBanner] = useState<{ type: 'success' | 'error' | 'info'; text: string } | null>(null);
+  const [confirmDeletePrId, setConfirmDeletePrId] = useState<string | null>(null);
 
   const formatRupiah = (val?: number | string) => {
     const num = toSafeNumber(val);
@@ -102,6 +111,8 @@ export const RequisitionsListView: React.FC<RequisitionsListViewProps> = ({
     setEditCostCenterCode(pr.costCenterCode || '');
     setEditCostCenterName(pr.costCenterName || '');
     setEditItems(pr.items.map(it => ({ ...it })));
+    setEditRawNumericMap({});
+    setEditModalError(null);
   };
 
   const handleEditItemChange = (idx: number, field: keyof PRItemLine, value: any) => {
@@ -122,6 +133,24 @@ export const RequisitionsListView: React.FC<RequisitionsListViewProps> = ({
     setEditItems(updated);
   };
 
+  const handleEditNumericCellChange = (
+    idx: number,
+    field: 'quantityRequested' | 'estimatedPrice',
+    rawValue: string,
+    allowDecimal: boolean
+  ) => {
+    const result = sanitizeStrictNumericInput(rawValue, allowDecimal);
+    if (result.hadInvalidChars) {
+      setEditModalError(
+        `Kolom ${field === 'quantityRequested' ? 'Qty' : 'Harga Satuan'} hanya menerima angka (0-9) dan tidak menerima huruf atau simbol.`
+      );
+      return;
+    }
+    setEditModalError(null);
+    setEditRawNumericMap(prev => ({ ...prev, [`${idx}:${field}`]: result.cleaned }));
+    handleEditItemChange(idx, field, result.value);
+  };
+
   const handleAddNewItemLine = () => {
     const defaultMaster = items[0];
     const newLine: PRItemLine = {
@@ -140,9 +169,10 @@ export const RequisitionsListView: React.FC<RequisitionsListViewProps> = ({
 
   const handleRemoveItemLine = (idx: number) => {
     if (editItems.length <= 1) {
-      alert('PR minimal harus memiliki 1 baris barang.');
+      setEditModalError('PR minimal harus memiliki 1 baris barang.');
       return;
     }
+    setEditRawNumericMap({});
     setEditItems(editItems.filter((_, i) => i !== idx));
   };
 
@@ -153,10 +183,26 @@ export const RequisitionsListView: React.FC<RequisitionsListViewProps> = ({
   const handleSaveEditedPR = (e: React.FormEvent) => {
     e.preventDefault();
     if (!prToEdit || !onEditPR) return;
+    setEditModalError(null);
 
-    const subtotal = editItems.reduce((acc, it) => acc + (Number(it.totalEstimated) || 0), 0);
+    const invalidQty = editItems.find(it => !Number.isFinite(toSafeNumber(it.quantityRequested)) || toSafeNumber(it.quantityRequested) <= 0);
+    if (invalidQty) {
+      setEditModalError(`Qty barang "${invalidQty.itemName}" harus berupa angka lebih besar dari 0.`);
+      return;
+    }
+    const invalidPrice = editItems.find(it => !Number.isFinite(toSafeNumber(it.estimatedPrice)) || toSafeNumber(it.estimatedPrice) <= 0);
+    if (invalidPrice) {
+      setEditModalError(`Harga satuan barang "${invalidPrice.itemName}" harus berupa angka lebih besar dari Rp 0.`);
+      return;
+    }
+
+    const subtotal = editItems.reduce((acc, it) => acc + toSafeNumber(it.quantityRequested) * toSafeNumber(it.estimatedPrice), 0);
+    if (subtotal <= 0) {
+      setEditModalError('Total estimasi PR harus lebih besar dari Rp 0.');
+      return;
+    }
     if (subtotal > MAX_PR_LIMIT) {
-      alert(`Total pengajuan PR (${formatRupiah(subtotal)}) tidak boleh melebihi batas maksimal ${formatRupiah(MAX_PR_LIMIT)} agar Petty Cash Rp 50.000.000 tetap aman. Silakan sesuaikan qty/item atau pecah PR.`);
+      setEditModalError(`Total pengajuan PR (${formatRupiah(subtotal)}) tidak boleh melebihi batas maksimal ${formatRupiah(MAX_PR_LIMIT)} agar Petty Cash Rp 50.000.000 tetap aman. Silakan sesuaikan qty/item atau pecah PR.`);
       return;
     }
     const selectedVendor = vendors.find(v => v.id === editSuggestedVendorId);
@@ -202,18 +248,24 @@ export const RequisitionsListView: React.FC<RequisitionsListViewProps> = ({
 
     onEditPR(updatedPR);
     setPrToEdit(null);
-    alert(isRevisingRejected
-      ? `PR ${updatedPR.prNumber} berhasil disesuaikan dan dikirim ulang untuk approval Purchasing & GM!`
-      : `Perubahan data PR ${updatedPR.prNumber} berhasil disimpan oleh Purchasing!`
-    );
+    setEditRawNumericMap({});
+    setEditModalError(null);
+    setListBanner({
+      type: 'success',
+      text: isRevisingRejected
+        ? `PR ${updatedPR.prNumber} berhasil disesuaikan dan dikirim ulang untuk approval Purchasing, Finance Dept Head & GM.`
+        : `Perubahan data PR ${updatedPR.prNumber} berhasil disimpan.`
+    });
   };
 
   const handleDeleteRejectedPR = (pr: PurchaseRequisition) => {
     if (!onDeletePR) return;
-    if (confirm(`Apakah Anda yakin ingin menghapus PR ${pr.prNumber} secara permanen? Data yang dihapus tidak dapat dipulihkan.`)) {
-      onDeletePR(pr.id);
-      alert(`PR ${pr.prNumber} telah berhasil dihapus dari sistem.`);
-    }
+    onDeletePR(pr.id);
+    setConfirmDeletePrId(null);
+    setListBanner({
+      type: 'info',
+      text: `PR ${pr.prNumber} telah berhasil dihapus dari sistem.`
+    });
   };
 
   return (
@@ -249,6 +301,27 @@ export const RequisitionsListView: React.FC<RequisitionsListViewProps> = ({
           </button>
         </div>
       </div>
+
+      {listBanner && (
+        <div
+          className={`p-3.5 rounded-xl border text-xs flex items-center justify-between gap-3 ${
+            listBanner.type === 'success'
+              ? 'bg-emerald-950/50 border-emerald-500/40 text-emerald-200'
+              : listBanner.type === 'error'
+              ? 'bg-rose-950/50 border-rose-500/40 text-rose-200'
+              : 'bg-cyan-950/50 border-cyan-500/40 text-cyan-200'
+          }`}
+        >
+          <span>{listBanner.text}</span>
+          <button
+            type="button"
+            onClick={() => setListBanner(null)}
+            className="text-slate-300 hover:text-white font-bold px-1.5"
+          >
+            ✕
+          </button>
+        </div>
+      )}
 
       {/* Filter and Search */}
       <div className="p-4 rounded-2xl bg-slate-900 border border-slate-800 shadow-xl flex flex-col sm:flex-row items-center gap-3">
@@ -417,14 +490,34 @@ export const RequisitionsListView: React.FC<RequisitionsListViewProps> = ({
                                 <RotateCcw className="w-3 h-3" />
                                 <span>Revisi &amp; Ajukan</span>
                               </button>
-                              <button
-                                onClick={() => handleDeleteRejectedPR(pr)}
-                                className="px-2.5 py-1.5 rounded-lg bg-rose-500/20 hover:bg-rose-500/30 text-rose-300 border border-rose-500/30 text-[11px] font-bold flex items-center gap-1 transition-colors"
-                                title="Hapus orderan PR yang ditolak"
-                              >
-                                <Trash2 className="w-3 h-3" />
-                                <span>Hapus Orderan</span>
-                              </button>
+                              {confirmDeletePrId === pr.id ? (
+                                <div className="flex items-center gap-1 bg-rose-950/70 border border-rose-500/50 rounded-lg px-2 py-1">
+                                  <button
+                                    type="button"
+                                    onClick={() => handleDeleteRejectedPR(pr)}
+                                    className="text-[10px] font-bold text-white bg-rose-600 hover:bg-rose-500 px-2 py-0.5 rounded"
+                                  >
+                                    Ya, Hapus
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => setConfirmDeletePrId(null)}
+                                    className="text-[10px] font-semibold text-slate-300 hover:text-white px-1.5 py-0.5"
+                                  >
+                                    Batal
+                                  </button>
+                                </div>
+                              ) : (
+                                <button
+                                  type="button"
+                                  onClick={() => setConfirmDeletePrId(pr.id)}
+                                  className="px-2.5 py-1.5 rounded-lg bg-rose-500/20 hover:bg-rose-500/30 text-rose-300 border border-rose-500/30 text-[11px] font-bold flex items-center gap-1 transition-colors"
+                                  title="Hapus orderan PR yang ditolak"
+                                >
+                                  <Trash2 className="w-3 h-3" />
+                                  <span>Hapus Orderan</span>
+                                </button>
+                              )}
                             </>
                           )}
                         </div>
@@ -582,6 +675,21 @@ export const RequisitionsListView: React.FC<RequisitionsListViewProps> = ({
             </div>
 
             <form onSubmit={handleSaveEditedPR} className="space-y-4">
+              {editModalError && (
+                <div className="p-3 rounded-xl bg-rose-500/15 border border-rose-500/50 text-rose-200 text-xs flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0" />
+                    <span>{editModalError}</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setEditModalError(null)}
+                    className="text-rose-300 hover:text-white font-bold px-1.5"
+                  >
+                    ✕
+                  </button>
+                </div>
+              )}
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs bg-slate-800/40 p-4 rounded-xl border border-slate-700/60">
                 <div className="sm:col-span-2">
                   <label className="block text-slate-300 font-semibold mb-1">Keperluan & Alasan Pengadaan</label>
@@ -710,21 +818,67 @@ export const RequisitionsListView: React.FC<RequisitionsListViewProps> = ({
                           </td>
                           <td className="px-2 py-2">
                             <input
-                              type="number"
-                              min="1"
-                              value={it.quantityRequested}
-                              onChange={(e) => handleEditItemChange(idx, 'quantityRequested', e.target.value)}
-                              className="w-full px-1.5 py-1 rounded bg-slate-800 border border-slate-700 text-white text-center text-xs font-bold font-mono"
+                              type="text"
+                              inputMode="decimal"
+                              value={editRawNumericMap[`${idx}:quantityRequested`] ?? String(it.quantityRequested)}
+                              onKeyDown={(e) =>
+                                handleStrictNumericKeyDown(e, {
+                                  allowDecimal: true,
+                                  onInvalidInput: (msg) => setEditModalError(msg)
+                                })
+                              }
+                              onPaste={(e) =>
+                                handleStrictNumericPaste(e, {
+                                  allowDecimal: true,
+                                  onInvalidInput: (msg) => setEditModalError(msg)
+                                })
+                              }
+                              onChange={(e) => handleEditNumericCellChange(idx, 'quantityRequested', e.target.value, true)}
+                              onBlur={() => {
+                                setEditRawNumericMap(prev => {
+                                  const copy = { ...prev };
+                                  delete copy[`${idx}:quantityRequested`];
+                                  return copy;
+                                });
+                              }}
+                              className={`w-full px-1.5 py-1 rounded bg-slate-800 border text-center text-xs font-bold font-mono ${
+                                toSafeNumber(it.quantityRequested) <= 0
+                                  ? 'border-rose-500 text-rose-300'
+                                  : 'border-slate-700 text-white'
+                              }`}
                               required
                             />
                           </td>
                           <td className="px-2 py-2">
                             <input
-                              type="number"
-                              min="0"
-                              value={it.estimatedPrice}
-                              onChange={(e) => handleEditItemChange(idx, 'estimatedPrice', e.target.value)}
-                              className="w-full px-2 py-1 rounded bg-slate-800 border border-slate-700 text-cyan-300 text-right text-xs font-mono font-bold"
+                              type="text"
+                              inputMode="numeric"
+                              value={editRawNumericMap[`${idx}:estimatedPrice`] ?? String(it.estimatedPrice)}
+                              onKeyDown={(e) =>
+                                handleStrictNumericKeyDown(e, {
+                                  allowDecimal: false,
+                                  onInvalidInput: (msg) => setEditModalError(msg)
+                                })
+                              }
+                              onPaste={(e) =>
+                                handleStrictNumericPaste(e, {
+                                  allowDecimal: false,
+                                  onInvalidInput: (msg) => setEditModalError(msg)
+                                })
+                              }
+                              onChange={(e) => handleEditNumericCellChange(idx, 'estimatedPrice', e.target.value, false)}
+                              onBlur={() => {
+                                setEditRawNumericMap(prev => {
+                                  const copy = { ...prev };
+                                  delete copy[`${idx}:estimatedPrice`];
+                                  return copy;
+                                });
+                              }}
+                              className={`w-full px-2 py-1 rounded bg-slate-800 border text-right text-xs font-mono font-bold ${
+                                toSafeNumber(it.estimatedPrice) <= 0
+                                  ? 'border-rose-500 text-rose-300'
+                                  : 'border-slate-700 text-cyan-300'
+                              }`}
                               required
                             />
                           </td>
