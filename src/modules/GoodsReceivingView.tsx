@@ -18,6 +18,7 @@ import { generateReceiptSvg } from '../data/pettyCashMock';
 import { previewNextDocumentNumber, allocateDocumentNumber } from '../utils/documentNumbering';
 import { optimizeReceiptImage, resolveReceiptImageSrc, sanitizeDateString } from '../utils/imageOptimizer';
 import {
+  formatDecimalInputValue,
   handleStrictNumericKeyDown,
   handleStrictNumericPaste,
   sanitizeStrictNumericInput
@@ -141,7 +142,7 @@ export const GoodsReceivingView: React.FC<GoodsReceivingViewProps> = ({
       if (field === 'qtyReceived' || field === 'unitPriceNota') {
         const qty = field === 'qtyReceived' ? Math.max(0, toSafeNumber(val)) : toSafeNumber(item.qtyReceived);
         const price = field === 'unitPriceNota' ? Math.max(0, toSafeNumber(val)) : toSafeNumber(item.unitPriceNota);
-        updated.totalPriceNota = qty * price;
+        updated.totalPriceNota = Math.round(qty * price);
       }
       return updated;
     }));
@@ -156,7 +157,9 @@ export const GoodsReceivingView: React.FC<GoodsReceivingViewProps> = ({
     const result = sanitizeStrictNumericInput(rawValue, allowDecimal);
     if (result.hadInvalidChars) {
       setEditGrnError(
-        `Kolom ${field === 'unitPriceNota' ? 'Harga Nota' : field === 'qtyRejected' ? 'Qty Reject' : 'Qty Diterima'} hanya menerima angka (0-9) dan tidak menerima huruf atau simbol.`
+        field === 'unitPriceNota'
+          ? 'Kolom Harga Nota hanya menerima angka (0-9) dan tidak menerima huruf atau simbol.'
+          : `Kolom ${field === 'qtyRejected' ? 'Qty Reject' : 'Qty Diterima'} hanya menerima angka dan desimal (contoh: 0,5 atau 1,5) dan tidak menerima huruf atau simbol.`
       );
       return;
     }
@@ -189,7 +192,7 @@ export const GoodsReceivingView: React.FC<GoodsReceivingViewProps> = ({
         qtyReceived: qty,
         qtyRejected: rej,
         unitPriceNota: price,
-        totalPriceNota: qty * price
+        totalPriceNota: Math.round(qty * price)
       };
     });
     const recalculatedTotal = sanitizedItems.reduce((acc, curr) => acc + toSafeNumber(curr.totalPriceNota), 0);
@@ -582,7 +585,7 @@ export const GoodsReceivingView: React.FC<GoodsReceivingViewProps> = ({
         if (field === 'qtyReceived' || field === 'unitPriceNota') {
           const qty = field === 'qtyReceived' ? Math.max(0, toSafeNumber(value)) : toSafeNumber(item.qtyReceived);
           const price = field === 'unitPriceNota' ? Math.max(0, toSafeNumber(value)) : toSafeNumber(item.unitPriceNota);
-          updated.totalPriceNota = qty * price;
+          updated.totalPriceNota = Math.round(qty * price);
         }
         return updated;
       }
@@ -599,7 +602,9 @@ export const GoodsReceivingView: React.FC<GoodsReceivingViewProps> = ({
     const result = sanitizeStrictNumericInput(rawValue, allowDecimal);
     if (result.hadInvalidChars) {
       setReceivingFormError(
-        `Kolom ${field === 'unitPriceNota' ? 'Harga Nota' : field === 'qtyRejected' ? 'Qty Reject' : 'Qty Diterima'} hanya menerima angka (0-9) dan tidak menerima huruf atau simbol.`
+        field === 'unitPriceNota'
+          ? 'Kolom Harga Nota hanya menerima angka (0-9) dan tidak menerima huruf atau simbol.'
+          : `Kolom ${field === 'qtyRejected' ? 'Qty Reject' : 'Qty Diterima'} hanya menerima angka dan desimal (contoh: 0,5 atau 1,5) dan tidak menerima huruf atau simbol.`
       );
       return;
     }
@@ -1179,7 +1184,7 @@ export const GoodsReceivingView: React.FC<GoodsReceivingViewProps> = ({
                             <input
                               type="text"
                               inputMode="decimal"
-                              value={auditRawNumericMap[`${idx}:qtyReceived`] ?? String(it.qtyReceived)}
+                              value={auditRawNumericMap[`${idx}:qtyReceived`] ?? formatDecimalInputValue(it.qtyReceived)}
                               onKeyDown={(e) =>
                                 handleStrictNumericKeyDown(e, {
                                   allowDecimal: true,
@@ -1218,7 +1223,7 @@ export const GoodsReceivingView: React.FC<GoodsReceivingViewProps> = ({
                             <input
                               type="text"
                               inputMode="decimal"
-                              value={auditRawNumericMap[`${idx}:qtyRejected`] ?? String(it.qtyRejected)}
+                              value={auditRawNumericMap[`${idx}:qtyRejected`] ?? formatDecimalInputValue(it.qtyRejected)}
                               onKeyDown={(e) =>
                                 handleStrictNumericKeyDown(e, {
                                   allowDecimal: true,
@@ -2353,7 +2358,7 @@ export const GoodsReceivingView: React.FC<GoodsReceivingViewProps> = ({
                             <input
                               type="text"
                               inputMode="decimal"
-                              value={editRawNumericMap[`${idx}:qtyReceived`] ?? String(item.qtyReceived)}
+                              value={editRawNumericMap[`${idx}:qtyReceived`] ?? formatDecimalInputValue(item.qtyReceived)}
                               onKeyDown={(e) =>
                                 handleStrictNumericKeyDown(e, {
                                   allowDecimal: true,
@@ -2381,7 +2386,7 @@ export const GoodsReceivingView: React.FC<GoodsReceivingViewProps> = ({
                             <input
                               type="text"
                               inputMode="decimal"
-                              value={editRawNumericMap[`${idx}:qtyRejected`] ?? String(item.qtyRejected)}
+                              value={editRawNumericMap[`${idx}:qtyRejected`] ?? formatDecimalInputValue(item.qtyRejected)}
                               onKeyDown={(e) =>
                                 handleStrictNumericKeyDown(e, {
                                   allowDecimal: true,

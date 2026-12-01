@@ -361,6 +361,7 @@ export interface PurchaseRequisition {
   suggestedVendorId?: string;
   suggestedVendorName?: string;
   purpose: string;
+  notes?: string; // Catatan / Note manual tambahan dari pemohon PR
   items: PRItemLine[];
   subtotalEstimated: number;
   urgency: 'NORMAL' | 'URGENT' | 'CRITICAL' | 'EVENT_CRITICAL';
@@ -469,6 +470,7 @@ export interface PurchaseOrder {
   grandTotal: number;
   paymentTerms: string; // e.g. "Net 30 Days"
   paymentMethod?: 'PETTY_CASH' | 'AP_INVOICE' | 'COD_CASH' | 'BANK_TRANSFER';
+  notes?: string; // Catatan / Note tambahan yang terbawa dari PR
   status: POStatus;
   signatures: {
     requestor: { name: string; date: string; signed: boolean; signatureUrl?: string }; // Ditambahkan: Requestor
@@ -483,7 +485,8 @@ export const toSafeNumber = (val?: number | string | null): number => {
   if (typeof val === 'string') {
     const cleaned = val.trim();
     if (!cleaned) return 0;
-    const parsed = Number(cleaned);
+    const normalized = /^-?\d+,\d+$/.test(cleaned) ? cleaned.replace(',', '.') : cleaned;
+    const parsed = Number(normalized);
     return Number.isFinite(parsed) ? parsed : 0;
   }
   return 0;

@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { PurchaseRequisition, UserAccount, PRItemLine, Vendor, MasterItem, CostCenter, MAX_PR_LIMIT, toSafeNumber, resolveLineUnitPrice } from '../types/procurement';
 import {
+  formatDecimalInputValue,
   handleStrictNumericKeyDown,
   handleStrictNumericPaste,
   sanitizeStrictNumericInput
@@ -54,6 +55,7 @@ export const RequisitionsListView: React.FC<RequisitionsListViewProps> = ({
   // State for PR Editing (Purchasing review adjustment or Dept Head revising rejected PR)
   const [prToEdit, setPrToEdit] = useState<PurchaseRequisition | null>(null);
   const [editPurpose, setEditPurpose] = useState('');
+  const [editNotes, setEditNotes] = useState('');
   const [editUrgency, setEditUrgency] = useState<'NORMAL' | 'URGENT' | 'CRITICAL' | 'EVENT_CRITICAL'>('NORMAL');
   const [editRequiredDate, setEditRequiredDate] = useState('');
   const [editSuggestedVendorId, setEditSuggestedVendorId] = useState('');
@@ -106,6 +108,7 @@ export const RequisitionsListView: React.FC<RequisitionsListViewProps> = ({
   const openEditModal = (pr: PurchaseRequisition) => {
     setPrToEdit(pr);
     setEditPurpose(pr.purpose);
+    setEditNotes(pr.notes || '');
     setEditUrgency(pr.urgency);
     setEditRequiredDate(pr.requiredDate);
     setEditSuggestedVendorId(pr.suggestedVendorId || '');
@@ -127,7 +130,7 @@ export const RequisitionsListView: React.FC<RequisitionsListViewProps> = ({
       const price = field === 'estimatedPrice' ? Math.max(0, toSafeNumber(value)) : toSafeNumber(item.estimatedPrice);
       item.quantityRequested = qty;
       item.estimatedPrice = price;
-      item.totalEstimated = qty * price;
+      item.totalEstimated = Math.round(qty * price);
     }
     
     updated[idx] = item;
@@ -143,7 +146,9 @@ export const RequisitionsListView: React.FC<RequisitionsListViewProps> = ({
     const result = sanitizeStrictNumericInput(rawValue, allowDecimal);
     if (result.hadInvalidChars) {
       setEditModalError(
-        `Kolom ${field === 'quantityRequested' ? 'Qty' : 'Harga Satuan'} hanya menerima angka (0-9) dan tidak menerima huruf atau simbol.`
+        field === 'quantityRequested'
+          ? 'Kolom Qty hanya menerima angka dan desimal (contoh: 0,5 atau 1,5) dan tidak menerima huruf atau simbol.'
+          : 'Kolom Harga Satuan hanya menerima angka (0-9) dan tidak menerima huruf atau simbol.'
       );
       return;
     }
@@ -182,7 +187,7 @@ export const RequisitionsListView: React.FC<RequisitionsListViewProps> = ({
         unit: masterItem.unit,
         quantityRequested: qty,
         estimatedPrice: masterPrice,
-        totalEstimated: qty * masterPrice
+        totalEstimated: Math.round(qty * masterPrice)
       };
       return next;
     });
@@ -266,6 +271,7 @@ export const RequisitionsListView: React.FC<RequisitionsListViewProps> = ({
     const updatedPR: PurchaseRequisition = {
       ...prToEdit,
       purpose: editPurpose,
+      notes: editNotes.trim() || undefined,
       urgency: editUrgency,
       requiredDate: editRequiredDate,
       suggestedVendorId: editSuggestedVendorId || prToEdit.suggestedVendorId,
@@ -279,7 +285,7 @@ export const RequisitionsListView: React.FC<RequisitionsListViewProps> = ({
           ...it,
           quantityRequested: qty,
           estimatedPrice: price,
-          totalEstimated: qty * price
+          totalEstimated: Math.round(qty * price)
         };
       }),
       subtotalEstimated: subtotal,
@@ -613,6 +619,11 @@ export const RequisitionsListView: React.FC<RequisitionsListViewProps> = ({
               {selectedPrForDetail.suggestedVendorName && (
                 <div><span className="text-slate-400 font-semibold">Usulan Vendor: </span><span className="text-emerald-300">{selectedPrForDetail.suggestedVendorName}</span></div>
               )}
+              {selectedPrForDetail.notes && (
+                <div className="text-amber-200 bg-amber-950/30 p-2 rounded border border-amber-500/30 mt-1 whitespace-pre-wrap">
+                  <b className="text-amber-300">Catatan / Note Manual:</b> {selectedPrForDetail.notes}
+                </div>
+              )}
               {selectedPrForDetail.rejectionReason && (
                 <div className="text-rose-300 bg-rose-950/40 p-2 rounded border border-rose-800 mt-1">
                   <b>Alasan Penolakan:</b> {selectedPrForDetail.rejectionReason}
@@ -809,6 +820,17 @@ export const RequisitionsListView: React.FC<RequisitionsListViewProps> = ({
                     ))}
                   </select>
                 </div>
+
+                <div className="sm:col-span-3">
+                  <label className="block text-slate-300 font-semibold mb-1">Catatan / Note Manual (Opsional)</label>
+                  <textarea
+                    rows={2}
+                    value={editNotes}
+                    onChange={(e) => setEditNotes(e.target.value)}
+                    placeholder="Tulis catatan manual tambahan untuk Purchasing, Finance & GM..."
+                    className="w-full px-3 py-2 rounded-xl bg-slate-800 border border-slate-700 text-white placeholder-slate-500 text-xs focus:outline-none focus:border-cyan-500 resize-y"
+                  />
+                </div>
               </div>
 
               {/* Items Table in Edit Modal */}
@@ -873,7 +895,8 @@ export const RequisitionsListView: React.FC<RequisitionsListViewProps> = ({
                             <input
                               type="text"
                               inputMode="decimal"
-                              value={editRawNumericMap[`${idx}:quantityRequested`] ?? String(it.quantityRequested)}
+                              value={editRawNumericMap[`${idx}:quantityRequested`] ?? formatDecimalInputValue(it.quantityRequested)}
+                              placeholder="0,5 / 1,5"
                               onKeyDown={(e) =>
                                 handleStrictNumericKeyDown(e, {
                                   allowDecimal: true,

@@ -21,6 +21,7 @@ import {
   allocateDocumentNumber
 } from '../utils/documentNumbering';
 import {
+  formatDecimalInputValue,
   handleStrictNumericKeyDown,
   handleStrictNumericPaste,
   sanitizeStrictNumericInput
@@ -114,6 +115,7 @@ export const RequisitionCreateView: React.FC<RequisitionCreateViewProps> = ({
   const [suggestedVendorId, setSuggestedVendorId] = useState(vendors[0]?.id || '');
   const [urgency, setUrgency] = useState<'NORMAL' | 'URGENT' | 'CRITICAL'>('NORMAL');
   const [purpose, setPurpose] = useState('');
+  const [prNotes, setPrNotes] = useState('');
   const [costCenterReview, setCostCenterReview] = useState('');
   const [error, setError] = useState('');
   const [numericWarning, setNumericWarning] = useState<string | null>(null);
@@ -219,7 +221,7 @@ export const RequisitionCreateView: React.FC<RequisitionCreateViewProps> = ({
         unit: itemMaster.unit,
         quantityRequested: qty,
         estimatedPrice: masterPrice,
-        totalEstimated: qty * masterPrice
+        totalEstimated: Math.round(qty * masterPrice)
       };
     }));
     setRawNumericMap(prevMap => {
@@ -264,7 +266,7 @@ export const RequisitionCreateView: React.FC<RequisitionCreateViewProps> = ({
             updated.unit = itemMaster.unit;
             updated.specification = itemMaster.specification || '';
             updated.estimatedPrice = masterPrice;
-            updated.totalEstimated = toSafeNumber(updated.quantityRequested) * masterPrice;
+            updated.totalEstimated = Math.round(toSafeNumber(updated.quantityRequested) * masterPrice);
             setRawNumericMap(prevMap => {
               const copy = { ...prevMap };
               delete copy[`${id}:estimatedPrice`];
@@ -284,7 +286,7 @@ export const RequisitionCreateView: React.FC<RequisitionCreateViewProps> = ({
           const price = field === 'estimatedPrice' ? Math.max(0, toSafeNumber(value)) : toSafeNumber(line.estimatedPrice);
           updated.quantityRequested = qty;
           updated.estimatedPrice = price;
-          updated.totalEstimated = qty * price;
+          updated.totalEstimated = Math.round(qty * price);
         }
         return updated;
       }
@@ -301,7 +303,9 @@ export const RequisitionCreateView: React.FC<RequisitionCreateViewProps> = ({
     const result = sanitizeStrictNumericInput(rawValue, allowDecimal);
     if (result.hadInvalidChars) {
       setNumericWarning(
-        `Kolom ${field === 'quantityRequested' ? 'Qty' : 'Harga Est.'} hanya menerima angka (0-9) dan tidak menerima huruf atau simbol.`
+        field === 'quantityRequested'
+          ? 'Kolom Qty hanya menerima angka dan desimal (contoh: 0,5 atau 1,5) dan tidak menerima huruf atau simbol.'
+          : 'Kolom Harga Est. hanya menerima angka (0-9) dan tidak menerima huruf atau simbol.'
       );
       return;
     }
@@ -382,6 +386,7 @@ export const RequisitionCreateView: React.FC<RequisitionCreateViewProps> = ({
       suggestedVendorId: selectedVendorObj?.id,
       suggestedVendorName: selectedVendorObj?.name,
       purpose,
+      notes: prNotes.trim() || undefined,
       items: itemLines.map(l => {
         const qty = toSafeNumber(l.quantityRequested);
         const unitPrice = toSafeNumber(l.estimatedPrice);
@@ -389,7 +394,7 @@ export const RequisitionCreateView: React.FC<RequisitionCreateViewProps> = ({
           ...l,
           quantityRequested: qty,
           estimatedPrice: unitPrice,
-          totalEstimated: qty * unitPrice,
+          totalEstimated: Math.round(qty * unitPrice),
           outletDestination: (isBppCoa || isEventCoaSelected) ? outletDestination : undefined
         };
       }),
@@ -775,6 +780,21 @@ export const RequisitionCreateView: React.FC<RequisitionCreateViewProps> = ({
               required
             />
           </div>
+
+          {/* Row 4: Catatan / Note Manual Tambahan (Opsional) */}
+          <div>
+            <label className="block font-semibold text-slate-300 mb-1.5 flex items-center justify-between">
+              <span>Catatan / Note Manual (Opsional)</span>
+              <span className="text-[10px] text-slate-400 font-normal">Dapat ditulis bebas untuk Purchasing, Finance &amp; GM</span>
+            </label>
+            <textarea
+              rows={2}
+              value={prNotes}
+              onChange={(e) => setPrNotes(e.target.value)}
+              placeholder="Tulis catatan manual di sini (misal: dikirim pagi sebelum jam 09.00 WITA, minta potongan fillet segar, kemasan dingin, dll.)..."
+              className="w-full px-3 py-2 rounded-xl bg-slate-800 border border-slate-700 text-white placeholder-slate-500 focus:outline-none focus:border-cyan-500 text-xs resize-y"
+            />
+          </div>
         </div>
 
         {/* Step 2: Daftar Item Barang dengan Kolom Spesifikasi Detail & Cost Center */}
@@ -870,7 +890,9 @@ export const RequisitionCreateView: React.FC<RequisitionCreateViewProps> = ({
                       <input
                         type="text"
                         inputMode="decimal"
-                        value={rawNumericMap[`${line.id}:quantityRequested`] ?? String(line.quantityRequested)}
+                        value={rawNumericMap[`${line.id}:quantityRequested`] ?? formatDecimalInputValue(line.quantityRequested)}
+                        placeholder="0,5 / 1,5"
+                        title="Bisa isi angka pecahan seperti 0,5 atau 1,5 (total harga otomatis menyesuaikan)"
                         onKeyDown={(e) =>
                           handleStrictNumericKeyDown(e, {
                             allowDecimal: true,

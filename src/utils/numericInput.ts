@@ -4,6 +4,9 @@ import { GoodsReceipt, toSafeNumber } from '../types/procurement';
 export const INVALID_NUMERIC_MESSAGE =
   'Input tidak valid: kolom angka hanya menerima angka (0-9) dan tidak menerima huruf atau simbol.';
 
+export const INVALID_DECIMAL_NUMERIC_MESSAGE =
+  'Input tidak valid: kolom Qty hanya menerima angka dan tanda desimal koma/titik (contoh: 0,5 atau 1,5) dan tidak menerima huruf atau simbol.';
+
 export interface NumericSanitizeResult {
   valid: boolean;
   value: number;
@@ -12,16 +15,26 @@ export interface NumericSanitizeResult {
 }
 
 /**
+ * Formats a numeric Qty for Indonesian-friendly display in inputs (e.g., 0.5 -> "0,5", 1.5 -> "1,5", 10 -> "10").
+ */
+export const formatDecimalInputValue = (val?: number | string | null): string => {
+  const num = toSafeNumber(val);
+  if (!Number.isFinite(num)) return '0';
+  return String(num).replace('.', ',');
+};
+
+/**
  * Checks whether a raw string strictly represents a non-negative numeric input
- * (empty string allowed transiently while editing).
+ * (empty string allowed transiently while editing; supports comma "," and dot "." when allowDecimal=true).
  */
 export const isStrictNumericText = (raw: string, allowDecimal = false): boolean => {
   if (raw === '') return true;
-  return allowDecimal ? /^\d+(\.\d*)?$/.test(raw) : /^\d+$/.test(raw);
+  return allowDecimal ? /^(?:\d+(?:[.,]\d*)?|[.,]\d*)$/.test(raw) : /^\d+$/.test(raw);
 };
 
 /**
  * Sanitizes raw text for a numeric field, strictly rejecting letters and symbols.
+ * Supports Indonesian decimal separator "," as well as "." when `allowDecimal = true`.
  * Flags `hadInvalidChars = true` whenever non-numeric characters were detected.
  */
 export const sanitizeStrictNumericInput = (
@@ -35,7 +48,8 @@ export const sanitizeStrictNumericInput = (
 
   const valid = isStrictNumericText(str, allowDecimal);
   if (valid) {
-    const parsed = Number(str);
+    const normalized = allowDecimal ? str.replace(',', '.') : str;
+    const parsed = normalized === '' || normalized === '.' ? 0 : Number(normalized);
     return {
       valid: Number.isFinite(parsed) && parsed >= 0,
       value: Number.isFinite(parsed) && parsed >= 0 ? parsed : 0,
@@ -44,17 +58,18 @@ export const sanitizeStrictNumericInput = (
     };
   }
 
-  let cleaned = allowDecimal ? str.replace(/[^0-9.]/g, '') : str.replace(/[^0-9]/g, '');
+  let cleaned = allowDecimal ? str.replace(/[^0-9.,]/g, '') : str.replace(/[^0-9]/g, '');
   if (allowDecimal) {
-    const firstDot = cleaned.indexOf('.');
-    if (firstDot !== -1) {
+    const firstSepIdx = cleaned.search(/[.,]/);
+    if (firstSepIdx !== -1) {
       cleaned =
-        cleaned.slice(0, firstDot + 1) +
-        cleaned.slice(firstDot + 1).replace(/\./g, '');
+        cleaned.slice(0, firstSepIdx + 1) +
+        cleaned.slice(firstSepIdx + 1).replace(/[.,]/g, '');
     }
   }
 
-  const parsed = cleaned === '' || cleaned === '.' ? 0 : Number(cleaned);
+  const normalized = allowDecimal ? cleaned.replace(',', '.') : cleaned;
+  const parsed = normalized === '' || normalized === '.' ? 0 : Number(normalized);
   return {
     valid: false,
     value: Number.isFinite(parsed) && parsed >= 0 ? parsed : 0,
@@ -79,6 +94,7 @@ const NAVIGATION_KEYS = new Set([
 
 /**
  * Blocks any non-numeric keystroke (letters, e/E, +, -, symbols) at keydown.
+ * Allows both "," and "." as a single decimal separator when `allowDecimal = true`.
  */
 export const handleStrictNumericKeyDown = (
   e: React.KeyboardEvent<HTMLInputElement>,
@@ -91,13 +107,17 @@ export const handleStrictNumericKeyDown = (
 
   if (/^[0-9]$/.test(e.key)) return;
 
-  if (allowDecimal && e.key === '.') {
-    const currentValue = e.currentTarget.value || '';
-    if (!currentValue.includes('.')) return;
+  if (allowDecimal && (e.key === '.' || e.key === ',')) {
+    const input = e.currentTarget;
+    const currentValue = input.value || '';
+    const start = input.selectionStart ?? currentValue.length;
+    const end = input.selectionEnd ?? currentValue.length;
+    const remainingValue = currentValue.slice(0, start) + currentValue.slice(end);
+    if (!remainingValue.includes('.') && !remainingValue.includes(',')) return;
   }
 
   e.preventDefault();
-  options?.onInvalidInput?.(INVALID_NUMERIC_MESSAGE);
+  options?.onInvalidInput?.(allowDecimal ? INVALID_DECIMAL_NUMERIC_MESSAGE : INVALID_NUMERIC_MESSAGE);
 };
 
 /**

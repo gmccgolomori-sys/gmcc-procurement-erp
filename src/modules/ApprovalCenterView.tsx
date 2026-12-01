@@ -183,7 +183,7 @@ export const ApprovalCenterView: React.FC<ApprovalCenterViewProps> = ({
           : (isItemEvent ? (it.outletDestination || 'NONE') : undefined);
         const qtyOrdered = toSafeNumber(it.quantityRequested);
         const unitPrice = resolveLineUnitPrice(it.estimatedPrice, it.totalEstimated, qtyOrdered);
-        const totalPrice = toSafeNumber(it.totalEstimated) || qtyOrdered * unitPrice;
+        const totalPrice = toSafeNumber(it.totalEstimated) || Math.round(qtyOrdered * unitPrice);
 
         return {
           id: `poi-${Date.now()}-${idx}`,
@@ -258,6 +258,7 @@ export const ApprovalCenterView: React.FC<ApprovalCenterViewProps> = ({
         taxPpn,
         grandTotal,
         paymentTerms: resolvedVendor.paymentTermsLabel,
+        notes: pr.notes?.trim() || undefined,
         status: 'ISSUED',
         signatures: {
           requestor: { 
@@ -571,6 +572,11 @@ export const ApprovalCenterView: React.FC<ApprovalCenterViewProps> = ({
                   <div className="p-3 rounded-xl bg-slate-950/60 border border-slate-800/80 text-xs space-y-1">
                     <div className="text-slate-400 font-medium">Tujuan / Keperluan Pengadaan:</div>
                     <div className="text-slate-200 font-medium">{pr.purpose}</div>
+                    {pr.notes && (
+                      <div className="text-[11px] text-amber-200 pt-1.5 border-t border-slate-800 mt-1.5 whitespace-pre-wrap">
+                        <b className="text-amber-300">Catatan / Note Pemohon:</b> {pr.notes}
+                      </div>
+                    )}
                     {pr.costControlReview && (
                       <div className="text-[11px] text-cyan-300 pt-1 border-t border-slate-800 mt-1">
                         <b>Verifikasi Anggaran:</b> {pr.costControlReview}
