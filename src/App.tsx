@@ -1558,7 +1558,7 @@ export default function App() {
     );
   }
 
-  const pendingApprovalsCount = prs.filter(p => p.status === 'WAITING_PURCHASING' || p.status === 'WAITING_HOD' || p.status === 'WAITING_GM').length;
+  const pendingApprovalsCount = prs.filter(p => p.status === 'WAITING_PURCHASING' || p.status === 'WAITING_FINANCE' || p.status === 'WAITING_HOD' || p.status === 'WAITING_GM').length;
 
   return (
     <div className="min-h-screen bg-slate-950 text-slate-100 flex flex-col font-sans">

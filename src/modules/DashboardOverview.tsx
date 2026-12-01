@@ -6,7 +6,8 @@ import {
   FoodFlashRecord, 
   UserAccount,
   AuditLog,
-  PettyCashSettlementPeriod
+  PettyCashSettlementPeriod,
+  isFinanceDeptHead
 } from '../types/procurement';
 import { 
   FileText, 
@@ -59,7 +60,7 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
     }).format(num);
   };
 
-  const isSuperAccess = currentUser.role === 'ADMIN' || currentUser.role === 'GM' || currentUser.role === 'PURCHASING';
+  const isSuperAccess = currentUser.role === 'ADMIN' || currentUser.role === 'GM' || currentUser.role === 'PURCHASING' || isFinanceDeptHead(currentUser);
   const isAdminOrGm = currentUser.role === 'ADMIN' || currentUser.role === 'GM';
 
   // Requirement: Filter PRs & POs by department for requester/department roles
@@ -71,7 +72,7 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
     ? pos 
     : pos.filter(p => p.department.toLowerCase().includes(currentUser.department.toLowerCase()) || currentUser.department.toLowerCase().includes(p.department.toLowerCase()));
 
-  const pendingPRs = userDeptPRs.filter(p => p.status === 'WAITING_PURCHASING' || p.status === 'WAITING_HOD' || p.status === 'WAITING_GM');
+  const pendingPRs = userDeptPRs.filter(p => p.status === 'WAITING_PURCHASING' || p.status === 'WAITING_FINANCE' || p.status === 'WAITING_HOD' || p.status === 'WAITING_GM');
   const totalPOIssued = userDeptPOs.length;
   const totalPOValue = userDeptPOs.reduce((sum, p) => sum + p.grandTotal, 0);
 
@@ -89,7 +90,7 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
       (p.coaName && p.coaName.toLowerCase().includes(prSearch.toLowerCase())) ||
       p.items.some(i => i.itemName.toLowerCase().includes(prSearch.toLowerCase()));
 
-    const isPending = p.status === 'WAITING_PURCHASING' || p.status === 'WAITING_HOD' || p.status === 'WAITING_GM';
+    const isPending = p.status === 'WAITING_PURCHASING' || p.status === 'WAITING_FINANCE' || p.status === 'WAITING_HOD' || p.status === 'WAITING_GM';
     const isApproved = p.status === 'APPROVED' || p.status === 'PO_CREATED';
     const isRejected = p.status === 'REJECTED';
 
@@ -541,7 +542,7 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
                   </tr>
                 ) : (
                   filteredDashboardPRs.map((pr) => {
-                    const isPending = pr.status === 'WAITING_PURCHASING' || pr.status === 'WAITING_HOD' || pr.status === 'WAITING_GM';
+                    const isPending = pr.status === 'WAITING_PURCHASING' || pr.status === 'WAITING_FINANCE' || pr.status === 'WAITING_HOD' || pr.status === 'WAITING_GM';
                     const isApproved = pr.status === 'APPROVED' || pr.status === 'PO_CREATED';
                     
                     return (

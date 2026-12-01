@@ -629,6 +629,109 @@ export const hasItAdminAccess = (user: UserAccount | null): boolean => {
   return false;
 };
 
+/**
+ * Strict check: hanya Finance Dept Head (role DEPT_HEAD di Finance/Accounting, mis. Arya)
+ * yang berwenang melakukan persetujuan tahap Finance Dept Head.
+ * Role PURCHASING (mis. Maria Eva), REQUESTOR, GM, ADMIN, atau Dept Head non-Finance (mis. Operations)
+ * TIDAK BOLEH menyetujui tahap Finance Dept Head.
+ */
+export const isFinanceDeptHead = (user: UserAccount | null | undefined): boolean => {
+  if (!user || user.status === 'INACTIVE') return false;
+  if (user.role !== 'DEPT_HEAD') return false;
+
+  const dept = (user.department || '').toLowerCase();
+  const job = (user.jobTitle || '').toLowerCase();
+  const name = (user.name || '').toLowerCase();
+
+  const isOtherDeptHead =
+    (dept.includes('operation') ||
+      dept.includes('mice') ||
+      dept.includes('food') ||
+      dept.includes('engineering') ||
+      job.includes('operation')) &&
+    !dept.includes('finance') &&
+    !dept.includes('accounting') &&
+    !job.includes('finance') &&
+    !job.includes('accounting') &&
+    !name.includes('arya');
+
+  if (isOtherDeptHead) return false;
+
+  return (
+    dept.includes('finance') ||
+    dept.includes('accounting') ||
+    job.includes('finance') ||
+    job.includes('accounting') ||
+    name.includes('arya')
+  );
+};
+
+/**
+ * Resolve akun Finance Dept Head resmi (prioritas Arya / DEPT_HEAD Finance).
+ * Tidak pernah mengembalikan akun PURCHASING, REQUESTOR, GM, atau Dept Head Operations.
+ */
+export const findFinanceDeptHeadUser = (users: UserAccount[]): UserAccount | undefined => {
+  const active = users.filter(u => u.status !== 'INACTIVE');
+  return (
+    active.find(u => isFinanceDeptHead(u) && (u.name || '').toLowerCase().includes('arya')) ||
+    active.find(u => isFinanceDeptHead(u)) ||
+    active.find(
+      u =>
+        u.role === 'DEPT_HEAD' &&
+        !((u.department || '').toLowerCase().includes('operation') || (u.jobTitle || '').toLowerCase().includes('operation'))
+    )
+  );
+};
+
+/**
+ * Strict check: hanya Purchasing Officer/Manager (role PURCHASING, bukan Receiving/Gudang-only)
+ * yang berwenang melakukan persetujuan tahap Purchasing (mis. Maria Eva).
+ */
+export const isPurchasingApprover = (user: UserAccount | null | undefined): boolean => {
+  if (!user || user.status === 'INACTIVE') return false;
+  if (user.role !== 'PURCHASING') return false;
+
+  const job = (user.jobTitle || '').toLowerCase();
+  const uname = (user.username || '').toLowerCase();
+  const name = (user.name || '').toLowerCase();
+
+  const isReceivingOnly =
+    (job.includes('receiving') || job.includes('gudang') || uname === 'receiving') &&
+    !job.includes('purchasing') &&
+    !name.includes('eva');
+
+  return !isReceivingOnly;
+};
+
+/**
+ * Resolve akun Purchasing Officer resmi (prioritas Eva / PURCHASING non-receiving).
+ */
+export const findPurchasingApproverUser = (users: UserAccount[]): UserAccount | undefined => {
+  const active = users.filter(u => u.status !== 'INACTIVE');
+  return (
+    active.find(u => isPurchasingApprover(u) && (u.name || '').toLowerCase().includes('eva')) ||
+    active.find(u => isPurchasingApprover(u)) ||
+    active.find(u => u.role === 'PURCHASING')
+  );
+};
+
+/**
+ * Strict separation of duties per tahap persetujuan PR:
+ * - PURCHASING: Hanya Purchasing Officer (role PURCHASING non-receiving, mis. Maria Eva)
+ * - FINANCE / HOD: Hanya Finance Dept Head (role DEPT_HEAD di Finance, mis. Arya)
+ * - GM: Hanya General Manager (role GM, mis. Ari Soplanit)
+ */
+export const canApprovePRStage = (
+  user: UserAccount | null | undefined,
+  stage: 'PURCHASING' | 'FINANCE' | 'HOD' | 'GM'
+): boolean => {
+  if (!user || user.status === 'INACTIVE') return false;
+  if (stage === 'PURCHASING') return isPurchasingApprover(user);
+  if (stage === 'FINANCE' || stage === 'HOD') return isFinanceDeptHead(user);
+  if (stage === 'GM') return user.role === 'GM';
+  return false;
+};
+
 export interface FoodFlashRecord {
   id: string;
   date: string; // YYYY-MM-DD

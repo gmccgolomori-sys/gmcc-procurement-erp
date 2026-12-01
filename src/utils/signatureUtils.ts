@@ -45,8 +45,10 @@ export const getSpecimenSignature = (
       const uJob = (u.jobTitle || '').toLowerCase();
       if (uRole === targetRole) return true;
       if (targetRole.includes('GM') && (uRole === 'GENERAL_MANAGER' || uJob.includes('general manager') || u.name.toLowerCase().includes('ari'))) return true;
-      if (targetRole.includes('FINANCE_DEPT_HEAD') && ((uRole === 'DEPT_HEAD' && (uDept.includes('finance') || uJob.includes('finance'))) || uJob.includes('finance dept head'))) return true;
-      if ((targetRole.includes('ACCOUNTING') || targetRole.includes('FINANCE')) && (uRole === 'FINANCE' || uDept.includes('finance') || u.name.toLowerCase().includes('agus'))) return true;
+      if (targetRole.includes('FINANCE_DEPT_HEAD')) {
+        return uRole === 'DEPT_HEAD' && (uDept.includes('finance') || uDept.includes('accounting') || uJob.includes('finance') || u.name.toLowerCase().includes('arya'));
+      }
+      if ((targetRole.includes('ACCOUNTING') || targetRole.includes('FINANCE')) && uRole !== 'PURCHASING' && (uRole === 'DEPT_HEAD' || uRole === 'FINANCE' || uDept.includes('finance') || u.name.toLowerCase().includes('arya') || u.name.toLowerCase().includes('agus'))) return true;
       if (targetRole.includes('PURCHASING') && (uRole === 'PURCHASING' || uDept.includes('purchasing') || u.name.toLowerCase().includes('putu'))) return true;
       if (targetRole.includes('CHEF') && (uRole === 'CHEF' || uJob.includes('chef') || u.name.toLowerCase().includes('chef'))) return true;
       if (targetRole.includes('STOREKEEPER') && (uRole === 'STOREKEEPER' || u.name.toLowerCase().includes('gudang'))) return true;

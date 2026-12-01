@@ -6,7 +6,12 @@ import {
   POItemLine,
   isStrictBppCoa,
   isEventCoa,
-  OutletDestination
+  OutletDestination,
+  canApprovePRStage,
+  isFinanceDeptHead,
+  findFinanceDeptHeadUser,
+  isPurchasingApprover,
+  findPurchasingApproverUser
 } from '../types/procurement';
 import { OFFICIAL_GMCC_ADDRESS, SAMPLE_SIGNATURES } from '../data/procurementMock';
 import { allocateDocumentNumber } from '../utils/documentNumbering';
@@ -47,6 +52,9 @@ export const ApprovalCenterView: React.FC<ApprovalCenterViewProps> = ({
   const [approvalNotes, setApprovalNotes] = useState('');
   const [isConfirmingApproval, setIsConfirmingApproval] = useState(false);
   const [activeApprovalTab, setActiveApprovalTab] = useState<'PENDING' | 'REJECTED' | 'APPROVED'>('PENDING');
+  const [feedbackBanner, setFeedbackBanner] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
+  const [prForRejection, setPrForRejection] = useState<PurchaseRequisition | null>(null);
+  const [rejectionReasonInput, setRejectionReasonInput] = useState('');
 
   const formatRupiah = (val?: number) => {
     const num = typeof val === 'number' && !isNaN(val) ? val : 0;
@@ -61,18 +69,66 @@ export const ApprovalCenterView: React.FC<ApprovalCenterViewProps> = ({
   const rejectedPrs = prs.filter(p => p.status === 'REJECTED');
   const approvedPrs = prs.filter(p => p.status === 'APPROVED' || p.status === 'PO_CREATED');
 
+  const getStageForPRStatus = (status: PurchaseRequisition['status']): 'PURCHASING' | 'FINANCE' | 'GM' | null => {
+    if (status === 'WAITING_PURCHASING') return 'PURCHASING';
+    if (status === 'WAITING_FINANCE' || status === 'WAITING_HOD') return 'FINANCE';
+    if (status === 'WAITING_GM') return 'GM';
+    return null;
+  };
+
+  const getStageLabel = (stage: 'PURCHASING' | 'FINANCE' | 'HOD' | 'GM'): string => {
+    if (stage === 'PURCHASING') return 'Purchasing Officer';
+    if (stage === 'FINANCE' || stage === 'HOD') return 'Finance Dept Head';
+    return 'General Manager';
+  };
+
   const openApprovalModal = (pr: PurchaseRequisition, stage: 'PURCHASING' | 'FINANCE' | 'HOD' | 'GM') => {
+    if (!canApprovePRStage(currentUser, stage)) {
+      setFeedbackBanner({
+        type: 'error',
+        message: `Akses ditolak: Tahap ${getStageLabel(stage)} hanya dapat disetujui oleh akun ${getStageLabel(stage)} yang berwenang.`
+      });
+      return;
+    }
+    setFeedbackBanner(null);
     setSelectedPrForAction(pr);
     setActionType(stage);
     setApprovalNotes('');
     setIsConfirmingApproval(true);
   };
 
-  // Direct approval execution - NO password prompt needed, identity is verified via system login!
+  // Direct approval execution - strict per-stage authorization guard
   const executeApprovalDirectly = () => {
     if (!selectedPrForAction || !actionType) return;
 
+    if (!canApprovePRStage(currentUser, actionType)) {
+      setFeedbackBanner({
+        type: 'error',
+        message: `Akses ditolak: Akun Anda (${currentUser.name} - ${currentUser.role}) tidak memiliki wewenang untuk menyetujui tahap ${getStageLabel(actionType)}.`
+      });
+      setIsConfirmingApproval(false);
+      setSelectedPrForAction(null);
+      setActionType(null);
+      return;
+    }
+
     const pr = selectedPrForAction;
+    const expectedStage = getStageForPRStatus(pr.status);
+    if (
+      (actionType === 'PURCHASING' && expectedStage !== 'PURCHASING') ||
+      ((actionType === 'FINANCE' || actionType === 'HOD') && expectedStage !== 'FINANCE') ||
+      (actionType === 'GM' && expectedStage !== 'GM')
+    ) {
+      setFeedbackBanner({
+        type: 'error',
+        message: `Status PR ${pr.prNumber} sudah berubah dan tidak lagi berada pada tahap ${getStageLabel(actionType)}.`
+      });
+      setIsConfirmingApproval(false);
+      setSelectedPrForAction(null);
+      setActionType(null);
+      return;
+    }
+
     const nowStr = new Date().toLocaleString('id-ID', { hour12: false });
 
     let nextStatus = pr.status;
@@ -94,11 +150,11 @@ export const ApprovalCenterView: React.FC<ApprovalCenterViewProps> = ({
           approverName: currentUser.name,
           approverRole: currentUser.role,
           approvedAt: `${nowStr} WITA`,
-          notes: approvalNotes || `Disetujui oleh ${currentUser.name} (${currentUser.role})`,
+          notes: approvalNotes || `Disetujui oleh ${currentUser.name} (${getStageLabel(actionType)})`,
           signatureUrl: currentUser.signatureUrl || (
             actionType === 'PURCHASING' ? SAMPLE_SIGNATURES.PURCHASING :
-            actionType === 'FINANCE' ? SAMPLE_SIGNATURES.FINANCE :
-            actionType === 'GM' ? SAMPLE_SIGNATURES.GM : SAMPLE_SIGNATURES.CHEF
+            actionType === 'FINANCE' || actionType === 'HOD' ? SAMPLE_SIGNATURES.FINANCE :
+            actionType === 'GM' ? SAMPLE_SIGNATURES.ARI_GM : SAMPLE_SIGNATURES.CHEF
           )
         }
       ]
@@ -106,7 +162,7 @@ export const ApprovalCenterView: React.FC<ApprovalCenterViewProps> = ({
 
     onUpdatePRStatus(updatedPr);
 
-    // If GM approves, auto-create the official PO with Purchasing's tax determination
+    // If GM approves, auto-create the official PO with authentic approver signatures per stage
     if (actionType === 'GM') {
       const isPrBpp = isStrictBppCoa(pr.coaName, pr.coaCode);
       const isPrEvent = isEventCoa(pr.coaName, pr.coaCode);
@@ -143,18 +199,33 @@ export const ApprovalCenterView: React.FC<ApprovalCenterViewProps> = ({
       const taxPpn = 0;
       const grandTotal = subtotal;
       const poNumber = allocateDocumentNumber('PO', pos.map(p => p.poNumber));
+      const todayIso = new Date().toISOString().split('T')[0];
 
-      // Fetch requester signature if available
+      // Resolve actual approvers from approvalHistory with strict role validation
       const requesterAccount = allUsers.find(u => u.id === pr.requesterId || u.name === pr.requesterName);
-      const purchasingAccount = allUsers.find(u => u.role === 'PURCHASING');
-      const financeAccount = allUsers.find(u => u.role === 'DEPT_HEAD' || u.department.includes('Finance'));
+
+      const purchasingHistoryEntry = [...updatedPr.approvalHistory]
+        .reverse()
+        .find(h => h.stage === 'PURCHASING' && h.approverRole === 'PURCHASING');
+      const purchasingHistoryUser = purchasingHistoryEntry
+        ? allUsers.find(u => u.name.trim().toLowerCase() === purchasingHistoryEntry.approverName.trim().toLowerCase() && isPurchasingApprover(u))
+        : undefined;
+      const purchasingAccount = purchasingHistoryUser || findPurchasingApproverUser(allUsers);
+
+      const financeHistoryEntry = [...updatedPr.approvalHistory]
+        .reverse()
+        .find(h => (h.stage === 'FINANCE' || h.stage === 'HOD') && h.approverRole === 'DEPT_HEAD');
+      const financeHistoryUser = financeHistoryEntry
+        ? allUsers.find(u => u.name.trim().toLowerCase() === financeHistoryEntry.approverName.trim().toLowerCase() && isFinanceDeptHead(u))
+        : undefined;
+      const financeAccount = financeHistoryUser || findFinanceDeptHeadUser(allUsers);
 
       const newPO: PurchaseOrder = {
         id: `po-${Date.now()}`,
         poNumber,
         prId: pr.id,
         prNumber: pr.prNumber,
-        orderDate: new Date().toISOString().split('T')[0],
+        orderDate: todayIso,
         expectedDeliveryDate: pr.requiredDate,
         vendorId: pr.suggestedVendorId || 'ven-1',
         vendorName: pr.suggestedVendorName || 'PT Flores Fresh Agro Mandiri',
@@ -182,30 +253,36 @@ export const ApprovalCenterView: React.FC<ApprovalCenterViewProps> = ({
             signatureUrl: requesterAccount?.signatureUrl || SAMPLE_SIGNATURES.CHEF
           },
           purchasingOfficer: { 
-            name: purchasingAccount?.name || 'Siti Handayani (Purchasing Mgr)', 
-            date: new Date().toISOString().split('T')[0], 
+            name: purchasingAccount?.name || purchasingHistoryEntry?.approverName || 'Maria Eva', 
+            date: todayIso, 
             signed: true,
-            signatureUrl: purchasingAccount?.signatureUrl || SAMPLE_SIGNATURES.PURCHASING
+            signatureUrl: purchasingAccount?.signatureUrl || purchasingHistoryEntry?.signatureUrl || SAMPLE_SIGNATURES.PURCHASING
           },
           financeManager: { 
-            name: financeAccount?.name || 'Laurentius Bram (Finance Mgr)', 
-            date: new Date().toISOString().split('T')[0], 
+            name: financeAccount?.name || 'I Made Arya Dwi Semara Putra', 
+            date: todayIso, 
             signed: true,
-            signatureUrl: financeAccount?.signatureUrl || SAMPLE_SIGNATURES.FINANCE
+            signatureUrl: financeAccount?.signatureUrl || (financeHistoryUser ? financeHistoryEntry?.signatureUrl : undefined) || SAMPLE_SIGNATURES.FINANCE
           },
           generalManager: { 
             name: currentUser.name, 
-            date: new Date().toISOString().split('T')[0], 
+            date: todayIso, 
             signed: true,
-            signatureUrl: currentUser.signatureUrl || SAMPLE_SIGNATURES.GM
+            signatureUrl: currentUser.signatureUrl || SAMPLE_SIGNATURES.ARI_GM
           }
         }
       };
 
       onCreatePOFromApprovedPR(newPO);
-      alert(`Selamat! PR ${pr.prNumber} disetujui penuh oleh GM dan Surat Pesanan resmi ${poNumber} telah otomatis diterbitkan!`);
+      setFeedbackBanner({
+        type: 'success',
+        message: `PR ${pr.prNumber} disetujui penuh oleh General Manager dan Surat Pesanan resmi ${poNumber} telah otomatis diterbitkan.`
+      });
     } else {
-      alert(`Tahap persetujuan ${actionType} berhasil! Dokumen PR diteruskan ke tahap berikutnya.`);
+      setFeedbackBanner({
+        type: 'success',
+        message: `Persetujuan tahap ${getStageLabel(actionType)} oleh ${currentUser.name} berhasil dicatat. PR ${pr.prNumber} diteruskan ke tahap berikutnya.`
+      });
     }
 
     setIsConfirmingApproval(false);
@@ -214,27 +291,53 @@ export const ApprovalCenterView: React.FC<ApprovalCenterViewProps> = ({
     setApprovalNotes('');
   };
 
-  const handleReject = (pr: PurchaseRequisition) => {
-    const reason = prompt('Masukkan alasan penolakan PR ini (Dokumen akan dikembalikan ke Requester untuk diaudit):', 'Anggaran cost center tidak mencukupi atau spesifikasi item perlu diverifikasi ulang');
-    if (reason && reason.trim()) {
-      const nowStr = new Date().toLocaleString('id-ID', { hour12: false });
-      const updatedPr: PurchaseRequisition = {
-        ...pr,
-        status: 'REJECTED',
-        rejectionReason: reason.trim(),
-        approvalHistory: [
-          ...pr.approvalHistory,
-          {
-            stage: 'REQUISITION_REVISED',
-            approverName: `${currentUser.name} (${currentUser.role})`,
-            approvedAt: `${nowStr} WITA`,
-            notes: `DITOLAK / DIKEMBALIKAN KE REQUESTER: ${reason.trim()}`
-          }
-        ]
-      };
-      onUpdatePRStatus(updatedPr);
-      alert(`PR ${pr.prNumber} ditolak dan dikembalikan ke requester (${pr.requesterName}) untuk diaudit ulang dengan catatan: "${reason.trim()}"`);
+  const openRejectModal = (pr: PurchaseRequisition) => {
+    const stage = getStageForPRStatus(pr.status);
+    if (!stage || !canApprovePRStage(currentUser, stage)) {
+      setFeedbackBanner({
+        type: 'error',
+        message: 'Akses ditolak: Hanya approver resmi pada tahap aktif yang berwenang menolak PR ini.'
+      });
+      return;
     }
+    setFeedbackBanner(null);
+    setPrForRejection(pr);
+    setRejectionReasonInput('Anggaran cost center tidak mencukupi atau spesifikasi item perlu diverifikasi ulang');
+  };
+
+  const confirmRejectPR = () => {
+    if (!prForRejection) return;
+    const stage = getStageForPRStatus(prForRejection.status);
+    if (!stage || !canApprovePRStage(currentUser, stage)) {
+      setPrForRejection(null);
+      return;
+    }
+    const reason = rejectionReasonInput.trim();
+    if (!reason) return;
+
+    const nowStr = new Date().toLocaleString('id-ID', { hour12: false });
+    const updatedPr: PurchaseRequisition = {
+      ...prForRejection,
+      status: 'REJECTED',
+      rejectionReason: reason,
+      approvalHistory: [
+        ...prForRejection.approvalHistory,
+        {
+          stage: 'REQUISITION_REVISED',
+          approverName: `${currentUser.name} (${currentUser.role})`,
+          approverRole: currentUser.role,
+          approvedAt: `${nowStr} WITA`,
+          notes: `DITOLAK / DIKEMBALIKAN KE REQUESTER: ${reason}`
+        }
+      ]
+    };
+    onUpdatePRStatus(updatedPr);
+    setFeedbackBanner({
+      type: 'success',
+      message: `PR ${prForRejection.prNumber} ditolak dan dikembalikan ke pemohon (${prForRejection.requesterName}) untuk revisi.`
+    });
+    setPrForRejection(null);
+    setRejectionReasonInput('');
   };
 
   const handleResubmitPR = (pr: PurchaseRequisition) => {
@@ -245,21 +348,29 @@ export const ApprovalCenterView: React.FC<ApprovalCenterViewProps> = ({
       approvalHistory: [
         ...pr.approvalHistory,
         {
-          stage: 'PURCHASING',
+          stage: 'REQUISITION_REVISED',
           approverName: `${currentUser.name} (${currentUser.role})`,
+          approverRole: currentUser.role,
           approvedAt: `${nowStr} WITA`,
           notes: 'Diajukan kembali oleh Requester ke antrian audit Purchasing setelah revisi dokumen'
         }
       ]
     };
     onUpdatePRStatus(updatedPr);
-    alert(`PR ${pr.prNumber} berhasil diajukan kembali ke alur audit Purchasing!`);
+    setFeedbackBanner({
+      type: 'success',
+      message: `PR ${pr.prNumber} berhasil diajukan kembali ke antrian persetujuan Purchasing.`
+    });
   };
 
-  // Helper check for eligible role - HOD removed, strictly Dept Head Finance
-  const canApprovePurchasing = currentUser.role === 'PURCHASING' || currentUser.role === 'ADMIN';
-  const canApproveFinance = currentUser.role === 'DEPT_HEAD' || currentUser.department.toLowerCase().includes('finance') || currentUser.role === 'ADMIN';
-  const canApproveGM = currentUser.role === 'GM' || currentUser.role === 'ADMIN';
+  // Strict per-stage separation of duties:
+  // Purchasing (Eva only), Finance Dept Head (Arya only), GM (General Manager only)
+  const canApprovePurchasing = canApprovePRStage(currentUser, 'PURCHASING');
+  const canApproveFinance = canApprovePRStage(currentUser, 'FINANCE');
+  const canApproveGM = canApprovePRStage(currentUser, 'GM');
+
+  const purchasingOwnerName = findPurchasingApproverUser(allUsers)?.name || 'Maria Eva';
+  const financeDeptHeadName = findFinanceDeptHeadUser(allUsers)?.name || 'I Made Arya Dwi Semara Putra';
 
   return (
     <div className="space-y-6">
@@ -270,9 +381,33 @@ export const ApprovalCenterView: React.FC<ApprovalCenterViewProps> = ({
           Approval Center (Alur Persetujuan Bertingkat)
         </h1>
         <p className="text-xs text-slate-400">
-          Persetujuan pengadaan diverifikasi langsung berdasarkan login pengguna aktif tanpa input password ulang.
+          Otorisasi dikunci ketat per jabatan: Purchasing ({purchasingOwnerName}) → Finance Dept Head ({financeDeptHeadName}) → General Manager.
         </p>
       </div>
+
+      {feedbackBanner && (
+        <div className={`p-3.5 rounded-xl border text-xs flex items-center justify-between gap-3 ${
+          feedbackBanner.type === 'success'
+            ? 'bg-emerald-950/60 border-emerald-500/40 text-emerald-200'
+            : 'bg-rose-950/60 border-rose-500/40 text-rose-200'
+        }`}>
+          <div className="flex items-center gap-2">
+            {feedbackBanner.type === 'success' ? (
+              <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+            ) : (
+              <AlertCircle className="w-4 h-4 text-rose-400 shrink-0" />
+            )}
+            <span>{feedbackBanner.message}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setFeedbackBanner(null)}
+            className="text-slate-300 hover:text-white font-bold px-1.5"
+          >
+            ✕
+          </button>
+        </div>
+      )}
 
       {/* Sequential Flow Indicator */}
       <div className="grid grid-cols-1 md:grid-cols-4 gap-3 p-4 rounded-2xl bg-slate-900 border border-slate-800 shadow-xl text-xs">
@@ -472,11 +607,11 @@ export const ApprovalCenterView: React.FC<ApprovalCenterViewProps> = ({
                       </span>
                     </div>
 
-                    <div className="flex items-center gap-2">
-                      {/* Tolak & Kembalikan hanya untuk approver sah pada tahap persetujuan ini, bukan untuk user requester */}
+                    <div className="flex flex-wrap items-center gap-2">
+                      {/* Tolak & Kembalikan hanya untuk approver sah pada tahap persetujuan ini */}
                       {canRejectCurrentPr && (
                         <button
-                          onClick={() => handleReject(pr)}
+                          onClick={() => openRejectModal(pr)}
                           className="px-3.5 py-2 rounded-xl bg-rose-500/10 hover:bg-rose-500/20 text-rose-300 border border-rose-500/20 text-xs font-semibold flex items-center gap-1.5 transition-colors"
                         >
                           <XCircle className="w-3.5 h-3.5" />
@@ -484,11 +619,12 @@ export const ApprovalCenterView: React.FC<ApprovalCenterViewProps> = ({
                         </button>
                       )}
 
-                      {/* Step 1: Purchasing Approval */}
+                      {/* Step 1: Purchasing Approval (Hanya Purchasing / Eva) */}
                       {isWaitingPurchasing && (
                         <button
                           onClick={() => openApprovalModal(pr, 'PURCHASING')}
                           disabled={!canApprovePurchasing}
+                          title={canApprovePurchasing ? 'Setujui tahap Purchasing' : `Khusus Purchasing (${purchasingOwnerName})`}
                           className={`px-4 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5 transition-all shadow-md ${
                             canApprovePurchasing
                               ? 'bg-teal-600 hover:bg-teal-500 text-white shadow-teal-600/20'
@@ -496,15 +632,18 @@ export const ApprovalCenterView: React.FC<ApprovalCenterViewProps> = ({
                           }`}
                         >
                           <CheckCircle2 className="w-4 h-4" />
-                          <span>Persetujuan Purchasing</span>
+                          <span>
+                            {canApprovePurchasing ? 'Persetujuan Purchasing' : `Menunggu Purchasing (${purchasingOwnerName})`}
+                          </span>
                         </button>
                       )}
 
-                      {/* Step 2: Finance Approval */}
+                      {/* Step 2: Finance Dept Head Approval (Hanya Finance Dept Head / Arya) */}
                       {isWaitingFinance && (
                         <button
                           onClick={() => openApprovalModal(pr, 'FINANCE')}
                           disabled={!canApproveFinance}
+                          title={canApproveFinance ? 'Setujui tahap Finance Dept Head' : `Khusus Finance Dept Head (${financeDeptHeadName})`}
                           className={`px-4 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5 transition-all shadow-md ${
                             canApproveFinance
                               ? 'bg-indigo-600 hover:bg-indigo-500 text-white shadow-indigo-600/20'
@@ -512,15 +651,18 @@ export const ApprovalCenterView: React.FC<ApprovalCenterViewProps> = ({
                           }`}
                         >
                           <CheckCircle2 className="w-4 h-4" />
-                          <span>Persetujuan Finance (Chief Acc)</span>
+                          <span>
+                            {canApproveFinance ? 'Persetujuan Finance Dept Head' : `Khusus Finance Dept Head (${financeDeptHeadName})`}
+                          </span>
                         </button>
                       )}
 
-                      {/* Step 3: GM Final Approval */}
+                      {/* Step 3: GM Final Approval (Hanya General Manager) */}
                       {isWaitingGM && (
                         <button
                           onClick={() => openApprovalModal(pr, 'GM')}
                           disabled={!canApproveGM}
+                          title={canApproveGM ? 'Setujui & Terbitkan PO resmi' : 'Khusus General Manager'}
                           className={`px-4 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5 transition-all shadow-md ${
                             canApproveGM
                               ? 'bg-amber-600 hover:bg-amber-500 text-white shadow-amber-600/20'
@@ -528,7 +670,9 @@ export const ApprovalCenterView: React.FC<ApprovalCenterViewProps> = ({
                           }`}
                         >
                           <ShieldCheck className="w-4 h-4" />
-                          <span>Persetujuan GM (Terbitkan PO)</span>
+                          <span>
+                            {canApproveGM ? 'Persetujuan GM (Terbitkan PO)' : 'Khusus General Manager'}
+                          </span>
                         </button>
                       )}
                     </div>
@@ -787,6 +931,64 @@ export const ApprovalCenterView: React.FC<ApprovalCenterViewProps> = ({
               >
                 <CheckCircle2 className="w-4 h-4" />
                 <span>Konfirmasi Setujui PR</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Rejection Reason Modal */}
+      {prForRejection && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/85 backdrop-blur-md">
+          <div className="bg-slate-900 border border-rose-500/40 rounded-2xl max-w-lg w-full p-5 space-y-4 shadow-2xl">
+            <div className="flex items-center justify-between border-b border-slate-800 pb-3">
+              <div className="flex items-center gap-2.5">
+                <div className="w-9 h-9 rounded-xl bg-rose-500/15 text-rose-400 border border-rose-500/30 flex items-center justify-center shrink-0">
+                  <XCircle className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="text-sm font-bold text-white">Tolak &amp; Kembalikan PR</h3>
+                  <p className="text-[11px] text-slate-400 font-mono">{prForRejection.prNumber} • {prForRejection.requesterName}</p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPrForRejection(null)}
+                className="p-1 text-slate-400 hover:text-white"
+              >
+                ✕
+              </button>
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-slate-300 mb-1.5">
+                Alasan Penolakan / Arahan Revisi (Wajib):
+              </label>
+              <textarea
+                value={rejectionReasonInput}
+                onChange={(e) => setRejectionReasonInput(e.target.value)}
+                rows={3}
+                placeholder="Tuliskan alasan penolakan atau perbaikan yang diperlukan pemohon..."
+                className="w-full px-3 py-2 rounded-xl bg-slate-800 border border-slate-700 text-white text-xs focus:outline-none focus:border-rose-500"
+              />
+            </div>
+
+            <div className="flex items-center justify-end gap-2.5 pt-1">
+              <button
+                type="button"
+                onClick={() => setPrForRejection(null)}
+                className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-semibold"
+              >
+                Batal
+              </button>
+              <button
+                type="button"
+                onClick={confirmRejectPR}
+                disabled={!rejectionReasonInput.trim()}
+                className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 disabled:opacity-50 text-white text-xs font-bold flex items-center gap-1.5"
+              >
+                <XCircle className="w-4 h-4" />
+                <span>Konfirmasi Tolak PR</span>
               </button>
             </div>
           </div>

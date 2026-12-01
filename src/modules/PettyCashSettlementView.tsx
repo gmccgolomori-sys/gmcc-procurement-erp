@@ -947,10 +947,11 @@ export const PettyCashSettlementView: React.FC<PettyCashSettlementViewProps> = (
   }, [users, currentUser]);
 
   const financeDeptHeadUser = useMemo(() => {
+    const active = users.filter(u => u.status !== 'INACTIVE');
     return (
-      users.find(u => u.role === 'DEPT_HEAD' && ((u.department || '').toLowerCase().includes('finance') || (u.jobTitle || '').toLowerCase().includes('finance'))) ||
-      users.find(u => (u.jobTitle || '').toLowerCase().includes('finance dept head') || (u.jobTitle || '').toLowerCase().includes('head of finance')) ||
-      users.find(u => (u.department || '').toLowerCase().includes('finance') && u.role !== 'REQUESTOR')
+      active.find(u => u.role === 'DEPT_HEAD' && (u.name || '').toLowerCase().includes('arya')) ||
+      active.find(u => u.role === 'DEPT_HEAD' && ((u.department || '').toLowerCase().includes('finance') || (u.jobTitle || '').toLowerCase().includes('finance'))) ||
+      active.find(u => u.role === 'DEPT_HEAD' && !((u.department || '').toLowerCase().includes('operation') || (u.jobTitle || '').toLowerCase().includes('operation')))
     );
   }, [users]);
 

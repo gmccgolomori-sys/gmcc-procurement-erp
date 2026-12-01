@@ -1,5 +1,10 @@
 import React from 'react';
-import { PurchaseOrder, UserAccount } from '../types/procurement';
+import {
+  PurchaseOrder,
+  UserAccount,
+  findFinanceDeptHeadUser,
+  isFinanceDeptHead
+} from '../types/procurement';
 import { OFFICIAL_GMCC_ADDRESS, SAMPLE_SIGNATURES } from '../data/procurementMock';
 import { GMCC_LOGO_DARK } from '../data/gmccLogo';
 import { X, Building2, Printer, CheckCircle } from 'lucide-react';
@@ -21,14 +26,29 @@ export const OfficialPoModal: React.FC<OfficialPoModalProps> = ({ po, onClose, u
     }).format(num);
   };
 
+  const officialFinanceHead = findFinanceDeptHeadUser(users);
   const reqName = po.signatures.requestor?.name || 'Ignatius Riky (Head Chef)';
-  const purName = po.signatures.purchasingOfficer?.name || 'Siti Handayani';
-  const finName = po.signatures.financeManager?.name || 'Laurentius Bram / Agus Setiabudi';
+  const purName = po.signatures.purchasingOfficer?.name || 'Maria Eva';
+
+  const storedFinName = (po.signatures.financeManager?.name || '').trim();
+  const storedFinUser = storedFinName
+    ? users.find(u => u.name.trim().toLowerCase() === storedFinName.toLowerCase())
+    : undefined;
+  const isStoredFinInvalid =
+    !storedFinName ||
+    (storedFinUser && !isFinanceDeptHead(storedFinUser)) ||
+    (storedFinName.toLowerCase() === purName.trim().toLowerCase() && Boolean(officialFinanceHead));
+
+  const finName = isStoredFinInvalid
+    ? (officialFinanceHead?.name || 'I Made Arya Dwi Semara Putra')
+    : storedFinName;
   const gmName = po.signatures.generalManager?.name || 'Ari Soplanit';
 
   const reqSig = po.signatures.requestor?.signatureUrl || getSpecimenSignature(users, { name: reqName, role: 'CHEF' }, SAMPLE_SIGNATURES.CHEF);
   const purSig = po.signatures.purchasingOfficer?.signatureUrl || getSpecimenSignature(users, { name: purName, role: 'PURCHASING' }, SAMPLE_SIGNATURES.PURCHASING);
-  const finSig = po.signatures.financeManager?.signatureUrl || getSpecimenSignature(users, { name: finName, role: 'FINANCE' }, SAMPLE_SIGNATURES.AGUS_ACCOUNTING);
+  const finSig = isStoredFinInvalid
+    ? (officialFinanceHead?.signatureUrl || getSpecimenSignature(users, { name: finName, role: 'FINANCE_DEPT_HEAD' }, SAMPLE_SIGNATURES.FINANCE))
+    : (po.signatures.financeManager?.signatureUrl || getSpecimenSignature(users, { name: finName, role: 'FINANCE_DEPT_HEAD' }, SAMPLE_SIGNATURES.FINANCE));
   const gmSig = po.signatures.generalManager?.signatureUrl || getSpecimenSignature(users, { name: gmName, role: 'GM' }, SAMPLE_SIGNATURES.ARI_GM);
 
   const handlePrint = () => {
