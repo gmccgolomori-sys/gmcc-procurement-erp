@@ -224,7 +224,6 @@ export const OfficialGrnModal: React.FC<OfficialGrnModalProps> = ({
             <td style="padding: 6px 8px; border-right: 1px solid #e2e8f0;">
               <div style="font-weight: 800; font-size: 10.5px; color: #0f172a;">${escapeHtml(item.itemName)}</div>
               ${item.specification ? `<div style="font-size: 8.5px; color: #475569; margin-top: 2px; line-height: 1.25;">Spesifikasi: ${escapeHtml(item.specification)}</div>` : ''}
-              ${item.remarks ? `<div style="font-size: 8.5px; color: #64748b; margin-top: 1px; font-style: italic;">Catatan: ${escapeHtml(item.remarks)}</div>` : ''}
             </td>
             <td style="padding: 6px 6px; text-align: center; color: #334155; font-weight: 600; border-right: 1px solid #e2e8f0; width: 48px;">${escapeHtml(item.unit)}</td>
             <td style="padding: 6px 5px; text-align: center; font-family: monospace; color: #475569; border-right: 1px solid #e2e8f0; width: 38px;">${toSafeNumber(item.qtyOrdered)}</td>
@@ -765,9 +764,6 @@ export const OfficialGrnModal: React.FC<OfficialGrnModalProps> = ({
                             <div className="text-[9px] text-slate-600 font-normal leading-snug mt-0.5">
                               Spesifikasi: {it.specification}
                             </div>
-                          )}
-                          {it.remarks && (
-                            <div className="text-[9px] text-slate-500 italic mt-0.5">Catatan: {it.remarks}</div>
                           )}
                         </td>
                         <td className="px-2 py-2 text-center text-slate-700 font-semibold border-r border-slate-100">{it.unit}</td>
