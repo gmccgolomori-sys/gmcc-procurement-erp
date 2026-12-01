@@ -1,5 +1,18 @@
 import React, { useState } from 'react';
-import { GoodsReceipt, GoodsReceiptItem, PurchaseOrder, UserAccount, Vendor, isStrictBppCoa, isEventCoa, OutletDestination, ReceiptProofItem } from '../types/procurement';
+import {
+  GoodsReceipt,
+  GoodsReceiptItem,
+  PurchaseOrder,
+  PurchaseRequisition,
+  UserAccount,
+  Vendor,
+  isStrictBppCoa,
+  isEventCoa,
+  OutletDestination,
+  ReceiptProofItem,
+  toSafeNumber,
+  resolveLineUnitPrice
+} from '../types/procurement';
 import { OfficialGrnModal } from '../components/OfficialGrnModal';
 import { generateReceiptSvg } from '../data/pettyCashMock';
 import { previewNextDocumentNumber, allocateDocumentNumber } from '../utils/documentNumbering';
@@ -33,21 +46,25 @@ import {
 interface GoodsReceivingViewProps {
   grns: GoodsReceipt[];
   pos: PurchaseOrder[];
+  prs?: PurchaseRequisition[];
   currentUser: UserAccount;
   vendors?: Vendor[];
   users?: UserAccount[];
   onSaveGRN: (grn: GoodsReceipt, updatedPO: PurchaseOrder) => void;
   onUpdateGRN?: (updatedGRN: GoodsReceipt) => void;
+  onUpdatePO?: (updatedPO: PurchaseOrder) => void;
 }
 
 export const GoodsReceivingView: React.FC<GoodsReceivingViewProps> = ({
   grns,
   pos,
+  prs = [],
   currentUser,
   vendors = [],
   users = [],
   onSaveGRN,
-  onUpdateGRN
+  onUpdateGRN,
+  onUpdatePO
 }) => {
   // Requirement: "YG DAPAT MENERIMA BARANG HANYA PURCHASING."
   const canReceiveGoods = currentUser.role === 'PURCHASING' || currentUser.role === 'ADMIN';
@@ -58,6 +75,7 @@ export const GoodsReceivingView: React.FC<GoodsReceivingViewProps> = ({
                    currentUser.role === 'ADMIN';
   const isGmUser = currentUser.role === 'GM';
   const canEditGrn = isItUser || isGmUser;
+  const canClosePartialPo = canReceiveGoods || isGmUser;
 
   // State Modal Edit Bukti Penerimaan Barang (Khusus IT & GM)
   const [editingGrn, setEditingGrn] = useState<GoodsReceipt | null>(null);
@@ -153,7 +171,10 @@ export const GoodsReceivingView: React.FC<GoodsReceivingViewProps> = ({
       onUpdateGRN(updated);
     }
     setEditingGrn(null);
-    alert(`Bukti Penerimaan Barang ${updated.grnNumber} berhasil diperbarui oleh ${currentUser.name} (${isGmUser ? 'General Manager' : 'IT System Administrator'})!`);
+    setStatusBanner({
+      type: 'success',
+      text: `Bukti Penerimaan Barang ${updated.grnNumber} berhasil diperbarui oleh ${currentUser.name} (${isGmUser ? 'General Manager' : 'IT System Administrator'}).`
+    });
   };
 
   const [searchTerm, setSearchTerm] = useState('');
@@ -185,7 +206,9 @@ export const GoodsReceivingView: React.FC<GoodsReceivingViewProps> = ({
 
   // Editable receiving items state
   const [auditItems, setAuditItems] = useState<GoodsReceiptItem[]>([]);
+  const [closePoOnSave, setClosePoOnSave] = useState<boolean>(true);
   const [receivingFormError, setReceivingFormError] = useState<string | null>(null);
+  const [statusBanner, setStatusBanner] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
   const [pasteNotice, setPasteNotice] = useState<{ type: 'success' | 'info'; text: string } | null>(null);
 
   const showPasteNotice = (type: 'success' | 'info', text: string) => {
@@ -195,8 +218,8 @@ export const GoodsReceivingView: React.FC<GoodsReceivingViewProps> = ({
     }, 3500);
   };
 
-  const formatRupiah = (val?: number) => {
-    const num = typeof val === 'number' && !isNaN(val) ? val : 0;
+  const formatRupiah = (val?: number | string) => {
+    const num = toSafeNumber(val);
     return new Intl.NumberFormat('id-ID', {
       style: 'currency',
       currency: 'IDR',
@@ -204,13 +227,30 @@ export const GoodsReceivingView: React.FC<GoodsReceivingViewProps> = ({
     }).format(num);
   };
 
+  const handleClosePartialPo = (po: PurchaseOrder) => {
+    if (!canClosePartialPo || !onUpdatePO) return;
+    onUpdatePO({
+      ...po,
+      status: 'COMPLETED'
+    });
+    setStatusBanner({
+      type: 'success',
+      text: `PO ${po.poNumber} telah ditandai selesai (COMPLETED) dan dikeluarkan dari daftar tunggu penerimaan barang.`
+    });
+  };
+
   // Open receiving form for a specific PO directly from the table
   const openReceivingForPo = (po: PurchaseOrder) => {
     if (!canReceiveGoods) {
-      alert('Akses Ditolak: Hanya staf Purchasing yang berwenang melakukan penerimaan barang dan audit nota vendor.');
+      setStatusBanner({
+        type: 'error',
+        text: 'Akses Ditolak: Hanya staf Purchasing yang berwenang melakukan penerimaan barang dan audit nota vendor.'
+      });
       return;
     }
 
+    setStatusBanner(null);
+    setClosePoOnSave(true);
     setTargetPoForReceiving(po);
     const todayStr = sanitizeDateString(new Date().toLocaleDateString('id-ID'));
 
@@ -250,10 +290,12 @@ export const GoodsReceivingView: React.FC<GoodsReceivingViewProps> = ({
     setCustomDueDate(targetDueDate.toISOString().split('T')[0]);
     setVendorInvoiceNo('');
 
-    // Pre-populate items with audit fields
+    // Pre-populate items with audit fields (preserving unique poItemId per row)
     const initialItems: GoodsReceiptItem[] = po.items.map((it) => {
-      const remainingQty = Math.max(0, it.quantityOrdered - it.quantityReceived);
-      const unitPrice = Number(it.unitPrice) || 0;
+      const qtyOrdered = toSafeNumber(it.quantityOrdered);
+      const qtyAlreadyReceived = toSafeNumber(it.quantityReceived);
+      const remainingQty = Math.max(0, qtyOrdered - qtyAlreadyReceived);
+      const unitPrice = resolveLineUnitPrice(it.unitPrice, it.totalPrice, qtyOrdered);
       const itemCoa = it.coaName || po.coaName;
       const itemCoaCode = it.coaCode || po.coaCode;
       const isItemBpp = isStrictBppCoa(itemCoa, itemCoaCode);
@@ -263,11 +305,12 @@ export const GoodsReceivingView: React.FC<GoodsReceivingViewProps> = ({
         : (isItemEvent ? (it.outletDestination || 'NONE') : undefined);
 
       return {
+        poItemId: it.id,
         itemId: it.itemId,
         itemName: it.itemName,
         specification: it.specification,
         unit: it.unit,
-        qtyOrdered: it.quantityOrdered,
+        qtyOrdered,
         qtyReceived: remainingQty,
         qtyRejected: 0,
         unitPricePO: unitPrice,
@@ -529,6 +572,16 @@ export const GoodsReceivingView: React.FC<GoodsReceivingViewProps> = ({
     }));
     const finalProofImage = finalProofItems[0]?.imageUrl || receiptProofImage;
 
+    const linkedPrForPo = prs.find(
+      pr => (targetPoForReceiving.prId && pr.id === targetPoForReceiving.prId) ||
+            (targetPoForReceiving.prNumber && pr.prNumber === targetPoForReceiving.prNumber)
+    );
+    const resolvedRequestorName =
+      targetPoForReceiving.signatures?.requestor?.name ||
+      linkedPrForPo?.requesterName ||
+      undefined;
+    const resolvedRequestorId = linkedPrForPo?.requesterId;
+
     const newGRN: GoodsReceipt = {
       id: `grn-${Date.now()}`,
       grnNumber,
@@ -537,6 +590,9 @@ export const GoodsReceivingView: React.FC<GoodsReceivingViewProps> = ({
       deliveryOrderNumber: cleanDoNumber,
       receiptDate: `${nowStr} WITA`,
       receivedBy: `${currentUser.name} (Purchasing GMCC)`,
+      requesterId: resolvedRequestorId,
+      requesterName: resolvedRequestorName,
+      department: targetPoForReceiving.department,
       vendorName: targetPoForReceiving.vendorName,
       totalInvoiceAudited: totalAuditedNota,
       items: auditItems,
@@ -566,27 +622,33 @@ export const GoodsReceivingView: React.FC<GoodsReceivingViewProps> = ({
       invoiceNumber: vendorInvoiceNo.trim() || cleanProofNumber
     };
 
-    // Update quantities in PO (supports over-delivery where qtyReceived > qtyOrdered)
-    const updatedPOItems = targetPoForReceiving.items.map(it => {
-      const match = auditItems.find(a => a.itemId === it.itemId);
-      const addedQty = match ? (Number(match.qtyReceived) || 0) : 0;
+    // Update quantities in PO using unique poItemId or row index (prevents collision on duplicate itemId lines)
+    const updatedPOItems = targetPoForReceiving.items.map((it, idx) => {
+      const match =
+        auditItems.find(a => a.poItemId && a.poItemId === it.id) ||
+        (auditItems[idx]?.itemId === it.itemId ? auditItems[idx] : undefined) ||
+        auditItems.find(a => a.itemId === it.itemId);
+      const addedQty = match ? toSafeNumber(match.qtyReceived) : 0;
       return {
         ...it,
-        quantityReceived: (Number(it.quantityReceived) || 0) + addedQty
+        quantityReceived: toSafeNumber(it.quantityReceived) + addedQty
       };
     });
 
-    const isAllCompleted = updatedPOItems.every(it => (Number(it.quantityReceived) || 0) >= (Number(it.quantityOrdered) || 0));
+    const isAllCompleted = updatedPOItems.every(it => toSafeNumber(it.quantityReceived) >= toSafeNumber(it.quantityOrdered));
 
     const updatedPO: PurchaseOrder = {
       ...targetPoForReceiving,
       items: updatedPOItems,
-      status: isAllCompleted ? 'COMPLETED' : 'PARTIALLY_RECEIVED'
+      status: (closePoOnSave || isAllCompleted) ? 'COMPLETED' : 'PARTIALLY_RECEIVED'
     };
 
     onSaveGRN(newGRN, updatedPO);
     setTargetPoForReceiving(null);
-    alert(`Penerimaan barang ${grnNumber} berhasil disimpan dengan bukti nota fisik! Data otomatis dapat ditarik di modul Petty Cash & Settlement.`);
+    setStatusBanner({
+      type: 'success',
+      text: `Penerimaan barang ${grnNumber} berhasil disimpan (${updatedPO.status === 'COMPLETED' ? 'PO Selesai & Ditutup' : 'Pengiriman Parsial'}). Data otomatis siap ditarik di modul Petty Cash & Settlement.`
+    });
   };
 
   // POs waiting for delivery or partially delivered
@@ -622,6 +684,28 @@ export const GoodsReceivingView: React.FC<GoodsReceivingViewProps> = ({
               Sesuai regulasi operasional GMCC, hanya staf <b>Purchasing</b> yang berwenang melakukan penerimaan fisik barang, audit harga nota supplier, dan validasi reject. Akun dengan peran lain hanya memiliki akses view & cetak bukti GRN.
             </p>
           </div>
+        </div>
+      )}
+
+      {statusBanner && (
+        <div className={`p-3.5 rounded-xl border text-xs flex items-center justify-between gap-3 ${
+          statusBanner.type === 'success'
+            ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-200'
+            : 'bg-rose-500/10 border-rose-500/30 text-rose-200'
+        }`}>
+          <div className="flex items-center gap-2">
+            {statusBanner.type === 'success'
+              ? <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+              : <AlertCircle className="w-4 h-4 text-rose-400 shrink-0" />}
+            <span>{statusBanner.text}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setStatusBanner(null)}
+            className="p-1 rounded hover:bg-slate-800/80 text-slate-400 hover:text-white"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
         </div>
       )}
 
@@ -662,12 +746,19 @@ export const GoodsReceivingView: React.FC<GoodsReceivingViewProps> = ({
               ) : (
                 openPOs.map((po) => {
                   const totalItems = po.items.length;
-                  const receivedItems = po.items.filter(i => i.quantityReceived >= i.quantityOrdered).length;
+                  const receivedItems = po.items.filter(i => toSafeNumber(i.quantityReceived) >= toSafeNumber(i.quantityOrdered)).length;
+                  const existingPoGrns = grns.filter(g => g.poId === po.id || g.poNumber === po.poNumber);
+                  const hasPriorGrn = existingPoGrns.length > 0 || po.status === 'PARTIALLY_RECEIVED';
                   
                   return (
                     <tr key={po.id} className="hover:bg-slate-800/40">
                       <td className="px-4 py-3 font-mono font-bold text-cyan-400">
-                        {po.poNumber}
+                        <div>{po.poNumber}</div>
+                        {existingPoGrns.length > 0 && (
+                          <div className="text-[10px] font-sans font-semibold text-emerald-400 mt-0.5">
+                            Sudah ada {existingPoGrns.length} GRN ({existingPoGrns[0].grnNumber})
+                          </div>
+                        )}
                       </td>
                       <td className="px-4 py-3 font-semibold text-white">
                         {po.vendorName}
@@ -687,18 +778,31 @@ export const GoodsReceivingView: React.FC<GoodsReceivingViewProps> = ({
                         </span>
                       </td>
                       <td className="px-4 py-3 text-right">
-                        <button
-                          onClick={() => openReceivingForPo(po)}
-                          disabled={!canReceiveGoods}
-                          className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all shadow-sm ${
-                            canReceiveGoods
-                              ? 'bg-emerald-600 hover:bg-emerald-500 text-white shadow-emerald-600/20'
-                              : 'bg-slate-800 text-slate-500 cursor-not-allowed border border-slate-700'
-                          }`}
-                          title={canReceiveGoods ? 'Buka formulir audit fisik & nota' : 'Hanya staf Purchasing yang dapat menerima barang'}
-                        >
-                          Terima Barang (Purchasing)
-                        </button>
+                        <div className="flex items-center justify-end gap-2 flex-wrap">
+                          {hasPriorGrn && canClosePartialPo && onUpdatePO && (
+                            <button
+                              type="button"
+                              onClick={() => handleClosePartialPo(po)}
+                              className="px-3 py-1.5 rounded-lg text-xs font-bold bg-cyan-600/20 hover:bg-cyan-600/35 text-cyan-300 border border-cyan-500/40 transition-all inline-flex items-center gap-1.5"
+                              title="Tandai PO ini selesai (COMPLETED) jika tidak ada pengiriman susulan lagi"
+                            >
+                              <CheckCircle2 className="w-3.5 h-3.5" />
+                              <span>Tutup PO (Selesai)</span>
+                            </button>
+                          )}
+                          <button
+                            onClick={() => openReceivingForPo(po)}
+                            disabled={!canReceiveGoods}
+                            className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all shadow-sm ${
+                              canReceiveGoods
+                                ? 'bg-emerald-600 hover:bg-emerald-500 text-white shadow-emerald-600/20'
+                                : 'bg-slate-800 text-slate-500 cursor-not-allowed border border-slate-700'
+                            }`}
+                            title={canReceiveGoods ? 'Buka formulir audit fisik & nota' : 'Hanya staf Purchasing yang dapat menerima barang'}
+                          >
+                            {hasPriorGrn ? 'Terima Sisa Kiriman' : 'Terima Barang (Purchasing)'}
+                          </button>
+                        </div>
                       </td>
                     </tr>
                   );
@@ -773,7 +877,10 @@ export const GoodsReceivingView: React.FC<GoodsReceivingViewProps> = ({
                     {/* Bukti Nota Fisik Button */}
                     <td className="px-4 py-3 text-center">
                       <button
-                        onClick={() => setSelectedReceiptProofModal(g)}
+                        onClick={() => {
+                          setProofPreviewActiveIndex(0);
+                          setSelectedReceiptProofModal(g);
+                        }}
                         className="px-2.5 py-1 rounded-lg bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-400 border border-emerald-500/30 text-[10px] font-bold inline-flex items-center gap-1.5 transition-colors"
                         title="Klik untuk melihat bukti fisik nota / struk vendor"
                       >
@@ -929,7 +1036,7 @@ export const GoodsReceivingView: React.FC<GoodsReceivingViewProps> = ({
                     </thead>
                     <tbody className="divide-y divide-slate-800 text-slate-300">
                       {auditItems.map((it, idx) => (
-                        <tr key={it.itemId}>
+                        <tr key={it.poItemId || `${it.itemId}-${idx}`}>
                           <td className="px-3 py-2">
                             <span className="font-bold text-white block">{it.itemName}</span>
                             {it.specification && (
@@ -1484,6 +1591,59 @@ export const GoodsReceivingView: React.FC<GoodsReceivingViewProps> = ({
                 </div>
               </div>
 
+              {/* Status Penyelesaian PO setelah GRN ini */}
+              <div className="p-3.5 rounded-xl bg-slate-950/90 border border-slate-800 space-y-2">
+                <div className="text-[11px] font-bold text-slate-200 uppercase tracking-wider">
+                  Status Penyelesaian PO Setelah Penerimaan Ini
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <label
+                    onClick={() => setClosePoOnSave(true)}
+                    className={`p-2.5 rounded-lg border cursor-pointer transition-all flex items-start gap-2.5 ${
+                      closePoOnSave
+                        ? 'bg-emerald-950/40 border-emerald-500/60 ring-1 ring-emerald-500/30'
+                        : 'bg-slate-900 border-slate-800 hover:border-slate-700'
+                    }`}
+                  >
+                    <input
+                      type="radio"
+                      name="closePoMode"
+                      checked={closePoOnSave}
+                      onChange={() => setClosePoOnSave(true)}
+                      className="mt-0.5 text-emerald-500 focus:ring-emerald-400"
+                    />
+                    <div>
+                      <div className="text-xs font-bold text-white">Penerimaan Final (Tutup PO Selesai)</div>
+                      <p className="text-[10.5px] text-slate-400 mt-0.5 leading-snug">
+                        PO langsung berstatus <b>COMPLETED</b> meskipun qty realisasi lebih kecil dari estimasi PO (tidak menyangkut di daftar tunggu).
+                      </p>
+                    </div>
+                  </label>
+                  <label
+                    onClick={() => setClosePoOnSave(false)}
+                    className={`p-2.5 rounded-lg border cursor-pointer transition-all flex items-start gap-2.5 ${
+                      !closePoOnSave
+                        ? 'bg-amber-950/40 border-amber-500/60 ring-1 ring-amber-500/30'
+                        : 'bg-slate-900 border-slate-800 hover:border-slate-700'
+                    }`}
+                  >
+                    <input
+                      type="radio"
+                      name="closePoMode"
+                      checked={!closePoOnSave}
+                      onChange={() => setClosePoOnSave(false)}
+                      className="mt-0.5 text-amber-500 focus:ring-amber-400"
+                    />
+                    <div>
+                      <div className="text-xs font-bold text-white">Pengiriman Parsial (Ada Sisa Kiriman)</div>
+                      <p className="text-[10.5px] text-slate-400 mt-0.5 leading-snug">
+                        Pilih opsi ini hanya jika vendor masih akan mengirim sisa barang pada surat jalan berikutnya.
+                      </p>
+                    </div>
+                  </label>
+                </div>
+              </div>
+
               </div>
 
               {/* Validation Error / Missing Nota Requirement Strip */}
@@ -1549,6 +1709,8 @@ export const GoodsReceivingView: React.FC<GoodsReceivingViewProps> = ({
           grn={selectedGrnForModal}
           users={users}
           vendors={vendors}
+          pos={pos}
+          prs={prs}
           onClose={() => setSelectedGrnForModal(null)}
         />
       )}

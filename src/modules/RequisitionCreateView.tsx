@@ -13,7 +13,8 @@ import {
   OutletDestination,
   filterItemsByCoa,
   getItemLinkedCoas,
-  MAX_PR_LIMIT
+  MAX_PR_LIMIT,
+  toSafeNumber
 } from '../types/procurement';
 import {
   previewNextDocumentNumber,
@@ -61,8 +62,8 @@ export const RequisitionCreateView: React.FC<RequisitionCreateViewProps> = ({
   onSavePR,
   onNavigateToList
 }) => {
-  const formatRupiah = (val?: number) => {
-    const num = typeof val === 'number' && !isNaN(val) ? val : 0;
+  const formatRupiah = (val?: number | string) => {
+    const num = toSafeNumber(val);
     return new Intl.NumberFormat('id-ID', {
       style: 'currency',
       currency: 'IDR',
@@ -213,15 +214,18 @@ export const RequisitionCreateView: React.FC<RequisitionCreateViewProps> = ({
   const handleUpdateItemLine = (id: string, field: keyof PRItemLine, value: any) => {
     setItemLines(prev => prev.map(line => {
       if (line.id === id) {
-        const updated = { ...line, [field]: value };
+        const isNumericField = field === 'quantityRequested' || field === 'estimatedPrice';
+        const normalizedVal = isNumericField ? Math.max(0, toSafeNumber(value)) : value;
+        const updated = { ...line, [field]: normalizedVal };
         if (field === 'itemId') {
           const itemMaster = items.find(i => i.id === value);
           if (itemMaster) {
+            const masterPrice = toSafeNumber(itemMaster.lastPurchasePrice);
             updated.itemName = itemMaster.name;
             updated.unit = itemMaster.unit;
             updated.specification = itemMaster.specification || '';
-            updated.estimatedPrice = itemMaster.lastPurchasePrice;
-            updated.totalEstimated = updated.quantityRequested * itemMaster.lastPurchasePrice;
+            updated.estimatedPrice = masterPrice;
+            updated.totalEstimated = toSafeNumber(updated.quantityRequested) * masterPrice;
           }
         }
         if (field === 'coaName') {
@@ -231,10 +235,12 @@ export const RequisitionCreateView: React.FC<RequisitionCreateViewProps> = ({
             updated.coaId = coaMatch.id;
           }
         }
-        if (field === 'quantityRequested' || field === 'estimatedPrice') {
-          const qty = field === 'quantityRequested' ? Number(value) : line.quantityRequested;
-          const price = field === 'estimatedPrice' ? Number(value) : line.estimatedPrice;
-          updated.totalEstimated = (qty || 0) * (price || 0);
+        if (isNumericField) {
+          const qty = field === 'quantityRequested' ? Math.max(0, toSafeNumber(value)) : toSafeNumber(line.quantityRequested);
+          const price = field === 'estimatedPrice' ? Math.max(0, toSafeNumber(value)) : toSafeNumber(line.estimatedPrice);
+          updated.quantityRequested = qty;
+          updated.estimatedPrice = price;
+          updated.totalEstimated = qty * price;
         }
         return updated;
       }
@@ -293,7 +299,17 @@ export const RequisitionCreateView: React.FC<RequisitionCreateViewProps> = ({
       suggestedVendorId: selectedVendorObj?.id,
       suggestedVendorName: selectedVendorObj?.name,
       purpose,
-      items: itemLines.map(l => ({ ...l, outletDestination: (isBppCoa || isEventCoaSelected) ? outletDestination : undefined })),
+      items: itemLines.map(l => {
+        const qty = toSafeNumber(l.quantityRequested);
+        const unitPrice = toSafeNumber(l.estimatedPrice);
+        return {
+          ...l,
+          quantityRequested: qty,
+          estimatedPrice: unitPrice,
+          totalEstimated: qty * unitPrice,
+          outletDestination: (isBppCoa || isEventCoaSelected) ? outletDestination : undefined
+        };
+      }),
       subtotalEstimated,
       urgency,
       status: 'WAITING_PURCHASING',

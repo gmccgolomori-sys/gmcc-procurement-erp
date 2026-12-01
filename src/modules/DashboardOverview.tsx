@@ -7,7 +7,8 @@ import {
   UserAccount,
   AuditLog,
   PettyCashSettlementPeriod,
-  isFinanceDeptHead
+  isFinanceDeptHead,
+  toSafeNumber
 } from '../types/procurement';
 import { 
   FileText, 
@@ -51,8 +52,8 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
   auditLogs,
   onNavigate
 }) => {
-  const formatRupiah = (val?: number) => {
-    const num = typeof val === 'number' && !isNaN(val) ? val : 0;
+  const formatRupiah = (val?: number | string) => {
+    const num = toSafeNumber(val);
     return new Intl.NumberFormat('id-ID', {
       style: 'currency',
       currency: 'IDR',

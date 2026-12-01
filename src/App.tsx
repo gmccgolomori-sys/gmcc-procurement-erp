@@ -1799,11 +1799,13 @@ export default function App() {
             <GoodsReceivingView
               grns={grns}
               pos={pos}
+              prs={prs}
               vendors={vendors}
               users={users}
               currentUser={currentUser}
               onSaveGRN={handleSaveGRN}
               onUpdateGRN={handleUpdateGRN}
+              onUpdatePO={handleUpdatePO}
             />
           )}
 

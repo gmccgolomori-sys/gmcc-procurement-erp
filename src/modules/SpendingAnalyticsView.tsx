@@ -9,7 +9,9 @@ import {
   UserAccount,
   Department,
   GoodsReceiptItem,
-  POItemLine
+  POItemLine,
+  toSafeNumber,
+  resolveLineUnitPrice
 } from '../types/procurement';
 import { GMCC_LOGO_DARK } from '../data/gmccLogo';
 import { 
@@ -250,10 +252,14 @@ export const SpendingAnalyticsView: React.FC<SpendingAnalyticsViewProps> = ({
         const poRef = pos.find(p => p.id === grn.poId || p.poNumber === grn.poNumber);
 
         (grn.items || []).forEach((item, itemIdx) => {
-          const qty = Number(item.qtyReceived) || 0;
+          const qty = toSafeNumber(item.qtyReceived);
           if (qty <= 0) return;
-          const uPrice = Number(item.unitPriceNota) || Number(item.unitPricePO) || 0;
-          const tPrice = Number(item.totalPriceNota) || (qty * uPrice);
+          const uPrice = resolveLineUnitPrice(
+            toSafeNumber(item.unitPriceNota) > 0 ? item.unitPriceNota : item.unitPricePO,
+            item.totalPriceNota,
+            qty
+          );
+          const tPrice = toSafeNumber(item.totalPriceNota) || (qty * uPrice);
           const coa = item.coaName || grn.coaName || poRef?.coaName || 'BPP';
           const cc = item.costCenterName || grn.costCenterName || poRef?.costCenterName || 'F&B Culinary';
           const dept = poRef?.department || cc;
@@ -289,10 +295,10 @@ export const SpendingAnalyticsView: React.FC<SpendingAnalyticsViewProps> = ({
         const iso = toStandardIso(po.orderDate) || '2026-10-15';
 
         (po.items || []).forEach((item, itemIdx) => {
-          const qty = Number(item.quantityOrdered) || 0;
+          const qty = toSafeNumber(item.quantityOrdered);
           if (qty <= 0) return;
-          const uPrice = Number(item.unitPrice) || 0;
-          const tPrice = Number(item.totalPrice) || (qty * uPrice);
+          const uPrice = resolveLineUnitPrice(item.unitPrice, item.totalPrice, qty);
+          const tPrice = toSafeNumber(item.totalPrice) || (qty * uPrice);
           const coa = item.coaName || po.coaName || 'BPP';
           const cc = item.costCenterName || po.costCenterName || 'F&B Culinary';
           const dept = po.department || cc;

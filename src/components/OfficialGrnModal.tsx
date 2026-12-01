@@ -1,5 +1,14 @@
 import React, { useState, useEffect } from 'react';
-import { GoodsReceipt, UserAccount, Vendor, resolveVendorContact } from '../types/procurement';
+import {
+  GoodsReceipt,
+  PurchaseOrder,
+  PurchaseRequisition,
+  UserAccount,
+  Vendor,
+  resolveVendorContact,
+  toSafeNumber,
+  resolveLineUnitPrice
+} from '../types/procurement';
 import { generateReceiptSvg } from '../data/pettyCashMock';
 import { OFFICIAL_GMCC_ADDRESS, SAMPLE_SIGNATURES } from '../data/procurementMock';
 import { GMCC_LOGO_DARK } from '../data/gmccLogo';
@@ -12,6 +21,8 @@ interface OfficialGrnModalProps {
   onClose: () => void;
   users?: UserAccount[];
   vendors?: Vendor[];
+  pos?: PurchaseOrder[];
+  prs?: PurchaseRequisition[];
 }
 
 const escapeHtml = (value?: string | number | null): string => {
@@ -24,15 +35,22 @@ const escapeHtml = (value?: string | number | null): string => {
     .replace(/'/g, '&#39;');
 };
 
-export const OfficialGrnModal: React.FC<OfficialGrnModalProps> = ({ grn, onClose, users = [], vendors = [] }) => {
+export const OfficialGrnModal: React.FC<OfficialGrnModalProps> = ({
+  grn,
+  onClose,
+  users = [],
+  vendors = [],
+  pos = [],
+  prs = []
+}) => {
   const [includeReceiptProof, setIncludeReceiptProof] = useState(true);
 
   const vendorInfo = resolveVendorContact(vendors, {
     vendorName: grn.vendorName
   });
 
-  const formatRupiah = (val?: number) => {
-    const num = typeof val === 'number' && !isNaN(val) ? val : 0;
+  const formatRupiah = (val?: number | string) => {
+    const num = toSafeNumber(val);
     return new Intl.NumberFormat('id-ID', {
       style: 'currency',
       currency: 'IDR',
@@ -43,34 +61,90 @@ export const OfficialGrnModal: React.FC<OfficialGrnModalProps> = ({ grn, onClose
   const cleanReceiptDate = sanitizeDateString(grn.receiptDate) || '-';
   const cleanDueDate = sanitizeDateString(grn.dueDate) || '-';
 
+  const auditedTotal = toSafeNumber(grn.totalInvoiceAudited);
+  const isPph23Added = grn.taxPPh23Method === 'DITAMBAHKAN';
   const pph23Amount = grn.taxPPh23Applicable
-    ? grn.taxPPh23Amount || Math.round((grn.totalInvoiceAudited || 0) * 0.02)
+    ? toSafeNumber(grn.taxPPh23Amount) || Math.round(auditedTotal * 0.02)
     : 0;
   const netPayable =
     grn.netPaymentAmount !== undefined && grn.netPaymentAmount !== null
-      ? grn.netPaymentAmount
+      ? toSafeNumber(grn.netPaymentAmount)
       : grn.taxPPh23Applicable
-        ? (grn.totalInvoiceAudited || 0) - pph23Amount
-        : grn.totalInvoiceAudited || 0;
+        ? isPph23Added
+          ? auditedTotal + pph23Amount
+          : auditedTotal - pph23Amount
+        : auditedTotal;
 
   const paymentStatusLabel =
     grn.paymentStatus === 'UNPAID_AP'
       ? `AP Tempo (Due: ${cleanDueDate})`
       : 'Lunas (Kas Kecil)';
 
-  // Resolve digital signatures using the same specimen lookup as OfficialPoModal
+  // Resolve linked PO & PR so the Requestor signature ALWAYS matches the real PR/PO creator
+  const linkedPo = pos.find(
+    (p) => (grn.poId && p.id === grn.poId) || (grn.poNumber && p.poNumber === grn.poNumber)
+  );
+  const linkedPr = prs.find(
+    (pr) =>
+      (linkedPo?.prId && pr.id === linkedPo.prId) ||
+      (linkedPo?.prNumber && pr.prNumber === linkedPo.prNumber)
+  );
+
+  // Resolve digital signatures using authentic User Management profiles
   const receiverName = grn.receivedBy || 'Petugas Receiving GMCC';
-  const receiverSig = getSpecimenSignature(
-    users,
-    { name: receiverName, role: 'PURCHASING' },
-    SAMPLE_SIGNATURES.PURCHASING
+  const receiverBaseName = receiverName.split('(')[0].trim();
+  const receiverUser = users.find(
+    (u) => u.name.trim().toLowerCase() === receiverBaseName.toLowerCase()
   );
-  const requestorName = 'Departemen Pemohon (User Requestor)';
-  const requestorSig = getSpecimenSignature(
-    users,
-    { role: 'CHEF' },
-    SAMPLE_SIGNATURES.CHEF
+  const receiverSig =
+    receiverUser?.signatureUrl ||
+    getSpecimenSignature(
+      users,
+      { name: receiverBaseName, role: 'PURCHASING' },
+      SAMPLE_SIGNATURES.PURCHASING
+    );
+
+  const resolvedRequestorName = (
+    grn.requesterName ||
+    linkedPo?.signatures?.requestor?.name ||
+    linkedPr?.requesterName ||
+    ''
+  ).trim();
+  const resolvedRequestorId = grn.requesterId || linkedPr?.requesterId;
+  const matchedRequestorUser = users.find(
+    (u) =>
+      (resolvedRequestorId && u.id === resolvedRequestorId) ||
+      (resolvedRequestorName &&
+        u.name.trim().toLowerCase() === resolvedRequestorName.toLowerCase()) ||
+      (resolvedRequestorName &&
+        (u.name.trim().toLowerCase().includes(resolvedRequestorName.toLowerCase()) ||
+          resolvedRequestorName.toLowerCase().includes(u.name.trim().toLowerCase())))
   );
+
+  const requestorName =
+    matchedRequestorUser?.name ||
+    resolvedRequestorName ||
+    'Pemohon Barang (Requestor Dept)';
+  const requestorDepartment =
+    grn.department || linkedPo?.department || linkedPr?.department || matchedRequestorUser?.department || '';
+  const requestorSubtitle = matchedRequestorUser?.jobTitle
+    ? `${matchedRequestorUser.jobTitle}${requestorDepartment ? ` • ${requestorDepartment}` : ''}`
+    : requestorDepartment
+      ? `Pemohon • ${requestorDepartment}`
+      : 'Otorisasi Penerimaan Barang';
+
+  const requestorSig =
+    matchedRequestorUser?.signatureUrl ||
+    linkedPo?.signatures?.requestor?.signatureUrl ||
+    getSpecimenSignature(
+      users,
+      {
+        id: matchedRequestorUser?.id || resolvedRequestorId,
+        name: requestorName,
+        role: matchedRequestorUser?.role
+      },
+      SAMPLE_SIGNATURES.CHEF
+    );
 
   // Resolve all physical receipt proofs safely via resolveReceiptImageSrc
   const buildFallbackSvg = () =>
@@ -130,8 +204,13 @@ export const OfficialGrnModal: React.FC<OfficialGrnModalProps> = ({ grn, onClose
 
     const itemsRowsHtml = grn.items
       .map((item, idx) => {
-        const unitPrice = item.unitPriceNota || item.unitPricePO || 0;
-        const lineTotal = unitPrice * (item.qtyReceived || 0);
+        const qtyRecv = toSafeNumber(item.qtyReceived);
+        const unitPrice = resolveLineUnitPrice(
+          toSafeNumber(item.unitPriceNota) > 0 ? item.unitPriceNota : item.unitPricePO,
+          item.totalPriceNota,
+          qtyRecv
+        );
+        const lineTotal = toSafeNumber(item.totalPriceNota) || unitPrice * qtyRecv;
         return `
           <tr style="border-bottom: 1px solid #cbd5e1; page-break-inside: avoid;">
             <td style="padding: 6px 6px; text-align: center; font-family: monospace; font-weight: bold; color: #475569; border-right: 1px solid #e2e8f0; width: 28px;">${idx + 1}</td>
@@ -141,9 +220,9 @@ export const OfficialGrnModal: React.FC<OfficialGrnModalProps> = ({ grn, onClose
               ${item.remarks ? `<div style="font-size: 8.5px; color: #64748b; margin-top: 1px; font-style: italic;">Catatan: ${escapeHtml(item.remarks)}</div>` : ''}
             </td>
             <td style="padding: 6px 6px; text-align: center; color: #334155; font-weight: 600; border-right: 1px solid #e2e8f0; width: 48px;">${escapeHtml(item.unit)}</td>
-            <td style="padding: 6px 5px; text-align: center; font-family: monospace; color: #475569; border-right: 1px solid #e2e8f0; width: 38px;">${item.qtyOrdered}</td>
-            <td style="padding: 6px 5px; text-align: center; font-family: monospace; font-weight: 800; color: #047857; border-right: 1px solid #e2e8f0; width: 42px;">${item.qtyReceived}</td>
-            <td style="padding: 6px 5px; text-align: center; font-family: monospace; font-weight: 700; color: ${item.qtyRejected > 0 ? '#be123c' : '#64748b'}; border-right: 1px solid #e2e8f0; width: 38px;">${item.qtyRejected}</td>
+            <td style="padding: 6px 5px; text-align: center; font-family: monospace; color: #475569; border-right: 1px solid #e2e8f0; width: 38px;">${toSafeNumber(item.qtyOrdered)}</td>
+            <td style="padding: 6px 5px; text-align: center; font-family: monospace; font-weight: 800; color: #047857; border-right: 1px solid #e2e8f0; width: 42px;">${qtyRecv}</td>
+            <td style="padding: 6px 5px; text-align: center; font-family: monospace; font-weight: 700; color: ${toSafeNumber(item.qtyRejected) > 0 ? '#be123c' : '#64748b'}; border-right: 1px solid #e2e8f0; width: 38px;">${toSafeNumber(item.qtyRejected)}</td>
             <td style="padding: 6px 6px; text-align: right; font-family: monospace; color: #334155; border-right: 1px solid #e2e8f0; width: 88px;">${formatRupiah(unitPrice)}</td>
             <td style="padding: 6px 6px; text-align: right; font-family: monospace; font-weight: 800; color: #0f172a; border-right: 1px solid #e2e8f0; width: 96px;">${formatRupiah(lineTotal)}</td>
             <td style="padding: 6px 6px; text-align: center; width: 72px;">
@@ -159,8 +238,8 @@ export const OfficialGrnModal: React.FC<OfficialGrnModalProps> = ({ grn, onClose
     const pph23RowHtml = grn.taxPPh23Applicable
       ? `
         <tr>
-          <td style="padding: 3px 8px; color: #b45309; font-weight: 600;">Potongan PPh 23 (2%):</td>
-          <td style="padding: 3px 8px; text-align: right; font-family: monospace; font-weight: bold; color: #b45309;">- ${formatRupiah(pph23Amount)}</td>
+          <td style="padding: 3px 8px; color: #b45309; font-weight: 600;">${isPph23Added ? 'Tambahan PPh 23 (+2%):' : 'Potongan PPh 23 (-2%):'}</td>
+          <td style="padding: 3px 8px; text-align: right; font-family: monospace; font-weight: bold; color: #b45309;">${isPph23Added ? '+' : '-'} ${formatRupiah(pph23Amount)}</td>
         </tr>
       `
       : '';
@@ -444,7 +523,7 @@ export const OfficialGrnModal: React.FC<OfficialGrnModalProps> = ({ grn, onClose
                       <div style="font-size: 9px; font-weight: 800; color: #0f172a;">
                         ${escapeHtml(requestorName)}
                       </div>
-                      <div style="font-size: 8px; color: #64748b;">Otorisasi Penerimaan Barang</div>
+                      <div style="font-size: 8px; color: #64748b;">${escapeHtml(requestorSubtitle)}</div>
                     </div>
                   </td>
                 </tr>
@@ -655,10 +734,15 @@ export const OfficialGrnModal: React.FC<OfficialGrnModalProps> = ({ grn, onClose
                 </thead>
                 <tbody className="divide-y divide-slate-200">
                   {grn.items.map((it, idx) => {
-                    const unitPrice = it.unitPriceNota || it.unitPricePO || 0;
-                    const lineTotal = unitPrice * (it.qtyReceived || 0);
+                    const qtyRecv = toSafeNumber(it.qtyReceived);
+                    const unitPrice = resolveLineUnitPrice(
+                      toSafeNumber(it.unitPriceNota) > 0 ? it.unitPriceNota : it.unitPricePO,
+                      it.totalPriceNota,
+                      qtyRecv
+                    );
+                    const lineTotal = toSafeNumber(it.totalPriceNota) || unitPrice * qtyRecv;
                     return (
-                      <tr key={idx} className="hover:bg-slate-50/70">
+                      <tr key={it.poItemId || `${it.itemId}-${idx}`} className="hover:bg-slate-50/70">
                         <td className="px-2 py-2 text-center font-mono text-slate-600 font-bold border-r border-slate-100">{idx + 1}</td>
                         <td className="px-2.5 py-2 border-r border-slate-100">
                           <div className="font-bold text-slate-900 text-[10.5px]">{it.itemName}</div>
@@ -672,10 +756,10 @@ export const OfficialGrnModal: React.FC<OfficialGrnModalProps> = ({ grn, onClose
                           )}
                         </td>
                         <td className="px-2 py-2 text-center text-slate-700 font-semibold border-r border-slate-100">{it.unit}</td>
-                        <td className="px-2 py-2 text-center font-mono text-slate-600 border-r border-slate-100">{it.qtyOrdered}</td>
-                        <td className="px-2 py-2 text-center font-mono font-bold text-emerald-700 border-r border-slate-100">{it.qtyReceived}</td>
-                        <td className={`px-2 py-2 text-center font-mono font-bold border-r border-slate-100 ${it.qtyRejected > 0 ? 'text-rose-700' : 'text-slate-400'}`}>
-                          {it.qtyRejected}
+                        <td className="px-2 py-2 text-center font-mono text-slate-600 border-r border-slate-100">{toSafeNumber(it.qtyOrdered)}</td>
+                        <td className="px-2 py-2 text-center font-mono font-bold text-emerald-700 border-r border-slate-100">{qtyRecv}</td>
+                        <td className={`px-2 py-2 text-center font-mono font-bold border-r border-slate-100 ${toSafeNumber(it.qtyRejected) > 0 ? 'text-rose-700' : 'text-slate-400'}`}>
+                          {toSafeNumber(it.qtyRejected)}
                         </td>
                         <td className="px-2.5 py-2 text-right font-mono text-slate-700 border-r border-slate-100">
                           {formatRupiah(unitPrice)}
@@ -726,8 +810,8 @@ export const OfficialGrnModal: React.FC<OfficialGrnModalProps> = ({ grn, onClose
               </div>
               {grn.taxPPh23Applicable && (
                 <div className="flex justify-between text-amber-700 border-b border-slate-300 pb-1">
-                  <span>Potongan PPh 23 (2%):</span>
-                  <span className="font-mono font-bold">- {formatRupiah(pph23Amount)}</span>
+                  <span>{isPph23Added ? 'Tambahan PPh 23 (+2%):' : 'Potongan PPh 23 (-2%):'}</span>
+                  <span className="font-mono font-bold">{isPph23Added ? '+' : '-'} {formatRupiah(pph23Amount)}</span>
                 </div>
               )}
               <div className="flex justify-between pt-1 font-black text-xs text-slate-900 border-t border-slate-200">
@@ -773,7 +857,7 @@ export const OfficialGrnModal: React.FC<OfficialGrnModalProps> = ({ grn, onClose
                 </div>
                 <div className="border-t border-slate-300 pt-1">
                   <div className="font-bold text-slate-900 truncate">{requestorName}</div>
-                  <div className="text-[8px] text-slate-500">Otorisasi Penerimaan Barang</div>
+                  <div className="text-[8px] text-slate-500 truncate">{requestorSubtitle}</div>
                 </div>
               </div>
             </div>

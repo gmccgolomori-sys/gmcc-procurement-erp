@@ -13,7 +13,9 @@ import {
   findFinanceDeptHeadUser,
   isPurchasingApprover,
   findPurchasingApproverUser,
-  resolveVendorContact
+  resolveVendorContact,
+  toSafeNumber,
+  resolveLineUnitPrice
 } from '../types/procurement';
 import { OFFICIAL_GMCC_ADDRESS, SAMPLE_SIGNATURES } from '../data/procurementMock';
 import { allocateDocumentNumber } from '../utils/documentNumbering';
@@ -60,8 +62,8 @@ export const ApprovalCenterView: React.FC<ApprovalCenterViewProps> = ({
   const [prForRejection, setPrForRejection] = useState<PurchaseRequisition | null>(null);
   const [rejectionReasonInput, setRejectionReasonInput] = useState('');
 
-  const formatRupiah = (val?: number) => {
-    const num = typeof val === 'number' && !isNaN(val) ? val : 0;
+  const formatRupiah = (val?: number | string) => {
+    const num = toSafeNumber(val);
     return new Intl.NumberFormat('id-ID', {
       style: 'currency',
       currency: 'IDR',
@@ -179,6 +181,9 @@ export const ApprovalCenterView: React.FC<ApprovalCenterViewProps> = ({
         const initialOutlet: OutletDestination | undefined = isItemBpp
           ? (it.outletDestination === 'MICE' ? 'MICE' : 'NUKA')
           : (isItemEvent ? (it.outletDestination || 'NONE') : undefined);
+        const qtyOrdered = toSafeNumber(it.quantityRequested);
+        const unitPrice = resolveLineUnitPrice(it.estimatedPrice, it.totalEstimated, qtyOrdered);
+        const totalPrice = toSafeNumber(it.totalEstimated) || qtyOrdered * unitPrice;
 
         return {
           id: `poi-${Date.now()}-${idx}`,
@@ -186,9 +191,9 @@ export const ApprovalCenterView: React.FC<ApprovalCenterViewProps> = ({
           itemName: it.itemName,
           specification: it.specification,
           unit: it.unit,
-          quantityOrdered: it.quantityRequested,
-          unitPrice: it.estimatedPrice,
-          totalPrice: it.totalEstimated,
+          quantityOrdered: qtyOrdered,
+          unitPrice,
+          totalPrice,
           quantityReceived: 0,
           outletDestination: initialOutlet,
           coaName: itemCoa,
@@ -197,7 +202,7 @@ export const ApprovalCenterView: React.FC<ApprovalCenterViewProps> = ({
         };
       });
 
-      const subtotal = pr.subtotalEstimated;
+      const subtotal = toSafeNumber(pr.subtotalEstimated) || poItems.reduce((sum, it) => sum + it.totalPrice, 0);
       const isTaxable = false;
       const taxRate = 0;
       const taxPpn = 0;

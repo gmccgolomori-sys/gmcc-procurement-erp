@@ -8,7 +8,9 @@ import {
   PettyCashBillingFile,
   findFinanceDeptHeadUser,
   isFinanceDeptHead,
-  resolveVendorContact
+  resolveVendorContact,
+  toSafeNumber,
+  resolveLineUnitPrice
 } from '../types/procurement';
 import { OFFICIAL_GMCC_ADDRESS, SAMPLE_SIGNATURES } from '../data/procurementMock';
 import { generateReceiptSvg } from '../data/pettyCashMock';
@@ -66,8 +68,8 @@ export const OfficialPoModal: React.FC<OfficialPoModalProps> = ({
 }) => {
   const [includeReceiptAppendix, setIncludeReceiptAppendix] = useState(true);
 
-  const formatRupiah = (val?: number) => {
-    const num = typeof val === 'number' && !isNaN(val) ? val : 0;
+  const formatRupiah = (val?: number | string) => {
+    const num = toSafeNumber(val);
     return new Intl.NumberFormat('id-ID', {
       style: 'currency',
       currency: 'IDR',
@@ -106,12 +108,16 @@ export const OfficialPoModal: React.FC<OfficialPoModalProps> = ({
     : storedFinName;
   const gmName = po.signatures.generalManager?.name || 'Ari Soplanit';
 
-  const reqSig = po.signatures.requestor?.signatureUrl || getSpecimenSignature(users, { name: reqName, role: 'CHEF' }, SAMPLE_SIGNATURES.CHEF);
-  const purSig = po.signatures.purchasingOfficer?.signatureUrl || getSpecimenSignature(users, { name: purName, role: 'PURCHASING' }, SAMPLE_SIGNATURES.PURCHASING);
+  const reqUser = users.find(u => u.name.trim().toLowerCase() === reqName.trim().toLowerCase());
+  const purUser = users.find(u => u.name.trim().toLowerCase() === purName.trim().toLowerCase());
+  const gmUser = users.find(u => u.name.trim().toLowerCase() === gmName.trim().toLowerCase());
+
+  const reqSig = reqUser?.signatureUrl || po.signatures.requestor?.signatureUrl || getSpecimenSignature(users, { name: reqName }, SAMPLE_SIGNATURES.CHEF);
+  const purSig = purUser?.signatureUrl || po.signatures.purchasingOfficer?.signatureUrl || getSpecimenSignature(users, { name: purName, role: 'PURCHASING' }, SAMPLE_SIGNATURES.PURCHASING);
   const finSig = isStoredFinInvalid
     ? (officialFinanceHead?.signatureUrl || getSpecimenSignature(users, { name: finName, role: 'FINANCE_DEPT_HEAD' }, SAMPLE_SIGNATURES.FINANCE))
-    : (po.signatures.financeManager?.signatureUrl || getSpecimenSignature(users, { name: finName, role: 'FINANCE_DEPT_HEAD' }, SAMPLE_SIGNATURES.FINANCE));
-  const gmSig = po.signatures.generalManager?.signatureUrl || getSpecimenSignature(users, { name: gmName, role: 'GM' }, SAMPLE_SIGNATURES.ARI_GM);
+    : (storedFinUser?.signatureUrl || po.signatures.financeManager?.signatureUrl || getSpecimenSignature(users, { name: finName, role: 'FINANCE_DEPT_HEAD' }, SAMPLE_SIGNATURES.FINANCE));
+  const gmSig = gmUser?.signatureUrl || po.signatures.generalManager?.signatureUrl || getSpecimenSignature(users, { name: gmName, role: 'GM' }, SAMPLE_SIGNATURES.ARI_GM);
 
   // Collect ALL linked receipts/notas for this PO from GRNs, Petty Cash Settlement, and Billing Files
   const linkedReceipts = useMemo<PoLinkedReceiptItem[]>(() => {
@@ -318,7 +324,11 @@ export const OfficialPoModal: React.FC<OfficialPoModalProps> = ({
     if (doc) {
       doc.open();
 
-      const itemsRowsHtml = po.items.map((item, idx) => `
+      const itemsRowsHtml = po.items.map((item, idx) => {
+        const qty = toSafeNumber(item.quantityOrdered);
+        const effectiveUnitPrice = resolveLineUnitPrice(item.unitPrice, item.totalPrice, qty);
+        const effectiveTotalPrice = toSafeNumber(item.totalPrice) || qty * effectiveUnitPrice;
+        return `
         <tr style="border-bottom: 1px solid #cbd5e1; page-break-inside: avoid;">
           <td style="padding: 6px 8px; text-align: center; font-family: monospace; font-weight: bold; color: #475569; border-right: 1px solid #e2e8f0; width: 32px;">${idx + 1}</td>
           <td style="padding: 6px 8px; border-right: 1px solid #e2e8f0;">
@@ -326,11 +336,12 @@ export const OfficialPoModal: React.FC<OfficialPoModalProps> = ({
             ${item.specification ? `<div style="font-size: 9px; color: #475569; margin-top: 2px; line-height: 1.25;">Spesifikasi: ${escapeHtml(item.specification)}</div>` : ''}
           </td>
           <td style="padding: 6px 8px; text-align: center; color: #334155; font-weight: 600; border-right: 1px solid #e2e8f0; width: 55px;">${escapeHtml(item.unit)}</td>
-          <td style="padding: 6px 8px; text-align: center; font-family: monospace; font-weight: 800; color: #0f172a; border-right: 1px solid #e2e8f0; width: 45px;">${item.quantityOrdered}</td>
-          <td style="padding: 6px 8px; text-align: right; font-family: monospace; color: #334155; border-right: 1px solid #e2e8f0; width: 95px;">${formatRupiah(item.unitPrice)}</td>
-          <td style="padding: 6px 8px; text-align: right; font-family: monospace; font-weight: 800; color: #0f172a; width: 110px;">${formatRupiah(item.totalPrice)}</td>
+          <td style="padding: 6px 8px; text-align: center; font-family: monospace; font-weight: 800; color: #0f172a; border-right: 1px solid #e2e8f0; width: 45px;">${qty}</td>
+          <td style="padding: 6px 8px; text-align: right; font-family: monospace; color: #334155; border-right: 1px solid #e2e8f0; width: 95px;">${formatRupiah(effectiveUnitPrice)}</td>
+          <td style="padding: 6px 8px; text-align: right; font-family: monospace; font-weight: 800; color: #0f172a; width: 110px;">${formatRupiah(effectiveTotalPrice)}</td>
         </tr>
-      `).join('');
+      `;
+      }).join('');
 
       const taxSectionHtml = po.taxPpn && po.taxPpn > 0 ? `
         <tr>
@@ -809,8 +820,12 @@ export const OfficialPoModal: React.FC<OfficialPoModalProps> = ({
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-200">
-                  {po.items.map((item, idx) => (
-                    <tr key={item.id} className="hover:bg-slate-50/70">
+                  {po.items.map((item, idx) => {
+                    const qty = toSafeNumber(item.quantityOrdered);
+                    const effectiveUnitPrice = resolveLineUnitPrice(item.unitPrice, item.totalPrice, qty);
+                    const effectiveTotalPrice = toSafeNumber(item.totalPrice) || qty * effectiveUnitPrice;
+                    return (
+                    <tr key={item.id || `${item.itemId}-${idx}`} className="hover:bg-slate-50/70">
                       <td className="px-2.5 py-2 text-center font-mono text-slate-600 font-bold border-r border-slate-100">{idx + 1}</td>
                       <td className="px-3 py-2 border-r border-slate-100">
                         <div className="font-bold text-slate-900 text-[10.5px]">{item.itemName}</div>
@@ -821,11 +836,12 @@ export const OfficialPoModal: React.FC<OfficialPoModalProps> = ({
                         )}
                       </td>
                       <td className="px-2.5 py-2 text-center text-slate-700 font-semibold border-r border-slate-100">{item.unit}</td>
-                      <td className="px-2.5 py-2 text-center font-mono font-bold text-slate-900 border-r border-slate-100">{item.quantityOrdered}</td>
-                      <td className="px-3 py-2 text-right font-mono text-slate-700 border-r border-slate-100">{formatRupiah(item.unitPrice)}</td>
-                      <td className="px-3 py-2 text-right font-mono font-black text-slate-900">{formatRupiah(item.totalPrice)}</td>
+                      <td className="px-2.5 py-2 text-center font-mono font-bold text-slate-900 border-r border-slate-100">{qty}</td>
+                      <td className="px-3 py-2 text-right font-mono text-slate-700 border-r border-slate-100">{formatRupiah(effectiveUnitPrice)}</td>
+                      <td className="px-3 py-2 text-right font-mono font-black text-slate-900">{formatRupiah(effectiveTotalPrice)}</td>
                     </tr>
-                  ))}
+                    );
+                  })}
                 </tbody>
               </table>
             </div>

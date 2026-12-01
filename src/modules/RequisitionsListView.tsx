@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { PurchaseRequisition, UserAccount, PRItemLine, Vendor, MasterItem, CostCenter, MAX_PR_LIMIT } from '../types/procurement';
+import { PurchaseRequisition, UserAccount, PRItemLine, Vendor, MasterItem, CostCenter, MAX_PR_LIMIT, toSafeNumber, resolveLineUnitPrice } from '../types/procurement';
 import { 
   FileText, 
   Search, 
@@ -55,8 +55,8 @@ export const RequisitionsListView: React.FC<RequisitionsListViewProps> = ({
   const [editCostCenterName, setEditCostCenterName] = useState('');
   const [editItems, setEditItems] = useState<PRItemLine[]>([]);
 
-  const formatRupiah = (val?: number) => {
-    const num = typeof val === 'number' && !isNaN(val) ? val : 0;
+  const formatRupiah = (val?: number | string) => {
+    const num = toSafeNumber(val);
     return new Intl.NumberFormat('id-ID', {
       style: 'currency',
       currency: 'IDR',
@@ -85,7 +85,10 @@ export const RequisitionsListView: React.FC<RequisitionsListViewProps> = ({
       p.purpose.toLowerCase().includes(searchTerm.toLowerCase()) ||
       p.requesterName.toLowerCase().includes(searchTerm.toLowerCase()) ||
       p.department.toLowerCase().includes(searchTerm.toLowerCase());
-    const matchesFilter = filterStatus === 'ALL' || p.status === filterStatus;
+    const matchesFilter =
+      filterStatus === 'ALL' ||
+      p.status === filterStatus ||
+      (filterStatus === 'WAITING_FINANCE' && p.status === 'WAITING_HOD');
     return matchesSearch && matchesFilter;
   });
 
@@ -103,11 +106,15 @@ export const RequisitionsListView: React.FC<RequisitionsListViewProps> = ({
 
   const handleEditItemChange = (idx: number, field: keyof PRItemLine, value: any) => {
     const updated = [...editItems];
-    const item = { ...updated[idx], [field]: value };
+    const isNumericField = field === 'quantityRequested' || field === 'estimatedPrice';
+    const normalizedVal = isNumericField ? Math.max(0, toSafeNumber(value)) : value;
+    const item = { ...updated[idx], [field]: normalizedVal };
     
-    if (field === 'quantityRequested' || field === 'estimatedPrice') {
-      const qty = field === 'quantityRequested' ? Number(value) || 0 : item.quantityRequested;
-      const price = field === 'estimatedPrice' ? Number(value) || 0 : item.estimatedPrice;
+    if (isNumericField) {
+      const qty = field === 'quantityRequested' ? Math.max(0, toSafeNumber(value)) : toSafeNumber(item.quantityRequested);
+      const price = field === 'estimatedPrice' ? Math.max(0, toSafeNumber(value)) : toSafeNumber(item.estimatedPrice);
+      item.quantityRequested = qty;
+      item.estimatedPrice = price;
       item.totalEstimated = qty * price;
     }
     
@@ -167,7 +174,16 @@ export const RequisitionsListView: React.FC<RequisitionsListViewProps> = ({
       suggestedVendorName: selectedVendor?.name || prToEdit.suggestedVendorName,
       costCenterCode: editCostCenterCode || prToEdit.costCenterCode,
       costCenterName: editCostCenterName || prToEdit.costCenterName,
-      items: editItems,
+      items: editItems.map(it => {
+        const qty = toSafeNumber(it.quantityRequested);
+        const price = resolveLineUnitPrice(it.estimatedPrice, it.totalEstimated, qty);
+        return {
+          ...it,
+          quantityRequested: qty,
+          estimatedPrice: price,
+          totalEstimated: qty * price
+        };
+      }),
       subtotalEstimated: subtotal,
       status: nextStatus,
       rejectionReason: isRevisingRejected ? undefined : prToEdit.rejectionReason,
@@ -254,7 +270,7 @@ export const RequisitionsListView: React.FC<RequisitionsListViewProps> = ({
         >
           <option value="ALL">Semua Status</option>
           <option value="WAITING_PURCHASING">Menunggu Purchasing</option>
-          <option value="WAITING_HOD">Menunggu HOD / Finance</option>
+          <option value="WAITING_FINANCE">Menunggu Finance Dept Head</option>
           <option value="WAITING_GM">Menunggu General Manager</option>
           <option value="PO_CREATED">PO Telah Diterbitkan</option>
           <option value="REJECTED">Ditolak (Perlu Revisi / Hapus)</option>
@@ -326,7 +342,7 @@ export const RequisitionsListView: React.FC<RequisitionsListViewProps> = ({
                               COA: {pr.coaName}
                             </span>
                           )}
-                          {pr.outletDestination && (
+                          {(pr.outletDestination === 'NUKA' || pr.outletDestination === 'MICE') && (
                             <span className={`inline-block px-1.5 py-0.5 rounded text-[9px] font-bold border ${
                               pr.outletDestination === 'NUKA' 
                                 ? 'bg-amber-500/20 text-amber-300 border-amber-500/40' 
@@ -446,7 +462,7 @@ export const RequisitionsListView: React.FC<RequisitionsListViewProps> = ({
             <div className="p-3.5 rounded-xl bg-slate-800/60 border border-slate-700/60 text-xs space-y-1.5">
               <div><span className="text-slate-400 font-semibold">Tujuan Pengadaan: </span><span className="text-white font-medium">{selectedPrForDetail.purpose}</span></div>
               <div><span className="text-slate-400 font-semibold">Cost Center &amp; COA: </span><span className="font-mono text-cyan-300">{selectedPrForDetail.costCenterName || selectedPrForDetail.costCenterCode}</span> {selectedPrForDetail.coaName && <span className="text-emerald-300 font-bold">• COA: {selectedPrForDetail.coaName}</span>}</div>
-              {selectedPrForDetail.outletDestination && (
+              {(selectedPrForDetail.outletDestination === 'NUKA' || selectedPrForDetail.outletDestination === 'MICE') && (
                 <div><span className="text-slate-400 font-semibold">Alokasi Outlet F&amp;B: </span><span className="font-bold text-amber-300">{selectedPrForDetail.outletDestination === 'NUKA' ? '🏖️ NUKA BEACH CLUB' : '🏛️ MICE BANQUET'} (Daily Food Flash)</span></div>
               )}
               {selectedPrForDetail.suggestedVendorName && (

@@ -476,7 +476,34 @@ export interface PurchaseOrder {
   };
 }
 
+export const toSafeNumber = (val?: number | string | null): number => {
+  if (typeof val === 'number') return Number.isFinite(val) ? val : 0;
+  if (typeof val === 'string') {
+    const cleaned = val.trim();
+    if (!cleaned) return 0;
+    const parsed = Number(cleaned);
+    return Number.isFinite(parsed) ? parsed : 0;
+  }
+  return 0;
+};
+
+export const resolveLineUnitPrice = (
+  unitPrice?: number | string | null,
+  totalPrice?: number | string | null,
+  qty?: number | string | null
+): number => {
+  const parsedUnit = toSafeNumber(unitPrice);
+  if (parsedUnit > 0) return parsedUnit;
+  const parsedTotal = toSafeNumber(totalPrice);
+  const parsedQty = toSafeNumber(qty);
+  if (parsedTotal > 0 && parsedQty > 0) {
+    return Math.round(parsedTotal / parsedQty);
+  }
+  return 0;
+};
+
 export interface GoodsReceiptItem {
+  poItemId?: string;
   itemId: string;
   itemName: string;
   specification?: string;
@@ -524,6 +551,9 @@ export interface GoodsReceipt {
   deliveryOrderNumber: string; // Nomor Surat Jalan / Nota Vendor
   receiptDate: string;
   receivedBy: string;
+  requesterId?: string;
+  requesterName?: string;
+  department?: string;
   vendorName: string;
   totalInvoiceAudited: number;
   items: GoodsReceiptItem[];

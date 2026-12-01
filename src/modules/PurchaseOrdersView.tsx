@@ -6,7 +6,8 @@ import {
   GoodsReceipt,
   PettyCashSettlementPeriod,
   PettyCashBillingFile,
-  resolveVendorContact
+  resolveVendorContact,
+  toSafeNumber
 } from '../types/procurement';
 import { OfficialPoModal } from '../components/OfficialPoModal';
 import { 
@@ -50,16 +51,15 @@ export const PurchaseOrdersView: React.FC<PurchaseOrdersViewProps> = ({
   // USER REQUEST: Tambahkan filter sortir bulan dengan default MTD (Month to Date)
   const [periodMode, setPeriodMode] = useState<'MTD' | 'ALL'>('MTD');
   const [selectedMonth, setSelectedMonth] = useState<string>(() => {
-    // Cari bulan dari data PO yang ada, atau default ke 2026-10 / bulan sekarang
     if (pos.length > 0 && pos[0].orderDate) {
       return pos[0].orderDate.substring(0, 7);
     }
-    return '2026-10';
+    return new Date().toISOString().substring(0, 7);
   });
   const [sortOrder, setSortOrder] = useState<'DESC' | 'ASC'>('DESC');
 
-  const formatRupiah = (val?: number) => {
-    const num = typeof val === 'number' && !isNaN(val) ? val : 0;
+  const formatRupiah = (val?: number | string) => {
+    const num = toSafeNumber(val);
     return new Intl.NumberFormat('id-ID', {
       style: 'currency',
       currency: 'IDR',
@@ -70,9 +70,11 @@ export const PurchaseOrdersView: React.FC<PurchaseOrdersViewProps> = ({
   // 12 Bulan lengkap untuk opsi pemilihan MTD
   const availableMonths = useMemo(() => {
     const set = new Set<string>();
+    const currentYear = new Date().getFullYear();
     for (let i = 1; i <= 12; i++) {
       const mStr = i.toString().padStart(2, '0');
-      set.add(`2026-${mStr}`);
+      set.add(`${currentYear}-${mStr}`);
+      if (currentYear !== 2026) set.add(`2026-${mStr}`);
     }
     pos.forEach(p => {
       if (p.orderDate && p.orderDate.length >= 7) {
