@@ -41,7 +41,7 @@ import {
   Vendor
 } from '../types/procurement';
 import { SequenceRegistry, resetTransactionDocumentSequences } from '../utils/documentNumbering';
-import { normalizeUserAccount } from '../utils/procurementStorage';
+import { isUserDeleted, normalizeUserAccount } from '../utils/procurementStorage';
 import { createFreshEmptyPettyCashPeriod } from '../data/pettyCashMock';
 import { deduplicateReceiptProofCopies, estimateJsonByteSize, repairSvgDataUrl } from '../utils/imageOptimizer';
 import {
@@ -603,7 +603,8 @@ export async function signInDirectWithCredentials(
  */
 export async function provisionStaffAuthAccount(
   username: string,
-  rawPassword: string
+  rawPassword: string,
+  previousPassword?: string
 ): Promise<{ uid?: string; authEmail: string; providerDisabled?: boolean }> {
   const authEmail = buildStaffAuthEmail(username);
   const cleanPass = String(rawPassword ?? '').trim();
@@ -626,7 +627,24 @@ export async function provisionStaffAuthAccount(
         const signed = await signInWithEmailAndPassword(provAuth, authEmail, fbPassword);
         return { uid: signed.user.uid, authEmail };
       } catch {
-        // Account already exists in Firebase Auth with a previous password
+        // If Admin changed the user's password and we know the previous password locally,
+        // sign in with the previous password and update Firebase Auth to the new password.
+        const cleanPrev = String(previousPassword ?? '').trim();
+        if (cleanPrev && cleanPrev !== cleanPass) {
+          const prevCandidates = [toFirebaseAuthPassword(cleanPrev)];
+          if (cleanPrev.length >= 6 && !prevCandidates.includes(cleanPrev)) {
+            prevCandidates.push(cleanPrev);
+          }
+          for (const prevPwd of prevCandidates) {
+            try {
+              const signedOld = await signInWithEmailAndPassword(provAuth, authEmail, prevPwd);
+              await updatePassword(signedOld.user, fbPassword);
+              return { uid: signedOld.user.uid, authEmail };
+            } catch {
+              // Try next candidate
+            }
+          }
+        }
         return { authEmail };
       }
     }
@@ -737,21 +755,37 @@ export async function ensureCloudWorkspaceReady(
       handleFirestoreError(err, OperationType.WRITE, memberPath);
     }
 
-    // 3. Check existing cloud staffProfiles -> seed ONLY if Cloud is completely empty.
-    // CRITICAL: Once Cloud has staffProfiles, Cloud is authoritative — NEVER auto-upload
-    // locally-cached or default seed users back into Cloud (which previously resurrected deleted users!).
+    // 3. Check existing cloud staffProfiles -> seed if Cloud is empty,
+    // or auto-upload ONLY brand-new un-synced local accounts (no passwordHash yet & not deleted).
+    // Deleted accounts are NEVER resurrected!
     const staffColPath = `workspaces/${WORKSPACE_ID}/staffProfiles`;
     let existingCloudProfiles = 0;
+    const existingCloudProfileIds = new Set<string>();
+    const existingCloudUsernames = new Set<string>();
     const cloudMemberEmailSet = new Set<string>([BOOTSTRAP_ADMIN_EMAIL]);
     if (fbUser.emailVerified && userEmail) cloudMemberEmailSet.add(userEmail);
     const cloudMemberUidSet = new Set<string>([fbUser.uid]);
 
+    const existingCloudStaffToGrantAdmin: Array<{ uid: string; email: string; name: string }> = [];
     try {
       const existingStaff = await getDocs(buildWorkspaceCollectionQuery(fbUser, 'staffProfiles'));
       existingCloudProfiles = existingStaff.size;
       existingStaff.forEach(d => {
+        existingCloudProfileIds.add(d.id);
         const data = d.data();
-        if (data.linkedAuthUid) cloudMemberUidSet.add(String(data.linkedAuthUid).trim());
+        if (data.username) existingCloudUsernames.add(String(data.username).trim().toLowerCase());
+        if (data.linkedAuthUid) {
+          const uid = String(data.linkedAuthUid).trim();
+          cloudMemberUidSet.add(uid);
+          const roleVal = sanitizeRole(data.role);
+          if ((roleVal === 'ADMIN' || roleVal === 'GM') && data.status === 'ACTIVE' && VALID_ID_REGEX.test(uid)) {
+            existingCloudStaffToGrantAdmin.push({
+              uid,
+              email: buildStaffAuthEmail(String(data.username || d.id)),
+              name: clampString(data.name, 120, 'Admin GMCC')
+            });
+          }
+        }
         if (Array.isArray(data.memberEmails)) {
           data.memberEmails.forEach((em: unknown) => {
             const clean = sanitizeEmail(em, '');
@@ -777,6 +811,59 @@ export async function ensureCloudWorkspaceReady(
         seededInitialData: true,
         syncedLocalUsersCount: localBundle.users.length
       };
+    }
+
+    // Ensure all active ADMIN & GM staff accounts have /admins/{uid} so GM can also create/sync staff directly
+    for (const adm of existingCloudStaffToGrantAdmin) {
+      try {
+        const adminRecRef = doc(db, 'admins', adm.uid);
+        const existingAdminRec = await getDoc(adminRecRef);
+        if (!existingAdminRec.exists()) {
+          await setDoc(adminRecRef, {
+            uid: adm.uid,
+            email: sanitizeEmail(adm.email, buildStaffAuthEmail('admin')),
+            displayName: adm.name,
+            grantedBy: fbUser.uid,
+            createdAt: serverTimestamp()
+          });
+        }
+      } catch (err) {
+        console.warn('Ensure GM/ADMIN cloud admin record warning:', err);
+      }
+    }
+
+    // Auto-upload any unsynced local-only staff accounts (e.g. created while GM/non-admin)
+    // and ensure active GM/ADMIN accounts have /admins/{uid} permissions without touching ERP data!
+    let autoSyncedLocalUsersCount = 0;
+    const newlyProvisionedUids: string[] = [];
+    const unsyncedLocalUsers = localBundle.users.filter(u => {
+      const pid = sanitizeFirestoreId(u.id, 'usr');
+      const uname = String(u.username || '').trim().toLowerCase();
+      return (
+        !isUserDeleted(u.id) &&
+        !u.passwordHash &&
+        !existingCloudProfileIds.has(pid) &&
+        !existingCloudUsernames.has(uname)
+      );
+    });
+    if (unsyncedLocalUsers.length > 0) {
+      for (const localUser of unsyncedLocalUsers) {
+        try {
+          const syncRes = await syncStaffUserToCloud(localUser, localBundle.users, { skipPropagate: true });
+          if (syncRes?.synced) {
+            autoSyncedLocalUsersCount++;
+            if (syncRes.linkedAuthUid) {
+              newlyProvisionedUids.push(syncRes.linkedAuthUid);
+              cloudMemberUidSet.add(syncRes.linkedAuthUid);
+            }
+          }
+        } catch (err) {
+          console.warn('Auto-upload unsynced local staff warning:', err);
+        }
+      }
+      if (autoSyncedLocalUsersCount > 0) {
+        await propagateMemberEmailsToWorkspace(fbUser, localBundle.users, newlyProvisionedUids);
+      }
     }
 
     // 4. One-time automatic reset of Purchasing (PR/PO), Receiving (GRN), and Petty Cash (Settlement/Billing)
@@ -829,7 +916,7 @@ export async function ensureCloudWorkspaceReady(
       ready: true,
       isAdmin: true,
       seededInitialData: false,
-      syncedLocalUsersCount: 0,
+      syncedLocalUsersCount: autoSyncedLocalUsersCount,
       transactionsResetToZero,
       deletedTransactionsCount
     };
@@ -1001,13 +1088,22 @@ export async function propagateMemberEmailsToWorkspace(
   }
 }
 
+export interface SyncStaffUserResult {
+  linkedAuthUid?: string;
+  providerDisabled?: boolean;
+  skippedNonAdmin?: boolean;
+  synced?: boolean;
+  passwordSalt?: string;
+  passwordHash?: string;
+}
+
 export async function syncStaffUserToCloud(
   user: UserAccount,
   allUsers: UserAccount[],
-  options?: { skipPropagate?: boolean }
-): Promise<{ linkedAuthUid?: string; providerDisabled?: boolean } | void> {
+  options?: { skipPropagate?: boolean; previousPassword?: string }
+): Promise<SyncStaffUserResult | void> {
   const fbUser = auth.currentUser;
-  if (!fbUser) return;
+  if (!fbUser) return { synced: false };
 
   const norm = normalizeUserAccount(user);
   const profileId = sanitizeFirestoreId(norm.id, 'usr');
@@ -1021,13 +1117,21 @@ export async function syncStaffUserToCloud(
 
   try {
     const existingProfile = await getDoc(profileRef);
-    const existingCred = await getDoc(credRef);
+    let existingCredData: Record<string, unknown> | null = null;
+    try {
+      const existingCredSnap = await getDoc(credRef);
+      if (existingCredSnap.exists()) {
+        existingCredData = existingCredSnap.data() as Record<string, unknown>;
+      }
+    } catch {
+      // Non-admin cannot read another user's private/credentials
+    }
 
     // Compute salted SHA-256 hash whenever password is set or no hash exists yet
     let passwordSalt =
-      norm.passwordSalt || (existingCred.exists() ? String(existingCred.data()?.passwordSalt || '') : '');
+      norm.passwordSalt || (existingCredData?.passwordSalt ? String(existingCredData.passwordSalt) : '');
     let passwordHash =
-      norm.passwordHash || (existingCred.exists() ? String(existingCred.data()?.passwordHash || '') : '');
+      norm.passwordHash || (existingCredData?.passwordHash ? String(existingCredData.passwordHash) : '');
     if (norm.password && norm.password.trim().length > 0) {
       const hashed = await hashStaffPassword(norm.password.trim());
       passwordSalt = hashed.salt;
@@ -1040,6 +1144,20 @@ export async function syncStaffUserToCloud(
 
     // Non-admin staff Tier 2 self-update path (strictly respects firestore.rules Tier 2 affectedKeys)
     if (!isAdmin) {
+      const isOwnProfile =
+        (existingProfile.exists() && existingProfile.data()?.linkedAuthUid === fbUser.uid) ||
+        Boolean(
+          existingCredData &&
+            (existingCredData.linkedAuthUid === fbUser.uid ||
+              (fbUser.emailVerified &&
+                String(existingCredData.email || '').toLowerCase() === String(fbUser.email || '').toLowerCase()))
+        );
+
+      if (!isOwnProfile) {
+        // Explicitly report skippedNonAdmin instead of silently pretending sync succeeded!
+        return { skippedNonAdmin: true, synced: false };
+      }
+
       if (norm.password && norm.password.trim().length > 0 && !fbUser.emailVerified) {
         try {
           await updatePassword(fbUser, toFirebaseAuthPassword(norm.password.trim()));
@@ -1047,19 +1165,13 @@ export async function syncStaffUserToCloud(
           console.warn('Firebase Auth self updatePassword warning:', pwErr);
         }
       }
-      if (existingCred.exists()) {
-        const oldCred = existingCred.data();
-        const isOwnCred =
-          oldCred.linkedAuthUid === fbUser.uid ||
-          (fbUser.emailVerified && String(oldCred.email || '').toLowerCase() === String(fbUser.email || '').toLowerCase());
-        if (isOwnCred && passwordSalt && passwordHash) {
-          await updateDoc(credRef, {
-            passwordSalt: clampString(passwordSalt, 64, generateSalt()),
-            passwordHash: clampString(passwordHash, 128),
-            linkedAuthUid: fbUser.uid,
-            updatedAt: serverTimestamp()
-          });
-        }
+      if (existingCredData && passwordSalt && passwordHash) {
+        await updateDoc(credRef, {
+          passwordSalt: clampString(passwordSalt, 64, generateSalt()),
+          passwordHash: clampString(passwordHash, 128),
+          linkedAuthUid: fbUser.uid,
+          updatedAt: serverTimestamp()
+        });
       }
       if (existingProfile.exists() && existingProfile.data()?.linkedAuthUid === fbUser.uid) {
         const selfProfilePatch: Record<string, unknown> = { updatedAt: serverTimestamp() };
@@ -1070,7 +1182,12 @@ export async function syncStaffUserToCloud(
           await updateDoc(profileRef, selfProfilePatch);
         }
       }
-      return;
+      return {
+        linkedAuthUid: fbUser.uid,
+        synced: true,
+        passwordSalt,
+        passwordHash
+      };
     }
 
     // Guarantee username >= 2 chars for Firestore rules (isValidStaffProfile)
@@ -1084,14 +1201,16 @@ export async function syncStaffUserToCloud(
       (existingProfile.exists() && existingProfile.data()?.linkedAuthUid
         ? String(existingProfile.data().linkedAuthUid)
         : undefined) ||
-      (existingCred.exists() && existingCred.data()?.linkedAuthUid
-        ? String(existingCred.data().linkedAuthUid)
-        : undefined);
+      (existingCredData?.linkedAuthUid ? String(existingCredData.linkedAuthUid) : undefined);
 
     let providerDisabled = false;
     // Silently provision Firebase Email/Password auth account so staff can log in directly on any computer without Gmail popup
     if (norm.password && norm.password.trim().length > 0) {
-      const prov = await provisionStaffAuthAccount(safeUsername, norm.password.trim());
+      const prov = await provisionStaffAuthAccount(
+        safeUsername,
+        norm.password.trim(),
+        options?.previousPassword
+      );
       if (prov.uid) {
         preservedLinkedUid = prov.uid;
       }
@@ -1145,10 +1264,9 @@ export async function syncStaffUserToCloud(
     if (norm.phone && norm.phone.trim()) credPayload.phone = clampString(norm.phone, 40);
     if (preservedLinkedUid) credPayload.linkedAuthUid = clampString(preservedLinkedUid, 128);
 
-    if (existingCred.exists()) {
-      const oldCred = existingCred.data();
-      credPayload.ownerId = oldCred.ownerId;
-      credPayload.createdAt = oldCred.createdAt;
+    if (existingCredData) {
+      credPayload.ownerId = existingCredData.ownerId;
+      credPayload.createdAt = existingCredData.createdAt;
       batch.set(credRef, credPayload);
     } else {
       credPayload.ownerId = fbUser.uid;
@@ -1183,8 +1301,9 @@ export async function syncStaffUserToCloud(
         });
       }
 
-      // Grant Admin record for role === 'ADMIN' so direct 'admin' login works on any PC
-      if (sanitizeRole(norm.role) === 'ADMIN' && staffStatus === 'ACTIVE') {
+      // Grant Admin record for role === 'ADMIN' OR 'GM' (both have System Admin access in GMCC ERP)
+      const normalizedRole = sanitizeRole(norm.role);
+      if ((normalizedRole === 'ADMIN' || normalizedRole === 'GM') && staffStatus === 'ACTIVE') {
         const adminRecRef = doc(db, 'admins', preservedLinkedUid);
         const existingAdminRec = await getDoc(adminRecRef);
         if (!existingAdminRec.exists()) {
@@ -1218,10 +1337,85 @@ export async function syncStaffUserToCloud(
       );
     }
 
-    return { linkedAuthUid: preservedLinkedUid, providerDisabled };
+    return {
+      linkedAuthUid: preservedLinkedUid,
+      providerDisabled,
+      synced: true,
+      passwordSalt,
+      passwordHash
+    };
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, credPath);
   }
+}
+
+/**
+ * Syncs ONLY staff user accounts (staffProfiles, private/credentials, members, admins, and
+ * workspace memberEmails/memberUids access propagation) to Cloud WITHOUT overwriting any
+ * existing ERP transaction or Master Data payloads!
+ */
+export async function syncAllStaffUsersToCloud(
+  fbUser: FirebaseUser,
+  users: UserAccount[]
+): Promise<{
+  syncedUsers: number;
+  provisionedDirectCount: number;
+  skippedNonAdmin?: boolean;
+  providerDisabled?: boolean;
+  syncedMeta: Record<string, { passwordSalt?: string; passwordHash?: string; linkedAuthUid?: string }>;
+  failedUsers: string[];
+}> {
+  const isAdmin = await checkIsCloudAdmin(fbUser);
+  if (!isAdmin) {
+    return {
+      syncedUsers: 0,
+      provisionedDirectCount: 0,
+      skippedNonAdmin: true,
+      syncedMeta: {},
+      failedUsers: []
+    };
+  }
+
+  const provisionedUids: string[] = [fbUser.uid];
+  const syncedMeta: Record<string, { passwordSalt?: string; passwordHash?: string; linkedAuthUid?: string }> = {};
+  const failedUsers: string[] = [];
+  let syncedUsers = 0;
+  let provisionedDirectCount = 0;
+  let providerDisabled = false;
+
+  for (const u of users) {
+    try {
+      const syncRes = await syncStaffUserToCloud(u, users, { skipPropagate: true });
+      if (syncRes?.synced) {
+        syncedUsers++;
+        syncedMeta[u.id] = {
+          passwordSalt: syncRes.passwordSalt,
+          passwordHash: syncRes.passwordHash,
+          linkedAuthUid: syncRes.linkedAuthUid
+        };
+      }
+      if (syncRes?.linkedAuthUid) {
+        provisionedUids.push(syncRes.linkedAuthUid);
+        provisionedDirectCount++;
+      }
+      if (syncRes?.providerDisabled) {
+        providerDisabled = true;
+      }
+    } catch (err) {
+      console.error(`Failed syncing user @${u.username}:`, err);
+      failedUsers.push(`@${u.username}`);
+    }
+  }
+
+  await propagateMemberEmailsToWorkspace(fbUser, users, provisionedUids);
+
+  return {
+    syncedUsers,
+    provisionedDirectCount,
+    providerDisabled,
+    syncedMeta,
+    failedUsers
+  };
 }
 
 export async function deleteStaffUserFromCloud(

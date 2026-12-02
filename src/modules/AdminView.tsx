@@ -46,10 +46,13 @@ interface AdminViewProps {
   onResetAllData: () => void;
   onResetTransactionsToZero?: () => Promise<{ deletedCloudCount: number; cloudSynced: boolean }>;
   cloudConnected?: boolean;
+  isCloudAdmin?: boolean;
   cloudSyncing?: boolean;
   cloudUserEmail?: string | null;
+  cloudStatusMessage?: string | null;
   onConnectCloud?: () => void;
   onPushLocalToCloud?: () => void;
+  onSyncSingleUserToCloud?: (user: UserAccount) => Promise<void>;
 }
 
 export const AdminView: React.FC<AdminViewProps> = ({
@@ -65,13 +68,20 @@ export const AdminView: React.FC<AdminViewProps> = ({
   onResetAllData,
   onResetTransactionsToZero,
   cloudConnected = false,
+  isCloudAdmin = false,
   cloudSyncing = false,
   cloudUserEmail = null,
+  cloudStatusMessage = null,
   onConnectCloud,
-  onPushLocalToCloud
+  onPushLocalToCloud,
+  onSyncSingleUserToCloud
 }) => {
   // Requirement: "system admin hanya diakses oleh admin dan GM"
   const isAuthorized = currentUser.role === 'ADMIN' || currentUser.role === 'GM';
+  const localOnlyUsers = useMemo(
+    () => users.filter(u => !(u.passwordHash && u.passwordSalt)),
+    [users]
+  );
 
   const [activeTab, setActiveTab] = useState<'USERS' | 'SIGNATURES' | 'PASSWORDS'>('USERS');
 
@@ -452,71 +462,106 @@ export const AdminView: React.FC<AdminViewProps> = ({
 
       {/* CLOUD SYNC BANNER FOR CROSS-COMPUTER LOGIN */}
       {(onConnectCloud || onPushLocalToCloud) && (
-        <div
-          className={`p-4 rounded-2xl border flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
-            cloudConnected
-              ? 'bg-emerald-950/30 border-emerald-500/30 text-emerald-200'
-              : 'bg-amber-950/35 border-amber-500/40 text-amber-200'
-          }`}
-        >
-          <div className="flex items-start gap-3">
-            <div
-              className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 border ${
-                cloudConnected
-                  ? 'bg-emerald-500/15 border-emerald-500/30 text-emerald-400'
-                  : 'bg-amber-500/15 border-amber-500/30 text-amber-400'
-              }`}
-            >
-              {cloudConnected ? <Cloud className="w-5 h-5" /> : <CloudOff className="w-5 h-5" />}
-            </div>
-            <div className="space-y-0.5 text-xs">
-              <div className="font-bold text-white">
-                {cloudConnected
-                  ? `Database Cloud Aktif (${cloudUserEmail || 'Terhubung'}) — Login Langsung Lintas Komputer Aktif`
-                  : 'Database Cloud Belum Aktif — Akun Baru Hanya Tersimpan di Komputer Ini'}
+        <div className="space-y-2.5">
+          <div
+            className={`p-4 rounded-2xl border flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
+              cloudConnected && isCloudAdmin && localOnlyUsers.length === 0
+                ? 'bg-emerald-950/30 border-emerald-500/30 text-emerald-200'
+                : 'bg-amber-950/35 border-amber-500/40 text-amber-200'
+            }`}
+          >
+            <div className="flex items-start gap-3">
+              <div
+                className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 border ${
+                  cloudConnected && isCloudAdmin && localOnlyUsers.length === 0
+                    ? 'bg-emerald-500/15 border-emerald-500/30 text-emerald-400'
+                    : 'bg-amber-500/15 border-amber-500/30 text-amber-400'
+                }`}
+              >
+                {cloudConnected ? <Cloud className="w-5 h-5" /> : <CloudOff className="w-5 h-5" />}
               </div>
-              <p className="text-[11px] text-slate-300 leading-relaxed">
-                {cloudConnected
-                  ? 'Setiap akun baru & perubahan password otomatis dibuatkan akses Login Langsung di Cloud. Staf di komputer lain cukup masukkan Username + Password (tanpa pop-up Gmail!).'
-                  : 'Agar akun seperti Arya/Agus bisa langsung login dengan Username + Password di komputer lain, aktifkan Cloud sekali lalu klik "Sinkronkan Semua Akun ke Cloud".'}
-              </p>
+              <div className="space-y-1 text-xs">
+                <div className="font-bold text-white flex flex-wrap items-center gap-2">
+                  <span>
+                    {cloudConnected && isCloudAdmin
+                      ? `Admin Cloud Aktif (${cloudUserEmail || 'Terhubung'}) — Login Lintas Komputer Aktif`
+                      : cloudConnected && !isCloudAdmin
+                      ? `Cloud Terhubung (${cloudUserEmail || 'Sesi Staf/GM'}) — Belum Memiliki Izin Tulis Admin Cloud`
+                      : 'Database Cloud Belum Aktif — Akun Baru Hanya Tersimpan di Komputer Ini'}
+                  </span>
+                </div>
+                <p className="text-[11px] text-slate-300 leading-relaxed">
+                  {cloudConnected && isCloudAdmin
+                    ? 'Setiap akun baru & perubahan password otomatis dibuatkan akses Login Langsung di Cloud. Staf di komputer lain cukup masukkan Username + Password (tanpa pop-up Gmail!).'
+                    : cloudConnected && !isCloudAdmin
+                    ? 'Sesi login Anda saat ini belum terdaftar sebagai Admin Cloud sehingga akun yang baru dibuat hanya tersimpan Lokal. Klik "Hubungkan Admin Cloud (Google)" atau login sekali dengan akun @admin agar seluruh akun Lokal otomatis terunggah ke Cloud sekaligus mengaktifkan hak Admin Cloud untuk akun GM.'
+                    : 'Agar staf bisa langsung login dengan Username + Password di komputer lain, aktifkan Cloud sekali lalu klik "Sinkronkan Semua Akun ke Cloud".'}
+                </p>
+                {localOnlyUsers.length > 0 && (
+                  <div className="mt-1.5 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-amber-500/15 border border-amber-500/35 text-amber-200 text-[11px] font-semibold">
+                    <AlertCircle className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                    <span>
+                      {localOnlyUsers.length} akun masih Lokal ({localOnlyUsers.map(u => `@${u.username}`).join(', ')}) — belum bisa login di komputer lain sebelum disinkronkan ke Cloud.
+                    </span>
+                  </div>
+                )}
+              </div>
+            </div>
+
+            <div className="shrink-0 flex flex-wrap items-center gap-2">
+              {cloudConnected && isCloudAdmin && onPushLocalToCloud ? (
+                <button
+                  type="button"
+                  disabled={cloudSyncing}
+                  onClick={onPushLocalToCloud}
+                  className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold flex items-center gap-2 transition-colors disabled:opacity-60"
+                >
+                  {cloudSyncing ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <RefreshCw className="w-3.5 h-3.5" />}
+                  <span>
+                    {cloudSyncing
+                      ? 'Menyinkronkan...'
+                      : localOnlyUsers.length > 0
+                      ? `Sinkronkan Semua Akun ke Cloud (${localOnlyUsers.length} Lokal)`
+                      : 'Sinkronkan Semua Akun ke Cloud'}
+                  </span>
+                </button>
+              ) : onConnectCloud ? (
+                <button
+                  type="button"
+                  disabled={cloudSyncing}
+                  onClick={onConnectCloud}
+                  className="px-3.5 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-bold flex items-center gap-2 transition-colors disabled:opacity-60"
+                >
+                  {cloudSyncing ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Cloud className="w-3.5 h-3.5" />}
+                  <span>
+                    {cloudSyncing
+                      ? 'Menghubungkan...'
+                      : cloudConnected
+                      ? 'Hubungkan Admin Cloud (Google)'
+                      : 'Aktifkan Cloud (Google)'}
+                  </span>
+                </button>
+              ) : null}
+
+              <button
+                type="button"
+                disabled={cloudSyncing || isResettingTx}
+                onClick={() => setShowResetTxModal(true)}
+                className="px-3.5 py-2 rounded-xl bg-rose-600/20 hover:bg-rose-600/35 border border-rose-500/40 text-rose-200 text-xs font-bold flex items-center gap-2 transition-colors disabled:opacity-60"
+                title="Hapus seluruh transaksi PR, PO, GRN & Petty Cash mulai dari nol tanpa menyentuh Master Data & User Admin"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>Reset Transaksi ke Nol</span>
+              </button>
             </div>
           </div>
 
-          <div className="shrink-0 flex flex-wrap items-center gap-2">
-            {cloudConnected && onPushLocalToCloud ? (
-              <button
-                type="button"
-                disabled={cloudSyncing}
-                onClick={onPushLocalToCloud}
-                className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold flex items-center gap-2 transition-colors disabled:opacity-60"
-              >
-                {cloudSyncing ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <RefreshCw className="w-3.5 h-3.5" />}
-                <span>{cloudSyncing ? 'Menyinkronkan...' : 'Sinkronkan Semua Akun ke Cloud'}</span>
-              </button>
-            ) : onConnectCloud ? (
-              <button
-                type="button"
-                disabled={cloudSyncing}
-                onClick={onConnectCloud}
-                className="px-3.5 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-bold flex items-center gap-2 transition-colors disabled:opacity-60"
-              >
-                {cloudSyncing ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Cloud className="w-3.5 h-3.5" />}
-                <span>{cloudSyncing ? 'Menghubungkan...' : 'Aktifkan Cloud (Google)'}</span>
-              </button>
-            ) : null}
-
-            <button
-              type="button"
-              disabled={cloudSyncing || isResettingTx}
-              onClick={() => setShowResetTxModal(true)}
-              className="px-3.5 py-2 rounded-xl bg-rose-600/20 hover:bg-rose-600/35 border border-rose-500/40 text-rose-200 text-xs font-bold flex items-center gap-2 transition-colors disabled:opacity-60"
-              title="Hapus seluruh transaksi PR, PO, GRN & Petty Cash mulai dari nol tanpa menyentuh Master Data & User Admin"
-            >
-              <Trash2 className="w-3.5 h-3.5" />
-              <span>Reset Transaksi ke Nol</span>
-            </button>
-          </div>
+          {cloudStatusMessage && (
+            <div className="px-4 py-2.5 rounded-xl bg-slate-900 border border-cyan-500/30 text-cyan-200 text-xs flex items-center gap-2">
+              <Cloud className="w-4 h-4 text-cyan-400 shrink-0" />
+              <span>{cloudStatusMessage}</span>
+            </div>
+          )}
         </div>
       )}
 
@@ -818,9 +863,33 @@ export const AdminView: React.FC<AdminViewProps> = ({
                                 <span>Terenkripsi Cloud</span>
                               </div>
                             ) : (
-                              <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-800/70 border border-slate-700 text-slate-400 text-[11px] font-medium whitespace-nowrap">
-                                <Shield className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                                <span>Lokal</span>
+                              <div className="inline-flex items-center gap-1.5 whitespace-nowrap">
+                                <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-amber-950/40 border border-amber-500/35 text-amber-300 text-[11px] font-semibold">
+                                  <Shield className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                                  <span>Lokal</span>
+                                </div>
+                                {(onSyncSingleUserToCloud || onConnectCloud) && (
+                                  <button
+                                    type="button"
+                                    disabled={cloudSyncing}
+                                    onClick={() => {
+                                      if (isCloudAdmin && onSyncSingleUserToCloud) {
+                                        void onSyncSingleUserToCloud(u);
+                                      } else if (onConnectCloud) {
+                                        onConnectCloud();
+                                      }
+                                    }}
+                                    className="px-2 py-1 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/35 text-cyan-300 text-[10px] font-bold inline-flex items-center gap-1 transition-colors disabled:opacity-50"
+                                    title={
+                                      isCloudAdmin
+                                        ? `Sinkronkan akun @${u.username} ke Database Cloud sekarang`
+                                        : 'Hubungkan Admin Cloud (Google) terlebih dahulu untuk menyinkronkan akun ini'
+                                    }
+                                  >
+                                    <RefreshCw className={`w-3 h-3 ${cloudSyncing ? 'animate-spin' : ''}`} />
+                                    <span>Sync Cloud</span>
+                                  </button>
+                                )}
                               </div>
                             )}
                           </td>

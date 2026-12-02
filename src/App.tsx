@@ -57,6 +57,7 @@ import {
   resetUsersToDefault,
   resetPurchasingReceivingAndPettyCashLocal,
   markUserDeleted,
+  isUserDeleted,
   normalizeUserAccount,
   STORAGE_KEYS
 } from './utils/procurementStorage';
@@ -80,6 +81,7 @@ import {
   subscribeCloudAuth,
   subscribeCloudErpDocuments,
   subscribeCloudStaffUsers,
+  syncAllStaffUsersToCloud,
   syncErpRecordToCloud,
   syncSequenceRegistryToCloud,
   syncStaffUserToCloud,
@@ -200,6 +202,7 @@ export default function App() {
   // =========================================================================
   const [cloudUser, setCloudUser] = useState<FirebaseUser | null>(null);
   const [cloudConnected, setCloudConnected] = useState(false);
+  const [isCloudAdmin, setIsCloudAdmin] = useState(false);
   const [cloudSyncing, setCloudSyncing] = useState(false);
   const [cloudStatusMessage, setCloudStatusMessage] = useState<string | null>(null);
 
@@ -322,6 +325,7 @@ export default function App() {
 
       if (!fbUser) {
         setCloudConnected(false);
+        setIsCloudAdmin(false);
         return;
       }
 
@@ -333,11 +337,13 @@ export default function App() {
 
         if (!prep.ready) {
           setCloudConnected(false);
+          setIsCloudAdmin(false);
           setCloudStatusMessage(prep.message || 'Akun Google ini belum terdaftar di workspace GMCC.');
           return;
         }
 
         setCloudConnected(true);
+        setIsCloudAdmin(Boolean(prep.isAdmin));
         if (prep.transactionsResetToZero) {
           const cleanPeriod = resetPurchasingReceivingAndPettyCashLocal();
           setPrs([]);
@@ -391,12 +397,19 @@ export default function App() {
                 });
               });
 
-              // Keep any newly added local user whose Cloud write is still in-flight
+              // Keep any local-only unsynced account (no passwordHash yet, not deleted) or in-flight write
+              // so accounts created while non-admin (e.g. @yoris, @kristo) are NEVER wiped before Admin syncs them!
+              const cloudUsernames = new Set(merged.map(m => m.username.trim().toLowerCase()));
               prev.forEach(localUser => {
+                const isDeleted =
+                  isUserDeleted(localUser.id) ||
+                  isRecentlyWrittenLocally(`USER_DEL:${localUser.id}`, 60000);
+                const isUnsyncedLocalOnly = !localUser.passwordHash;
                 if (
                   !cloudIds.has(localUser.id) &&
-                  isRecentlyWrittenLocally(`USER:${localUser.id}`, 30000) &&
-                  !isRecentlyWrittenLocally(`USER_DEL:${localUser.id}`, 60000)
+                  !cloudUsernames.has(localUser.username.trim().toLowerCase()) &&
+                  !isDeleted &&
+                  (isUnsyncedLocalOnly || isRecentlyWrittenLocally(`USER:${localUser.id}`, 30000))
                 ) {
                   merged.push(localUser);
                 }
@@ -639,6 +652,7 @@ export default function App() {
     try {
       await signOutCloud();
       setCloudConnected(false);
+      setIsCloudAdmin(false);
       setCloudUser(null);
       setCloudStatusMessage(null);
     } catch (err) {
@@ -646,27 +660,101 @@ export default function App() {
     }
   };
 
+  const applySyncedStaffMetaLocally = (
+    syncedMeta: Record<string, { passwordSalt?: string; passwordHash?: string; linkedAuthUid?: string }>
+  ) => {
+    setUsers(prev => {
+      let changed = false;
+      const next = prev.map(u => {
+        const meta = syncedMeta[u.id];
+        if (!meta) return u;
+        if (meta.passwordHash || meta.passwordSalt || meta.linkedAuthUid) {
+          changed = true;
+          return normalizeUserAccount({
+            ...u,
+            passwordSalt: meta.passwordSalt || u.passwordSalt,
+            passwordHash: meta.passwordHash || u.passwordHash,
+            linkedAuthUid: meta.linkedAuthUid || u.linkedAuthUid
+          });
+        }
+        return u;
+      });
+      if (changed) saveStoredUsers(next);
+      return changed ? next : prev;
+    });
+  };
+
   const handlePushLocalToCloud = async () => {
-    if (!cloudUser) {
+    if (!cloudUser || !isCloudAdmin) {
       await handleConnectCloudGoogle();
       return;
     }
     setCloudSyncing(true);
     setCloudStatusMessage(null);
     try {
-      const res = await pushFullLocalBundleToCloud(cloudUser, buildLocalBundle());
+      const res = await syncAllStaffUsersToCloud(cloudUser, users);
+      if (res.skippedNonAdmin) {
+        setIsCloudAdmin(false);
+        setCloudStatusMessage(
+          'Sesi Cloud saat ini belum memiliki hak Admin Cloud. Klik "Hubungkan Admin Cloud (Google)" atau login menggunakan @admin agar seluruh akun Lokal dapat disinkronkan ke Cloud.'
+        );
+        return;
+      }
+      applySyncedStaffMetaLocally(res.syncedMeta);
       if (res.providerDisabled) {
         setCloudStatusMessage(
-          `Sinkronisasi ${res.syncedUsers} akun & ${res.syncedRecords} data selesai, tetapi metode "Email/Password" belum diaktifkan di Firebase Console -> Authentication -> Sign-in method (aktifkan sekali saja agar staf bisa langsung login tanpa Gmail).`
+          `Sinkronisasi ${res.syncedUsers} akun selesai, tetapi metode "Email/Password" belum diaktifkan di Firebase Console -> Authentication -> Sign-in method (aktifkan sekali saja agar staf bisa langsung login tanpa Gmail).`
+        );
+      } else if (res.failedUsers.length > 0) {
+        setCloudStatusMessage(
+          `Sinkronisasi ${res.syncedUsers} akun berhasil (${res.provisionedDirectCount} siap login langsung Cloud), namun gagal untuk: ${res.failedUsers.join(', ')}.`
         );
       } else {
         setCloudStatusMessage(
-          `Sinkronisasi Cloud selesai: ${res.syncedUsers} akun staf (${res.provisionedDirectCount} siap login langsung tanpa Gmail) & ${res.syncedRecords} data ERP aktif di Firestore.`
+          `Seluruh ${res.syncedUsers} akun staf berhasil disinkronkan ke Cloud (${res.provisionedDirectCount} aktif login langsung lintas komputer). Seluruh data ERP tetap utuh 100%.`
         );
       }
     } catch (err) {
       const rawMsg = err instanceof Error ? err.message : String(err);
-      setCloudStatusMessage(`Gagal sinkronisasi ke Cloud: ${rawMsg}`);
+      setCloudStatusMessage(`Gagal sinkronisasi akun ke Cloud: ${rawMsg}`);
+    } finally {
+      setCloudSyncing(false);
+    }
+  };
+
+  const handleSyncSingleUserToCloud = async (targetUser: UserAccount) => {
+    if (!cloudUser || !isCloudAdmin) {
+      await handleConnectCloudGoogle();
+      return;
+    }
+    setCloudSyncing(true);
+    setCloudStatusMessage(null);
+    try {
+      const res = await syncStaffUserToCloud(targetUser, users);
+      if (res?.skippedNonAdmin) {
+        setIsCloudAdmin(false);
+        setCloudStatusMessage(
+          `Sesi saat ini belum memiliki hak Admin Cloud untuk menyinkronkan @${targetUser.username}. Klik "Hubungkan Admin Cloud (Google)" atau login dengan @admin.`
+        );
+        return;
+      }
+      if (res?.synced) {
+        applySyncedStaffMetaLocally({
+          [targetUser.id]: {
+            passwordSalt: res.passwordSalt,
+            passwordHash: res.passwordHash,
+            linkedAuthUid: res.linkedAuthUid
+          }
+        });
+        setCloudStatusMessage(
+          res.providerDisabled
+            ? `Akun @${targetUser.username} tersimpan di Cloud, namun aktifkan Email/Password di Firebase Console.`
+            : `Akun "${targetUser.name}" (@${targetUser.username}) berhasil disinkronkan ke Cloud & siap login langsung di komputer lain!`
+        );
+      }
+    } catch (err) {
+      const rawMsg = err instanceof Error ? err.message : String(err);
+      setCloudStatusMessage(`Gagal sinkronisasi @${targetUser.username} ke Cloud: ${rawMsg}`);
     } finally {
       setCloudSyncing(false);
     }
@@ -1249,6 +1337,22 @@ export default function App() {
     if (cloudConnected) {
       void syncStaffUserToCloud(normalized, updated)
         .then(res => {
+          if (res?.skippedNonAdmin) {
+            setIsCloudAdmin(false);
+            setCloudStatusMessage(
+              `Perhatian: Akun "${normalized.name}" (@${normalized.username}) baru tersimpan LOKAL karena sesi Cloud saat ini belum memiliki izin Admin Cloud. Klik "Hubungkan Admin Cloud (Google)" di banner System Admin agar langsung tersinkron ke komputer lain.`
+            );
+            return;
+          }
+          if (res?.synced) {
+            applySyncedStaffMetaLocally({
+              [normalized.id]: {
+                passwordSalt: res.passwordSalt,
+                passwordHash: res.passwordHash,
+                linkedAuthUid: res.linkedAuthUid
+              }
+            });
+          }
           if (res?.providerDisabled) {
             setCloudStatusMessage(
               `Akun "${normalized.name}" tersimpan di Cloud, namun aktifkan tombol "Email/Password" di Firebase Console -> Authentication -> Sign-in method agar staf bisa langsung login tanpa Gmail.`
@@ -1272,6 +1376,7 @@ export default function App() {
   };
 
   const handleEditUser = (updatedUser: UserAccount) => {
+    const previousPassword = users.find(u => u.id === updatedUser.id)?.password;
     const normalized = normalizeUserAccount(updatedUser);
     markLocalWrite(`USER:${normalized.id}`);
     const updated = users.map(u => u.id === normalized.id ? normalized : u);
@@ -1282,8 +1387,24 @@ export default function App() {
       saveStoredAuthUser(normalized);
     }
     if (cloudConnected) {
-      void syncStaffUserToCloud(normalized, updated)
-        .then(() => {
+      void syncStaffUserToCloud(normalized, updated, { previousPassword })
+        .then(res => {
+          if (res?.skippedNonAdmin) {
+            setIsCloudAdmin(false);
+            setCloudStatusMessage(
+              `Perhatian: Perubahan akun "${normalized.name}" (@${normalized.username}) baru tersimpan LOKAL karena sesi Cloud saat ini belum memiliki izin Admin Cloud. Klik "Hubungkan Admin Cloud (Google)" lalu sinkronkan.`
+            );
+            return;
+          }
+          if (res?.synced) {
+            applySyncedStaffMetaLocally({
+              [normalized.id]: {
+                passwordSalt: res.passwordSalt,
+                passwordHash: res.passwordHash,
+                linkedAuthUid: res.linkedAuthUid
+              }
+            });
+          }
           setCloudStatusMessage(
             `Perubahan akun "${normalized.name}" (@${normalized.username}) berhasil disinkronkan ke Database Cloud.`
           );
@@ -1629,6 +1750,7 @@ export default function App() {
   };
 
   const handleUpdateUserPassword = (userId: string, newPassword: string) => {
+    const previousPassword = users.find(u => u.id === userId)?.password;
     const cleanPass = String(newPassword ?? '').trim();
     markLocalWrite(`USER:${userId}`);
     const updated = users.map(u =>
@@ -1645,8 +1767,24 @@ export default function App() {
       saveStoredAuthUser(updatedCurr);
     }
     if (cloudConnected && targetUser) {
-      void syncStaffUserToCloud(targetUser, updated)
-        .then(() => {
+      void syncStaffUserToCloud(targetUser, updated, { previousPassword })
+        .then(res => {
+          if (res?.skippedNonAdmin) {
+            setIsCloudAdmin(false);
+            setCloudStatusMessage(
+              `Perhatian: Password baru "${targetUser.name}" baru tersimpan LOKAL karena sesi Cloud saat ini belum memiliki izin Admin Cloud. Klik "Hubungkan Admin Cloud (Google)" agar tersinkron ke komputer lain.`
+            );
+            return;
+          }
+          if (res?.synced) {
+            applySyncedStaffMetaLocally({
+              [targetUser.id]: {
+                passwordSalt: res.passwordSalt,
+                passwordHash: res.passwordHash,
+                linkedAuthUid: res.linkedAuthUid
+              }
+            });
+          }
           setCloudStatusMessage(`Password baru untuk "${targetUser.name}" berhasil disinkronkan ke Database Cloud.`);
         })
         .catch(err => {
@@ -2286,10 +2424,13 @@ export default function App() {
               }}
               onResetTransactionsToZero={handleResetTransactionsToZero}
               cloudConnected={cloudConnected}
+              isCloudAdmin={isCloudAdmin}
               cloudSyncing={cloudSyncing}
               cloudUserEmail={cloudUser?.email || null}
+              cloudStatusMessage={cloudStatusMessage}
               onConnectCloud={() => void handleConnectCloudGoogle()}
               onPushLocalToCloud={() => void handlePushLocalToCloud()}
+              onSyncSingleUserToCloud={(u) => handleSyncSingleUserToCloud(u)}
             />
           )}
         </main>

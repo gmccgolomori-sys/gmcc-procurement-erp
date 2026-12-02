@@ -170,6 +170,10 @@ export const markUserDeleted = (userId: string): void => {
   safeSet(KEYS.DELETED_USERS, JSON.stringify(Array.from(deleted)));
 };
 
+export const isUserDeleted = (userId: string): boolean => {
+  return getDeletedUserIds().has(userId);
+};
+
 export const getStoredUsers = (): UserAccount[] => {
   // Data user & admin terlindungi secara permanen.
   // Hanya menginisialisasi dari INITIAL_USERS sekali saat penyimpanan benar-benar kosong;
