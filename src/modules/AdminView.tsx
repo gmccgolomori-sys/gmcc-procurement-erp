@@ -686,6 +686,7 @@ export const AdminView: React.FC<AdminViewProps> = ({
                     <th className="px-4 py-3">Kontak (Email / Phone)</th>
                     <th className="px-4 py-3">Role Akses</th>
                     <th className="px-4 py-3">Password Login</th>
+                    <th className="px-4 py-3">Verifikasi Cloud</th>
                     <th className="px-4 py-3 text-center">Tanda Tangan</th>
                     <th className="px-4 py-3 text-center">Status</th>
                     <th className="px-4 py-3 text-right">Aksi</th>
@@ -694,7 +695,7 @@ export const AdminView: React.FC<AdminViewProps> = ({
                 <tbody className="divide-y divide-slate-800 text-slate-300">
                   {filteredUsers.length === 0 ? (
                     <tr>
-                      <td colSpan={8} className="px-4 py-8 text-center text-slate-500 italic">
+                      <td colSpan={9} className="px-4 py-8 text-center text-slate-500 italic">
                         Tidak ada akun pengguna yang cocok dengan kriteria pencarian.
                       </td>
                     </tr>
@@ -771,30 +772,55 @@ export const AdminView: React.FC<AdminViewProps> = ({
                           {/* Password Login */}
                           <td className="px-4 py-3">
                             {u.password ? (
-                              <div className="inline-flex items-center gap-1.5 px-2 py-1 rounded-lg bg-slate-800 border border-slate-700 font-mono text-xs">
-                                <Lock className="w-3 h-3 text-slate-400" />
+                              <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-800 border border-slate-700 font-mono text-xs whitespace-nowrap">
+                                <Lock className="w-3 h-3 text-slate-400 shrink-0" />
                                 <span className="text-amber-300">
                                   {isPwdVisible ? u.password : '••••••••'}
                                 </span>
                                 <button
+                                  type="button"
                                   onClick={() => togglePasswordVisibility(u.id)}
                                   className="text-slate-400 hover:text-white ml-1 p-0.5"
                                   title={isPwdVisible ? 'Sembunyikan password' : 'Lihat password'}
                                 >
-                                  {isPwdVisible ? <EyeOff className="w-3 h-3" /> : <Eye className="w-3 h-3" />}
+                                  {isPwdVisible ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
                                 </button>
                                 <button
+                                  type="button"
                                   onClick={() => copyToClipboard(u.password, u.id)}
                                   className="text-slate-400 hover:text-cyan-400 p-0.5"
                                   title="Salin password"
                                 >
-                                  {copiedId === u.id ? <Check className="w-3 h-3 text-emerald-400" /> : <Copy className="w-3 h-3" />}
+                                  {copiedId === u.id ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
                                 </button>
                               </div>
                             ) : (
-                              <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-950/40 border border-emerald-500/30 text-emerald-300 text-[11px] font-semibold">
-                                <ShieldCheck className="w-3.5 h-3.5 text-emerald-400" />
+                              <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-800/80 border border-slate-700 font-mono text-xs whitespace-nowrap">
+                                <Lock className="w-3 h-3 text-slate-400 shrink-0" />
+                                <span className="text-slate-300 tracking-wider">••••••••</span>
+                                <button
+                                  type="button"
+                                  onClick={() => startEditUser(u)}
+                                  className="ml-1 px-1.5 py-0.5 rounded bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/30 text-cyan-300 font-sans text-[10px] font-semibold transition-colors"
+                                  title="Password terenkripsi dari perangkat lain. Klik untuk atur ulang agar dapat dilihat di perangkat ini."
+                                >
+                                  Atur / Lihat
+                                </button>
+                              </div>
+                            )}
+                          </td>
+
+                          {/* Verifikasi Cloud (diletakkan di sebelah Password Login agar tidak menutupi password) */}
+                          <td className="px-4 py-3">
+                            {u.passwordHash && u.passwordSalt ? (
+                              <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-950/40 border border-emerald-500/30 text-emerald-300 text-[11px] font-semibold whitespace-nowrap">
+                                <ShieldCheck className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
                                 <span>Terenkripsi Cloud</span>
+                              </div>
+                            ) : (
+                              <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-800/70 border border-slate-700 text-slate-400 text-[11px] font-medium whitespace-nowrap">
+                                <Shield className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                                <span>Lokal</span>
                               </div>
                             )}
                           </td>

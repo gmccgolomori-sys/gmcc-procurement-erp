@@ -313,7 +313,10 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
       if (onDirectCloudLogin) {
         directRes = await onDirectCloudLogin(username, password);
         if (directRes.ok && directRes.user) {
-          onLoginSuccess(directRes.user);
+          onLoginSuccess({
+            ...directRes.user,
+            password: directRes.user.password || password
+          });
           return;
         }
         if (directRes.providerDisabled) {
@@ -327,11 +330,15 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
       storedLatest.forEach(u => mergedMap.set(u.id, u));
       users.forEach(u => {
         const existing = mergedMap.get(u.id);
-        const hasCloudHash = Boolean(u.passwordHash && u.passwordSalt);
+        const hashChangedRemotely = Boolean(
+          existing?.passwordHash &&
+          u.passwordHash &&
+          existing.passwordHash !== u.passwordHash
+        );
         mergedMap.set(u.id, {
           ...existing,
           ...u,
-          password: hasCloudHash ? '' : (u.password || existing?.password || ''),
+          password: hashChangedRemotely ? (u.password || '') : (u.password || existing?.password || ''),
           passwordHash: u.passwordHash || existing?.passwordHash,
           passwordSalt: u.passwordSalt || existing?.passwordSalt
         });
@@ -359,7 +366,10 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
         return;
       }
 
-      onLoginSuccess(result.user);
+      onLoginSuccess({
+        ...result.user,
+        password: result.user.password || password
+      });
     } finally {
       setIsSubmitting(false);
     }
@@ -476,6 +486,14 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                   required
                 />
                 <Lock className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                <button
+                  type="button"
+                  onClick={() => setShowPassword(!showPassword)}
+                  className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-cyan-300 transition-colors p-0.5"
+                  title={showPassword ? 'Sembunyikan password' : 'Lihat password'}
+                >
+                  {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                </button>
               </div>
             </div>
 

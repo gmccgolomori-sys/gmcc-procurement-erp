@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { Lock, ShieldCheck, X, AlertCircle, KeyRound, Eye, EyeOff } from 'lucide-react';
 import { UserAccount } from '../types/procurement';
+import { verifyStaffPasswordHash } from '../services/firestoreSync';
 
 interface PasswordVerificationModalProps {
   user: UserAccount;
@@ -21,13 +22,21 @@ export const PasswordVerificationModal: React.FC<PasswordVerificationModalProps>
   const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState('');
 
-  const handleVerify = (e: React.FormEvent) => {
+  const handleVerify = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (password === user.password) {
+    let isValid = Boolean(user.password && password === user.password);
+    if (!isValid && user.passwordSalt && user.passwordHash) {
+      isValid = await verifyStaffPasswordHash(password, user.passwordSalt, user.passwordHash);
+    }
+    if (isValid) {
       onSuccess();
       onClose();
     } else {
-      setError(`Password salah! Password akun @${user.username} adalah: ${user.password}`);
+      setError(
+        user.password
+          ? `Password salah! Password akun @${user.username} adalah: ${user.password}`
+          : `Password salah! Silakan periksa kembali password akun @${user.username}.`
+      );
       setPassword('');
     }
   };
@@ -89,10 +98,12 @@ export const PasswordVerificationModal: React.FC<PasswordVerificationModalProps>
             </div>
           </div>
 
-          <div className="p-2.5 rounded-xl bg-slate-800/60 border border-slate-700/60 text-[11px] text-slate-400 text-center">
-            🔐 <span className="text-slate-300">Password Akun: </span>
-            <span className="font-mono font-bold text-cyan-400">{user.password}</span>
-          </div>
+          {user.password && (
+            <div className="p-2.5 rounded-xl bg-slate-800/60 border border-slate-700/60 text-[11px] text-slate-400 text-center">
+              🔐 <span className="text-slate-300">Password Akun: </span>
+              <span className="font-mono font-bold text-cyan-400">{user.password}</span>
+            </div>
+          )}
 
           <div className="flex items-center justify-end gap-2 pt-2">
             <button

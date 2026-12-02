@@ -83,8 +83,10 @@ import {
   syncErpRecordToCloud,
   syncSequenceRegistryToCloud,
   syncStaffUserToCloud,
+  verifyStaffPasswordHash,
   wipeCloudTransactionsKeepMasterAndUsers
 } from './services/firestoreSync';
+import { INITIAL_USERS } from './data/procurementMock';
 import { Navbar } from './components/Navbar';
 import { Sidebar, ActiveTab } from './components/Sidebar';
 import { LoginScreen } from './components/LoginScreen';
@@ -371,12 +373,19 @@ export default function App() {
                 if (localMatch && isRecentlyWrittenLocally(`USER:${cu.id}`, 15000)) {
                   return localMatch;
                 }
-                const hasCloudHash = Boolean(cu.passwordHash && cu.passwordSalt);
+                const hashChangedRemotely = Boolean(
+                  localMatch?.passwordHash &&
+                  cu.passwordHash &&
+                  localMatch.passwordHash !== cu.passwordHash
+                );
+                const preservedPassword = hashChangedRemotely
+                  ? (cu.password || '')
+                  : (cu.password || localMatch?.password || '');
                 return normalizeUserAccount({
                   ...localMatch,
                   ...cu,
-                  // When Cloud provides authoritative salted hash, clear stale seed plaintext password
-                  password: hasCloudHash ? '' : (cu.password || localMatch?.password || ''),
+                  // Preserve locally known password so Admin can view it; only clear if hash changed on another device
+                  password: preservedPassword,
                   passwordHash: cu.passwordHash || localMatch?.passwordHash,
                   passwordSalt: cu.passwordSalt || localMatch?.passwordSalt
                 });
@@ -394,6 +403,47 @@ export default function App() {
               });
 
               saveStoredUsers(merged);
+
+              // If any account's local password was previously cleared by earlier Cloud sync,
+              // verify against INITIAL_USERS hash locally (read-only, never mutates Firestore)
+              const candidatesToHydrate = merged.filter(
+                u => !u.password && Boolean(u.passwordHash && u.passwordSalt)
+              );
+              if (candidatesToHydrate.length > 0) {
+                void Promise.all(
+                  candidatesToHydrate.map(async u => {
+                    const seed = INITIAL_USERS.find(
+                      s =>
+                        s.id === u.id ||
+                        s.username.trim().toLowerCase() === u.username.trim().toLowerCase()
+                    );
+                    if (!seed?.password || !u.passwordSalt || !u.passwordHash) return null;
+                    const ok = await verifyStaffPasswordHash(seed.password, u.passwordSalt, u.passwordHash);
+                    return ok ? { id: u.id, password: seed.password } : null;
+                  })
+                ).then(results => {
+                  if (cancelled) return;
+                  const recovered = new Map<string, string>();
+                  results.forEach(r => {
+                    if (r) recovered.set(r.id, r.password);
+                  });
+                  if (recovered.size === 0) return;
+                  setUsers(curr => {
+                    let changed = false;
+                    const next = curr.map(item => {
+                      const pwd = recovered.get(item.id);
+                      if (pwd && !item.password) {
+                        changed = true;
+                        return normalizeUserAccount({ ...item, password: pwd });
+                      }
+                      return item;
+                    });
+                    if (changed) saveStoredUsers(next);
+                    return changed ? next : curr;
+                  });
+                });
+              }
+
               return merged;
             });
           },
@@ -674,9 +724,17 @@ export default function App() {
       }
     } catch {}
     const nowLabel = new Date().toLocaleString('id-ID', { hour12: false }) + ' WITA';
-    const loggedInUser = normalizeUserAccount({ ...user, lastLogin: nowLabel });
     const latestUsers = getStoredUsers();
-    const existsInLatest = latestUsers.some(u => u.id === loggedInUser.id);
+    const existingMatch = latestUsers.find(u => u.id === user.id);
+    const loggedInUser = normalizeUserAccount({
+      ...existingMatch,
+      ...user,
+      password: user.password || existingMatch?.password || '',
+      passwordHash: user.passwordHash || existingMatch?.passwordHash,
+      passwordSalt: user.passwordSalt || existingMatch?.passwordSalt,
+      lastLogin: nowLabel
+    });
+    const existsInLatest = Boolean(existingMatch);
     const updatedUsers = existsInLatest
       ? latestUsers.map(u => u.id === loggedInUser.id ? loggedInUser : u)
       : [...latestUsers, loggedInUser];
