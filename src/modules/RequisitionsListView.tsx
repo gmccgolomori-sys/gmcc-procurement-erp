@@ -76,8 +76,9 @@ export const RequisitionsListView: React.FC<RequisitionsListViewProps> = ({
     }).format(num);
   };
 
+  const isGm = currentUser.role === 'GM';
   const isPurchasingOrAdmin = currentUser.role === 'PURCHASING' || currentUser.role === 'ADMIN';
-  const isPrivileged = isPurchasingOrAdmin || currentUser.role === 'GM' || currentUser.role === 'DEPT_HEAD';
+  const isPrivileged = isPurchasingOrAdmin || isGm || currentUser.role === 'DEPT_HEAD';
 
   const visiblePrs = isPrivileged
     ? prs
@@ -537,46 +538,48 @@ export const RequisitionsListView: React.FC<RequisitionsListViewProps> = ({
                             </button>
                           )}
 
-                          {/* Requester workflow when PR is rejected: Edit & Re-submit OR Delete */}
+                          {/* Requester workflow when PR is rejected: Edit & Re-submit */}
                           {canRequesterModify && (
-                            <>
-                              <button
-                                onClick={() => openEditModal(pr)}
-                                className="px-2.5 py-1.5 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 border border-amber-500/30 text-[11px] font-bold flex items-center gap-1 transition-colors"
-                                title="Edit & Ajukan Kembali ke Purchasing"
-                              >
-                                <RotateCcw className="w-3 h-3" />
-                                <span>Revisi &amp; Ajukan</span>
-                              </button>
-                              {confirmDeletePrId === pr.id ? (
-                                <div className="flex items-center gap-1 bg-rose-950/70 border border-rose-500/50 rounded-lg px-2 py-1">
-                                  <button
-                                    type="button"
-                                    onClick={() => handleDeleteRejectedPR(pr)}
-                                    className="text-[10px] font-bold text-white bg-rose-600 hover:bg-rose-500 px-2 py-0.5 rounded"
-                                  >
-                                    Ya, Hapus
-                                  </button>
-                                  <button
-                                    type="button"
-                                    onClick={() => setConfirmDeletePrId(null)}
-                                    className="text-[10px] font-semibold text-slate-300 hover:text-white px-1.5 py-0.5"
-                                  >
-                                    Batal
-                                  </button>
-                                </div>
-                              ) : (
+                            <button
+                              onClick={() => openEditModal(pr)}
+                              className="px-2.5 py-1.5 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 border border-amber-500/30 text-[11px] font-bold flex items-center gap-1 transition-colors"
+                              title="Edit & Ajukan Kembali ke Purchasing"
+                            >
+                              <RotateCcw className="w-3 h-3" />
+                              <span>Revisi &amp; Ajukan</span>
+                            </button>
+                          )}
+
+                          {/* Delete PR: GM dapat menghapus PR status apa pun; Requester/Admin dapat menghapus PR yang ditolak */}
+                          {onDeletePR && (canRequesterModify || isGm) && (
+                            confirmDeletePrId === pr.id ? (
+                              <div className="flex items-center gap-1 bg-rose-950/70 border border-rose-500/50 rounded-lg px-2 py-1">
                                 <button
                                   type="button"
-                                  onClick={() => setConfirmDeletePrId(pr.id)}
-                                  className="px-2.5 py-1.5 rounded-lg bg-rose-500/20 hover:bg-rose-500/30 text-rose-300 border border-rose-500/30 text-[11px] font-bold flex items-center gap-1 transition-colors"
-                                  title="Hapus orderan PR yang ditolak"
+                                  onClick={() => handleDeleteRejectedPR(pr)}
+                                  className="text-[10px] font-bold text-white bg-rose-600 hover:bg-rose-500 px-2 py-0.5 rounded"
                                 >
-                                  <Trash2 className="w-3 h-3" />
-                                  <span>Hapus Orderan</span>
+                                  Ya, Hapus
                                 </button>
-                              )}
-                            </>
+                                <button
+                                  type="button"
+                                  onClick={() => setConfirmDeletePrId(null)}
+                                  className="text-[10px] font-semibold text-slate-300 hover:text-white px-1.5 py-0.5"
+                                >
+                                  Batal
+                                </button>
+                              </div>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDeletePrId(pr.id)}
+                                className="px-2.5 py-1.5 rounded-lg bg-rose-500/20 hover:bg-rose-500/30 text-rose-300 border border-rose-500/30 text-[11px] font-bold flex items-center gap-1 transition-colors"
+                                title={isGm ? 'Hapus dokumen PR (Wewenang GM)' : 'Hapus orderan PR yang ditolak'}
+                              >
+                                <Trash2 className="w-3 h-3" />
+                                <span>{isGm && !isRejected ? 'Hapus PR' : 'Hapus Orderan'}</span>
+                              </button>
+                            )
                           )}
                         </div>
                       </td>
@@ -698,7 +701,43 @@ export const RequisitionsListView: React.FC<RequisitionsListViewProps> = ({
               </div>
             )}
 
-            <div className="flex justify-end pt-2">
+            <div className="flex items-center justify-between gap-2 pt-2">
+              <div>
+                {isGm && onDeletePR && selectedPrForDetail.status !== 'REJECTED' && (
+                  confirmDeletePrId === `modal:${selectedPrForDetail.id}` ? (
+                    <div className="flex items-center gap-1.5 bg-rose-950/70 border border-rose-500/50 rounded-xl px-3 py-1.5">
+                      <span className="text-[11px] text-rose-200 font-semibold">Yakin hapus PR ini?</span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const pr = selectedPrForDetail;
+                          setSelectedPrForDetail(null);
+                          handleDeleteRejectedPR(pr);
+                        }}
+                        className="px-2.5 py-1 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-[11px] font-bold"
+                      >
+                        Ya, Hapus
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setConfirmDeletePrId(null)}
+                        className="px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 text-[11px] font-semibold"
+                      >
+                        Batal
+                      </button>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => setConfirmDeletePrId(`modal:${selectedPrForDetail.id}`)}
+                      className="px-3.5 py-2 rounded-xl bg-rose-500/20 hover:bg-rose-500/30 text-rose-300 border border-rose-500/30 text-xs font-bold inline-flex items-center gap-1.5 transition-colors"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      <span>Hapus PR (GM)</span>
+                    </button>
+                  )
+                )}
+              </div>
               <button
                 onClick={() => setSelectedPrForDetail(null)}
                 className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-semibold"

@@ -22,7 +22,9 @@ import {
   Calendar,
   ArrowUpDown,
   DollarSign,
-  Filter
+  Filter,
+  Trash2,
+  X
 } from 'lucide-react';
 
 interface PurchaseOrdersViewProps {
@@ -31,7 +33,9 @@ interface PurchaseOrdersViewProps {
   grns?: GoodsReceipt[];
   pettyCashPeriods?: PettyCashSettlementPeriod[];
   billingFiles?: PettyCashBillingFile[];
+  currentUser?: UserAccount;
   onUpdatePO?: (updatedPO: PurchaseOrder) => void;
+  onDeletePO?: (poId: string) => void;
   users?: UserAccount[];
 }
 
@@ -41,12 +45,17 @@ export const PurchaseOrdersView: React.FC<PurchaseOrdersViewProps> = ({
   grns = [],
   pettyCashPeriods = [],
   billingFiles = [],
+  currentUser,
   onUpdatePO,
+  onDeletePO,
   users = []
 }) => {
   const [searchTerm, setSearchTerm] = useState('');
   const [statusFilter, setStatusFilter] = useState('ALL');
   const [selectedPoForModal, setSelectedPoForModal] = useState<PurchaseOrder | null>(null);
+  const [confirmDeletePoId, setConfirmDeletePoId] = useState<string | null>(null);
+  const [poBanner, setPoBanner] = useState<{ type: 'info' | 'success'; text: string } | null>(null);
+  const isGm = currentUser?.role === 'GM';
 
   // USER REQUEST: Tambahkan filter sortir bulan dengan default MTD (Month to Date)
   const [periodMode, setPeriodMode] = useState<'MTD' | 'ALL'>('MTD');
@@ -327,6 +336,19 @@ export const PurchaseOrdersView: React.FC<PurchaseOrdersViewProps> = ({
         </div>
       </div>
 
+      {poBanner && (
+        <div className="p-3.5 rounded-xl bg-cyan-950/50 border border-cyan-500/40 text-cyan-200 text-xs flex items-center justify-between gap-3">
+          <span>{poBanner.text}</span>
+          <button
+            type="button"
+            onClick={() => setPoBanner(null)}
+            className="text-slate-400 hover:text-white"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
+
       {/* PO Table */}
       <div className="rounded-2xl bg-slate-900 border border-slate-800 shadow-xl overflow-hidden">
         <div className="overflow-x-auto">
@@ -440,13 +462,53 @@ export const PurchaseOrdersView: React.FC<PurchaseOrdersViewProps> = ({
                       </td>
 
                       <td className="px-5 py-3.5 text-right">
-                        <button
-                          onClick={() => setSelectedPoForModal(po)}
-                          className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-cyan-400 hover:text-white border border-slate-700 inline-flex items-center gap-1.5 transition-colors font-semibold"
-                        >
-                          <Eye className="w-3.5 h-3.5 text-cyan-400" />
-                          <span>Lihat PO</span>
-                        </button>
+                        <div className="flex items-center justify-end gap-1.5">
+                          <button
+                            onClick={() => setSelectedPoForModal(po)}
+                            className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-cyan-400 hover:text-white border border-slate-700 inline-flex items-center gap-1.5 transition-colors font-semibold"
+                          >
+                            <Eye className="w-3.5 h-3.5 text-cyan-400" />
+                            <span>Lihat PO</span>
+                          </button>
+
+                          {isGm && onDeletePO && (
+                            confirmDeletePoId === po.id ? (
+                              <div className="flex items-center gap-1 bg-rose-950/70 border border-rose-500/50 rounded-lg px-2 py-1">
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    onDeletePO(po.id);
+                                    setConfirmDeletePoId(null);
+                                    setPoBanner({
+                                      type: 'info',
+                                      text: `Purchase Order ${po.poNumber} berhasil dihapus dari sistem.`
+                                    });
+                                  }}
+                                  className="text-[10px] font-bold text-white bg-rose-600 hover:bg-rose-500 px-2 py-0.5 rounded"
+                                >
+                                  Ya, Hapus
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setConfirmDeletePoId(null)}
+                                  className="text-[10px] font-semibold text-slate-300 hover:text-white px-1.5 py-0.5"
+                                >
+                                  Batal
+                                </button>
+                              </div>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDeletePoId(po.id)}
+                                className="px-2.5 py-1.5 rounded-lg bg-rose-500/20 hover:bg-rose-500/30 text-rose-300 border border-rose-500/30 inline-flex items-center gap-1 transition-colors font-bold text-xs"
+                                title="Hapus Purchase Order (Wewenang GM)"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                                <span>Hapus</span>
+                              </button>
+                            )
+                          )}
+                        </div>
                       </td>
                     </tr>
                   );

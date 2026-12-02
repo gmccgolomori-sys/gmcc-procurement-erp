@@ -280,7 +280,7 @@ export const saveStoredGRNs = (data: GoodsReceipt[]) => {
   return safeSet(KEYS.GRNS, JSON.stringify(compacted));
 };
 
-export const getStoredBankAccounts = (): CompanyBankAccount[] => getAndMergeById(KEYS.BANK_ACCOUNTS, INITIAL_COMPANY_BANK_ACCOUNTS);
+export const getStoredBankAccounts = (): CompanyBankAccount[] => getOrInit(KEYS.BANK_ACCOUNTS, INITIAL_COMPANY_BANK_ACCOUNTS);
 export const saveStoredBankAccounts = (data: CompanyBankAccount[]) => safeSet(KEYS.BANK_ACCOUNTS, JSON.stringify(data));
 
 export const getStoredFoodFlash = (): FoodFlashRecord[] => getOrInit(KEYS.FOOD_FLASH, INITIAL_FOOD_FLASH);

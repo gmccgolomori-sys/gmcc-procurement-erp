@@ -15,7 +15,9 @@ import {
   RefreshCw,
   Sparkles,
   Filter,
-  Layers
+  Layers,
+  Trash2,
+  X
 } from 'lucide-react';
 
 export type PeriodFilterMode = 'MTD' | 'YTD' | 'QTD' | 'SEMESTER' | 'MANUAL';
@@ -26,6 +28,7 @@ interface DailyFoodFlashViewProps {
   currentUser: UserAccount;
   onUpdateRecord: (record: FoodFlashRecord) => void;
   onAddRecord: (record: FoodFlashRecord) => void;
+  onDeleteRecord?: (recordId: string) => void;
 }
 
 export const DailyFoodFlashView: React.FC<DailyFoodFlashViewProps> = ({
@@ -33,13 +36,17 @@ export const DailyFoodFlashView: React.FC<DailyFoodFlashViewProps> = ({
   grns,
   currentUser,
   onUpdateRecord,
-  onAddRecord
+  onAddRecord,
+  onDeleteRecord
 }) => {
   const [activeSegment, setActiveSegment] = useState<'GABUNGAN' | 'NUKA' | 'MICE'>('GABUNGAN');
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editMiceRevenue, setEditMiceRevenue] = useState<string>('');
   const [editNukaRevenue, setEditNukaRevenue] = useState<string>('');
   const [showAddModal, setShowAddModal] = useState(false);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [flashBanner, setFlashBanner] = useState<{ type: 'success' | 'info'; text: string } | null>(null);
+  const isGm = currentUser.role === 'GM';
 
   // Period Filter States: MTD, YTD, QTD, SEMESTER, MANUAL
   const [periodMode, setPeriodMode] = useState<PeriodFilterMode>('MTD');
@@ -543,7 +550,10 @@ export const DailyFoodFlashView: React.FC<DailyFoodFlashViewProps> = ({
                 }
                 count++;
               });
-              alert(`Sinkronisasi berhasil! ${count} tanggal data biaya penerimaan barang (GRN) telah diperbarui ke Daily Food Flash.`);
+              setFlashBanner({
+                type: 'success',
+                text: `Sinkronisasi berhasil! ${count} tanggal data biaya penerimaan barang (GRN) telah diperbarui ke Daily Food Flash.`
+              });
             }}
             className="px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-emerald-500/30 text-emerald-300 text-xs font-semibold flex items-center gap-1.5 transition-colors shadow-sm"
             title="Sinkronkan data penerimaan barang GRN langsung ke penyimpanan Food Flash"
@@ -572,6 +582,25 @@ export const DailyFoodFlashView: React.FC<DailyFoodFlashViewProps> = ({
           </button>
         </div>
       </div>
+
+      {flashBanner && (
+        <div
+          className={`p-3.5 rounded-xl border text-xs flex items-center justify-between gap-3 ${
+            flashBanner.type === 'success'
+              ? 'bg-emerald-950/50 border-emerald-500/40 text-emerald-200'
+              : 'bg-cyan-950/50 border-cyan-500/40 text-cyan-200'
+          }`}
+        >
+          <span>{flashBanner.text}</span>
+          <button
+            type="button"
+            onClick={() => setFlashBanner(null)}
+            className="text-slate-400 hover:text-white"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
 
       {/* Informational Banner: Otomatisasi Aliran Data Penerimaan Barang (GRN) ke Daily Food Flash */}
       <div className="p-3.5 rounded-2xl bg-gradient-to-r from-emerald-950/30 via-slate-900 to-cyan-950/30 border border-emerald-500/20 text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-lg">
@@ -1079,13 +1108,51 @@ export const DailyFoodFlashView: React.FC<DailyFoodFlashViewProps> = ({
                           </button>
                         </div>
                       ) : (
-                        <button
-                          onClick={() => startEdit(rec)}
-                          className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-cyan-400 hover:text-white"
-                          title="Ubah Omset"
-                        >
-                          <Edit3 className="w-3.5 h-3.5" />
-                        </button>
+                        <div className="flex items-center justify-end gap-1.5">
+                          <button
+                            onClick={() => startEdit(rec)}
+                            className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-cyan-400 hover:text-white"
+                            title="Ubah Omset"
+                          >
+                            <Edit3 className="w-3.5 h-3.5" />
+                          </button>
+                          {isGm && onDeleteRecord && records.some(r => r.id === rec.id) && (
+                            confirmDeleteId === rec.id ? (
+                              <div className="flex items-center gap-1 bg-rose-950/70 border border-rose-500/50 rounded-lg px-2 py-0.5">
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    onDeleteRecord(rec.id);
+                                    setConfirmDeleteId(null);
+                                    setFlashBanner({
+                                      type: 'info',
+                                      text: `Catatan Daily Food Flash tanggal ${rec.date} berhasil dihapus.`
+                                    });
+                                  }}
+                                  className="text-[10px] font-bold text-white bg-rose-600 hover:bg-rose-500 px-1.5 py-0.5 rounded"
+                                >
+                                  Ya, Hapus
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setConfirmDeleteId(null)}
+                                  className="text-[10px] font-semibold text-slate-300 hover:text-white px-1 py-0.5"
+                                >
+                                  Batal
+                                </button>
+                              </div>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDeleteId(rec.id)}
+                                className="p-1.5 rounded-lg bg-slate-800 hover:bg-rose-950/70 text-slate-400 hover:text-rose-300 border border-slate-700"
+                                title="Hapus Catatan Daily Food Flash (Khusus GM)"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            )
+                          )}
+                        </div>
                       )}
                     </td>
                   </tr>

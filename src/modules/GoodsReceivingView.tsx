@@ -59,6 +59,7 @@ interface GoodsReceivingViewProps {
   onSaveGRN: (grn: GoodsReceipt, updatedPO: PurchaseOrder) => void;
   onUpdateGRN?: (updatedGRN: GoodsReceipt) => void;
   onUpdatePO?: (updatedPO: PurchaseOrder) => void;
+  onDeleteGRN?: (grnId: string) => void;
 }
 
 export const GoodsReceivingView: React.FC<GoodsReceivingViewProps> = ({
@@ -70,7 +71,8 @@ export const GoodsReceivingView: React.FC<GoodsReceivingViewProps> = ({
   users = [],
   onSaveGRN,
   onUpdateGRN,
-  onUpdatePO
+  onUpdatePO,
+  onDeleteGRN
 }) => {
   // Strict access control: hanya DEPT_HEAD, GM, dan PURCHASING yang dapat menerima barang & mengedit GRN
   const isAuthorizedGrnActor =
@@ -80,6 +82,8 @@ export const GoodsReceivingView: React.FC<GoodsReceivingViewProps> = ({
   const canReceiveGoods = isAuthorizedGrnActor;
   const canEditGrn = isAuthorizedGrnActor;
   const canClosePartialPo = isAuthorizedGrnActor;
+  const isGm = currentUser.role === 'GM';
+  const [confirmDeleteGrnId, setConfirmDeleteGrnId] = useState<string | null>(null);
 
   const getGrnActorRoleLabel = (): string => {
     if (currentUser.role === 'GM') return 'General Manager';
@@ -1054,6 +1058,43 @@ export const GoodsReceivingView: React.FC<GoodsReceivingViewProps> = ({
                           <Printer className="w-3.5 h-3.5" />
                           <span>Cetak Bukti GRN</span>
                         </button>
+                        {isGm && onDeleteGRN && (
+                          confirmDeleteGrnId === g.id ? (
+                            <div className="flex items-center gap-1 bg-rose-950/70 border border-rose-500/50 rounded-lg px-2 py-1">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  onDeleteGRN(g.id);
+                                  setConfirmDeleteGrnId(null);
+                                  setStatusBanner({
+                                    type: 'success',
+                                    text: `Dokumen GRN ${g.grnNumber} berhasil dihapus dari sistem.`
+                                  });
+                                }}
+                                className="text-[10px] font-bold text-white bg-rose-600 hover:bg-rose-500 px-2 py-0.5 rounded"
+                              >
+                                Ya, Hapus
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDeleteGrnId(null)}
+                                className="text-[10px] font-semibold text-slate-300 hover:text-white px-1.5 py-0.5"
+                              >
+                                Batal
+                              </button>
+                            </div>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDeleteGrnId(g.id)}
+                              className="px-2.5 py-1.5 rounded-lg bg-rose-500/20 hover:bg-rose-500/30 text-rose-300 border border-rose-500/30 inline-flex items-center gap-1 font-bold text-xs transition-colors"
+                              title="Hapus Dokumen GRN (Khusus GM)"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                              <span>Hapus</span>
+                            </button>
+                          )
+                        )}
                       </div>
                     </td>
                   </tr>

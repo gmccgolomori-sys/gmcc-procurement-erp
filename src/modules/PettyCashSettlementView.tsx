@@ -695,6 +695,8 @@ export const PettyCashSettlementView: React.FC<PettyCashSettlementViewProps> = (
   const [newPaidBy, setNewPaidBy] = useState('Agus');
   const [manualExpenseError, setManualExpenseError] = useState<string | null>(null);
   const [confirmDeletePeriodId, setConfirmDeletePeriodId] = useState<string | null>(null);
+  const [confirmDeleteItemId, setConfirmDeleteItemId] = useState<string | null>(null);
+  const isGmOrAdmin = currentUser.role === 'GM' || currentUser.role === 'ADMIN';
 
   // Resolve Cost Center Pembebanan for any Petty Cash item (direct, linked GRN, or linked PO)
   const resolveItemCostCenter = (item: Pick<ExpenseReceiptProof, 'costCenterName' | 'grnNumber' | 'poNumber' | 'department'>): string => {
@@ -1732,18 +1734,28 @@ export const PettyCashSettlementView: React.FC<PettyCashSettlementViewProps> = (
             </select>
           </div>
 
-          {onDeletePeriod && periods.length > 1 && (
+          {onDeletePeriod && (periods.length > 1 || isGmOrAdmin) && (
             confirmDeletePeriodId === activePeriod.id ? (
               <div className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-rose-950/70 border border-rose-500/40 text-xs">
-                <span className="text-rose-200 font-semibold">Hapus periode?</span>
+                <span className="text-rose-200 font-semibold">
+                  {periods.length > 1 ? 'Hapus periode?' : 'Kosongkan semua item periode?'}
+                </span>
                 <button
                   type="button"
                   onClick={() => {
+                    const isLastPeriod = periods.length <= 1;
                     onDeletePeriod(activePeriod.id);
-                    const remaining = periods.filter(p => p.id !== activePeriod.id);
-                    if (remaining[0]) setSelectedPeriodId(remaining[0].id);
+                    if (!isLastPeriod) {
+                      const remaining = periods.filter(p => p.id !== activePeriod.id);
+                      if (remaining[0]) setSelectedPeriodId(remaining[0].id);
+                    }
                     setConfirmDeletePeriodId(null);
-                    showStatusBanner('info', `Periode kas kecil "${activePeriod.periodName}" berhasil dihapus.`);
+                    showStatusBanner(
+                      'info',
+                      isLastPeriod
+                        ? `Seluruh transaksi pada periode "${activePeriod.periodName}" berhasil dikosongkan.`
+                        : `Periode kas kecil "${activePeriod.periodName}" berhasil dihapus.`
+                    );
                   }}
                   className="px-2 py-0.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white font-bold text-[11px]"
                 >
@@ -1762,7 +1774,7 @@ export const PettyCashSettlementView: React.FC<PettyCashSettlementViewProps> = (
                 type="button"
                 onClick={() => setConfirmDeletePeriodId(activePeriod.id)}
                 className="p-2 rounded-xl bg-slate-800 hover:bg-rose-900/40 text-slate-400 hover:text-rose-400 border border-slate-700 transition-colors"
-                title="Hapus periode kas kecil ini"
+                title={periods.length > 1 ? 'Hapus periode kas kecil ini' : 'Kosongkan seluruh transaksi periode kas kecil ini (Wewenang GM/Admin)'}
               >
                 <Trash2 className="w-3.5 h-3.5" />
               </button>
@@ -2369,13 +2381,36 @@ export const PettyCashSettlementView: React.FC<PettyCashSettlementViewProps> = (
                         >
                           JV Form
                         </button>
-                        <button
-                          onClick={() => handleDeleteItem(item.id)}
-                          className="p-1 rounded hover:bg-rose-500/20 text-slate-500 hover:text-rose-400 transition-colors"
-                          title="Hapus baris pengeluaran"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
+                        {confirmDeleteItemId === item.id ? (
+                          <div className="flex items-center gap-1 bg-rose-950/70 border border-rose-500/50 rounded-lg px-1.5 py-0.5">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                handleDeleteItem(item.id);
+                                setConfirmDeleteItemId(null);
+                              }}
+                              className="text-[10px] font-bold text-white bg-rose-600 hover:bg-rose-500 px-1.5 py-0.5 rounded"
+                            >
+                              Ya
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDeleteItemId(null)}
+                              className="text-[10px] font-semibold text-slate-300 hover:text-white px-1 py-0.5"
+                            >
+                              Batal
+                            </button>
+                          </div>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDeleteItemId(item.id)}
+                            className="p-1 rounded hover:bg-rose-500/20 text-slate-500 hover:text-rose-400 transition-colors"
+                            title="Hapus baris pengeluaran"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
                       </div>
                     </td>
                   </tr>

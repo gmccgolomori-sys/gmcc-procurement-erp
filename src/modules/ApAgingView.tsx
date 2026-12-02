@@ -58,6 +58,7 @@ interface ApAgingViewProps {
   apEntries: ApAgingEntry[];
   currentUser: UserAccount;
   onUpdateGRN: (updatedGrn: GoodsReceipt) => void;
+  onDeleteGRN?: (grnId: string) => void;
   onAddApEntry: (entry: ApAgingEntry) => void;
   onUpdateApEntry: (entry: ApAgingEntry) => void;
   onDeleteApEntry: (entryId: string) => void;
@@ -106,6 +107,7 @@ export const ApAgingView: React.FC<ApAgingViewProps> = ({
   apEntries,
   currentUser,
   onUpdateGRN,
+  onDeleteGRN,
   onAddApEntry,
   onUpdateApEntry,
   onDeleteApEntry
@@ -117,6 +119,8 @@ export const ApAgingView: React.FC<ApAgingViewProps> = ({
   const [statusFilter, setStatusFilter] = useState<'ALL' | 'UNPAID' | 'PAID'>('UNPAID');
   const [typeFilter, setTypeFilter] = useState<TypeFilter>('ALL');
   const [feedbackBanner, setFeedbackBanner] = useState<{ type: 'success' | 'info' | 'error'; text: string } | null>(null);
+  const [confirmDeleteGrnId, setConfirmDeleteGrnId] = useState<string | null>(null);
+  const isGm = currentUser.role === 'GM';
 
   const availableBankAccounts = useMemo(
     () => getStoredBankAccounts().filter(b => b.isActive),
@@ -1586,6 +1590,43 @@ export const ApAgingView: React.FC<ApAgingViewProps> = ({
                               <span className="text-[10px] text-slate-500 font-mono">
                                 Ref: {item.settlementRef || 'Transfer'}
                               </span>
+                            )}
+
+                            {item.source === 'GRN' && item.grn && isGm && onDeleteGRN && (
+                              confirmDeleteGrnId === item.grn.id ? (
+                                <div className="flex items-center gap-1 bg-rose-950/70 border border-rose-500/50 rounded-lg px-2 py-1">
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      onDeleteGRN(item.grn!.id);
+                                      setConfirmDeleteGrnId(null);
+                                      setFeedbackBanner({
+                                        type: 'info',
+                                        text: `Tagihan GRN ${item.docNumber} (${item.partnerName}) berhasil dihapus dari AP Aging & Receiving.`
+                                      });
+                                    }}
+                                    className="text-[10px] font-bold text-white bg-rose-600 hover:bg-rose-500 px-2 py-0.5 rounded"
+                                  >
+                                    Ya, Hapus
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => setConfirmDeleteGrnId(null)}
+                                    className="text-[10px] font-semibold text-slate-300 hover:text-white px-1.5 py-0.5"
+                                  >
+                                    Batal
+                                  </button>
+                                </div>
+                              ) : (
+                                <button
+                                  type="button"
+                                  onClick={() => setConfirmDeleteGrnId(item.grn!.id)}
+                                  className="p-1.5 rounded-lg bg-slate-800 hover:bg-rose-950/70 text-slate-400 hover:text-rose-300 border border-slate-700"
+                                  title="Hapus Tagihan GRN (Khusus GM)"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              )
                             )}
                           </div>
                         </td>

@@ -58,6 +58,8 @@ export const RecipeCostCenterView: React.FC<RecipeCostCenterViewProps> = ({
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [editingRecipeId, setEditingRecipeId] = useState<string | null>(null);
   const [printableRecipe, setPrintableRecipe] = useState<RecipeCostRecord | null>(null);
+  const [confirmDeleteRecipeId, setConfirmDeleteRecipeId] = useState<string | null>(null);
+  const [recipeBanner, setRecipeBanner] = useState<{ type: 'success' | 'error' | 'info'; text: string } | null>(null);
 
   // Form states
   const [recipeName, setRecipeName] = useState('');
@@ -273,11 +275,11 @@ export const RecipeCostCenterView: React.FC<RecipeCostCenterViewProps> = ({
   const handleSaveRecipe = (e: React.FormEvent) => {
     e.preventDefault();
     if (!recipeName.trim()) {
-      alert('Nama resep tidak boleh kosong!');
+      setRecipeBanner({ type: 'error', text: 'Nama resep tidak boleh kosong!' });
       return;
     }
     if (recipeIngredients.length === 0) {
-      alert('Tambahkan setidaknya 1 bahan baku pengadaan dari daftar harga!');
+      setRecipeBanner({ type: 'error', text: 'Tambahkan setidaknya 1 bahan baku pengadaan dari daftar harga!' });
       return;
     }
 
@@ -324,10 +326,10 @@ export const RecipeCostCenterView: React.FC<RecipeCostCenterViewProps> = ({
 
     if (editingRecipeId) {
       onEditRecipe(record);
-      alert(`Resep "${record.recipeName}" berhasil diperbarui!`);
+      setRecipeBanner({ type: 'success', text: `Resep "${record.recipeName}" berhasil diperbarui!` });
     } else {
       onAddRecipe(record);
-      alert(`Resep standar "${record.recipeName}" berhasil disimpan ke Recipe Cost Center!`);
+      setRecipeBanner({ type: 'success', text: `Resep standar "${record.recipeName}" berhasil disimpan ke Recipe Cost Center!` });
     }
 
     setIsModalOpen(false);
@@ -573,6 +575,27 @@ export const RecipeCostCenterView: React.FC<RecipeCostCenterViewProps> = ({
         </div>
       </div>
 
+      {recipeBanner && (
+        <div
+          className={`p-3.5 rounded-xl border text-xs flex items-center justify-between gap-3 ${
+            recipeBanner.type === 'success'
+              ? 'bg-emerald-950/50 border-emerald-500/40 text-emerald-200'
+              : recipeBanner.type === 'error'
+              ? 'bg-rose-950/50 border-rose-500/40 text-rose-200'
+              : 'bg-cyan-950/50 border-cyan-500/40 text-cyan-200'
+          }`}
+        >
+          <span>{recipeBanner.text}</span>
+          <button
+            type="button"
+            onClick={() => setRecipeBanner(null)}
+            className="text-slate-400 hover:text-white"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
+
       {/* Filter and Search Bar */}
       <div className="p-4 rounded-2xl bg-slate-900 border border-slate-800 shadow-xl flex flex-col md:flex-row items-center justify-between gap-3 text-xs">
         <div className="relative w-full md:w-80">
@@ -753,17 +776,37 @@ export const RecipeCostCenterView: React.FC<RecipeCostCenterViewProps> = ({
                   >
                     <Edit3 className="w-3.5 h-3.5" />
                   </button>
-                  <button
-                    onClick={() => {
-                      if (confirm(`Hapus resep "${recipe.recipeName}"?`)) {
-                        onDeleteRecipe(recipe.id);
-                      }
-                    }}
-                    className="p-1.5 rounded-lg text-slate-400 hover:text-rose-400 hover:bg-rose-500/10 transition-colors"
-                    title="Hapus Resep"
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                  </button>
+                  {confirmDeleteRecipeId === recipe.id ? (
+                    <div className="flex items-center gap-1 bg-rose-950/70 border border-rose-500/50 rounded-lg px-2 py-0.5">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onDeleteRecipe(recipe.id);
+                          setConfirmDeleteRecipeId(null);
+                          setRecipeBanner({ type: 'info', text: `Resep "${recipe.recipeName}" berhasil dihapus.` });
+                        }}
+                        className="text-[10px] font-bold text-white bg-rose-600 hover:bg-rose-500 px-1.5 py-0.5 rounded"
+                      >
+                        Ya, Hapus
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setConfirmDeleteRecipeId(null)}
+                        className="text-[10px] font-semibold text-slate-300 hover:text-white px-1 py-0.5"
+                      >
+                        Batal
+                      </button>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => setConfirmDeleteRecipeId(recipe.id)}
+                      className="p-1.5 rounded-lg text-slate-400 hover:text-rose-400 hover:bg-rose-500/10 transition-colors"
+                      title="Hapus Resep"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  )}
                 </div>
               </div>
             </div>

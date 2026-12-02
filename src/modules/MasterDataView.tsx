@@ -96,9 +96,12 @@ export const MasterDataView: React.FC<MasterDataViewProps> = ({
                         currentUser.name.toLowerCase().includes('finance') || 
                         currentUser.role === 'DEPT_HEAD';
   const canViewVendors = !isRequestor && (currentUser.role === 'ADMIN' || currentUser.role === 'GM' || isFinanceUser);
+  const canDeleteBank = !isRequestor && (canDeleteMaster || isFinanceUser);
 
   const [activeTab, setActiveTab] = useState<'ITEMS' | 'VENDORS' | 'DEPTS' | 'COST_CENTERS' | 'COA' | 'BANK_ACCOUNTS'>('ITEMS');
   const [searchTerm, setSearchTerm] = useState('');
+  const [confirmDeleteKey, setConfirmDeleteKey] = useState<string | null>(null);
+  const [masterBanner, setMasterBanner] = useState<{ type: 'success' | 'info' | 'error'; text: string } | null>(null);
 
   // Excel Import States & Handlers
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -150,7 +153,7 @@ export const MasterDataView: React.FC<MasterDataViewProps> = ({
         const rawData: any[] = XLSX.utils.sheet_to_json(ws, { defval: '' });
 
         if (!rawData || rawData.length === 0) {
-          alert('File Excel kosong atau tidak terbaca format tabelnya.');
+          setMasterBanner({ type: 'error', text: 'File Excel kosong atau tidak terbaca format tabelnya.' });
           setIsProcessingFile(false);
           return;
         }
@@ -201,13 +204,13 @@ export const MasterDataView: React.FC<MasterDataViewProps> = ({
         });
 
         if (newItems.length === 0) {
-          alert('Tidak ada baris barang valid yang terbaca. Pastikan ada kolom "Nama Barang" pada file Excel.');
+          setMasterBanner({ type: 'error', text: 'Tidak ada baris barang valid yang terbaca. Pastikan ada kolom "Nama Barang" pada file Excel.' });
         } else {
           setParsedImportItems(newItems);
           setShowImportModal(true);
         }
       } catch (err: any) {
-        alert('Gagal membaca file Excel: ' + (err.message || 'Format tidak valid.'));
+        setMasterBanner({ type: 'error', text: 'Gagal membaca file Excel: ' + (err.message || 'Format tidak valid.') });
       } finally {
         setIsProcessingFile(false);
         if (e.target) e.target.value = '';
@@ -617,15 +620,19 @@ export const MasterDataView: React.FC<MasterDataViewProps> = ({
   };
 
   const handleDeleteBank = (id: string) => {
-    if (isRequestor) {
-      alert('Requestor tidak memiliki izin menghapus data rekening bank.');
+    if (!canDeleteBank) {
+      setMasterBanner({ type: 'error', text: 'Anda tidak memiliki izin menghapus data rekening bank.' });
       return;
     }
-    if (confirm('Apakah Anda yakin ingin menghapus rekening bank ini dari master data?')) {
-      const updated = bankAccounts.filter(b => b.id !== id);
-      setBankAccounts(updated);
-      saveStoredBankAccounts(updated);
-    }
+    const target = bankAccounts.find(b => b.id === id);
+    const updated = bankAccounts.filter(b => b.id !== id);
+    setBankAccounts(updated);
+    saveStoredBankAccounts(updated);
+    setConfirmDeleteKey(null);
+    setMasterBanner({
+      type: 'info',
+      text: `Rekening bank ${target ? `${target.bankName} (${target.accountNumber})` : ''} berhasil dihapus dari Master Data.`
+    });
   };
 
   const handleToggleBankActive = (id: string) => {
@@ -850,7 +857,7 @@ export const MasterDataView: React.FC<MasterDataViewProps> = ({
   const handleSaveVendor = (e: React.FormEvent) => {
     e.preventDefault();
     if (!newVenName.trim()) {
-      alert('Nama Vendor Rekanan wajib diisi.');
+      setMasterBanner({ type: 'error', text: 'Nama Vendor Rekanan wajib diisi.' });
       return;
     }
 
@@ -879,7 +886,10 @@ export const MasterDataView: React.FC<MasterDataViewProps> = ({
         onEditVendor(updatedVendor);
       }
       setShowEditVendorModal(false);
-      alert(`Vendor rekanan ${updatedVendor.name} (${newVenPaymentTerm === 'CREDIT' ? 'Credit' : 'Cash Purchase'}) berhasil diperbarui!`);
+      setMasterBanner({
+        type: 'success',
+        text: `Vendor rekanan ${updatedVendor.name} (${newVenPaymentTerm === 'CREDIT' ? 'Credit' : 'Cash Purchase'}) berhasil diperbarui!`
+      });
     } else {
       const vendor: Vendor = {
         id: `ven-${Date.now()}`,
@@ -903,7 +913,10 @@ export const MasterDataView: React.FC<MasterDataViewProps> = ({
 
       onAddVendor(vendor);
       setShowAddVendorModal(false);
-      alert(`Rekanan vendor baru "${vendor.name}" (${vendor.code} - ${newVenPaymentTerm === 'CREDIT' ? 'Credit' : 'Cash Purchase'}) berhasil ditambahkan!`);
+      setMasterBanner({
+        type: 'success',
+        text: `Rekanan vendor baru "${vendor.name}" (${vendor.code} - ${newVenPaymentTerm === 'CREDIT' ? 'Credit' : 'Cash Purchase'}) berhasil ditambahkan!`
+      });
     }
 
     setNewVenName('');
@@ -981,7 +994,7 @@ export const MasterDataView: React.FC<MasterDataViewProps> = ({
   const handleSaveCoa = (e: React.FormEvent) => {
     e.preventDefault();
     if (!coaCode || !coaName) {
-      alert('Kode Akun dan Nama COA wajib diisi.');
+      setMasterBanner({ type: 'error', text: 'Kode Akun dan Nama COA wajib diisi.' });
       return;
     }
     if (editingCoaId && onEditCoa) {
@@ -1029,6 +1042,27 @@ export const MasterDataView: React.FC<MasterDataViewProps> = ({
 
   return (
     <div className="space-y-6">
+      {masterBanner && (
+        <div
+          className={`p-3.5 rounded-xl border text-xs flex items-center justify-between gap-3 ${
+            masterBanner.type === 'success'
+              ? 'bg-emerald-950/50 border-emerald-500/40 text-emerald-200'
+              : masterBanner.type === 'error'
+              ? 'bg-rose-950/50 border-rose-500/40 text-rose-200'
+              : 'bg-cyan-950/50 border-cyan-500/40 text-cyan-200'
+          }`}
+        >
+          <span>{masterBanner.text}</span>
+          <button
+            type="button"
+            onClick={() => setMasterBanner(null)}
+            className="text-slate-400 hover:text-white"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
+
       {/* Top Header */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
@@ -1456,18 +1490,37 @@ export const MasterDataView: React.FC<MasterDataViewProps> = ({
                               <Edit2 className="w-3.5 h-3.5" />
                             </button>
                             {canDeleteItem && onDeleteItem && (
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  if (confirm(`Hapus item "${it.name}" dari katalog master?`)) {
-                                    onDeleteItem(it.id);
-                                  }
-                                }}
-                                className="p-1.5 rounded-lg bg-slate-800 hover:bg-rose-950/60 text-slate-400 hover:text-rose-400 transition-colors"
-                                title="Hapus Item"
-                              >
-                                <Trash2 className="w-3.5 h-3.5" />
-                              </button>
+                              confirmDeleteKey === `item:${it.id}` ? (
+                                <div className="flex items-center gap-1 bg-rose-950/70 border border-rose-500/50 rounded-lg px-2 py-0.5">
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      onDeleteItem(it.id);
+                                      setConfirmDeleteKey(null);
+                                      setMasterBanner({ type: 'info', text: `Item "${it.name}" berhasil dihapus dari katalog master.` });
+                                    }}
+                                    className="text-[10px] font-bold text-white bg-rose-600 hover:bg-rose-500 px-1.5 py-0.5 rounded"
+                                  >
+                                    Ya, Hapus
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => setConfirmDeleteKey(null)}
+                                    className="text-[10px] font-semibold text-slate-300 hover:text-white px-1 py-0.5"
+                                  >
+                                    Batal
+                                  </button>
+                                </div>
+                              ) : (
+                                <button
+                                  type="button"
+                                  onClick={() => setConfirmDeleteKey(`item:${it.id}`)}
+                                  className="p-1.5 rounded-lg bg-slate-800 hover:bg-rose-950/60 text-slate-400 hover:text-rose-400 transition-colors"
+                                  title="Hapus Item"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              )
                             )}
                           </div>
                         </td>
@@ -1516,17 +1569,37 @@ export const MasterDataView: React.FC<MasterDataViewProps> = ({
                       <Edit2 className="w-3.5 h-3.5" />
                     </button>
                     {canDeleteMaster && onDeleteVendor && (
-                      <button
-                        onClick={() => {
-                          if (confirm(`Yakin ingin menghapus rekanan vendor ${v.name}?`)) {
-                            onDeleteVendor(v.id);
-                          }
-                        }}
-                        className="p-1 rounded bg-slate-800 text-slate-400 hover:text-rose-400"
-                        title="Hapus Vendor"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
+                      confirmDeleteKey === `vendor:${v.id}` ? (
+                        <div className="flex items-center gap-1 bg-rose-950/70 border border-rose-500/50 rounded-lg px-2 py-0.5">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              onDeleteVendor(v.id);
+                              setConfirmDeleteKey(null);
+                              setMasterBanner({ type: 'info', text: `Rekanan vendor "${v.name}" berhasil dihapus.` });
+                            }}
+                            className="text-[10px] font-bold text-white bg-rose-600 hover:bg-rose-500 px-1.5 py-0.5 rounded"
+                          >
+                            Ya, Hapus
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDeleteKey(null)}
+                            className="text-[10px] font-semibold text-slate-300 hover:text-white px-1 py-0.5"
+                          >
+                            Batal
+                          </button>
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeleteKey(`vendor:${v.id}`)}
+                          className="p-1 rounded bg-slate-800 text-slate-400 hover:text-rose-400"
+                          title="Hapus Vendor"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      )
                     )}
                   </div>
                 </div>
@@ -1601,17 +1674,37 @@ export const MasterDataView: React.FC<MasterDataViewProps> = ({
                           <Edit2 className="w-3.5 h-3.5" />
                         </button>
                         {canDeleteMaster && (
-                          <button
-                            onClick={() => {
-                              if (confirm(`Yakin ingin menghapus departemen ${dept.name}?`)) {
-                                onDeleteDepartment(dept.id);
-                              }
-                            }}
-                            className="p-1.5 rounded-lg bg-slate-800 hover:bg-rose-900/40 text-rose-400 transition-colors"
-                            title="Hapus Departemen"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
+                          confirmDeleteKey === `dept:${dept.id}` ? (
+                            <div className="flex items-center gap-1 bg-rose-950/70 border border-rose-500/50 rounded-lg px-2 py-0.5">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  onDeleteDepartment(dept.id);
+                                  setConfirmDeleteKey(null);
+                                  setMasterBanner({ type: 'info', text: `Departemen "${dept.name}" berhasil dihapus.` });
+                                }}
+                                className="text-[10px] font-bold text-white bg-rose-600 hover:bg-rose-500 px-1.5 py-0.5 rounded"
+                              >
+                                Ya, Hapus
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDeleteKey(null)}
+                                className="text-[10px] font-semibold text-slate-300 hover:text-white px-1 py-0.5"
+                              >
+                                Batal
+                              </button>
+                            </div>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDeleteKey(`dept:${dept.id}`)}
+                              className="p-1.5 rounded-lg bg-slate-800 hover:bg-rose-900/40 text-rose-400 transition-colors"
+                              title="Hapus Departemen"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          )
                         )}
                       </div>
                     </td>
@@ -1664,17 +1757,37 @@ export const MasterDataView: React.FC<MasterDataViewProps> = ({
                           <Edit2 className="w-3.5 h-3.5" />
                         </button>
                         {canDeleteMaster && (
-                          <button
-                            onClick={() => {
-                              if (confirm(`Yakin ingin menghapus cost center ${cc.name} (${cc.code})?`)) {
-                                onDeleteCostCenter(cc.id);
-                              }
-                            }}
-                            className="p-1.5 rounded-lg bg-slate-800 hover:bg-rose-900/40 text-rose-400 transition-colors"
-                            title="Hapus Cost Center"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
+                          confirmDeleteKey === `cc:${cc.id}` ? (
+                            <div className="flex items-center gap-1 bg-rose-950/70 border border-rose-500/50 rounded-lg px-2 py-0.5">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  onDeleteCostCenter(cc.id);
+                                  setConfirmDeleteKey(null);
+                                  setMasterBanner({ type: 'info', text: `Cost Center "${cc.name}" (${cc.code}) berhasil dihapus.` });
+                                }}
+                                className="text-[10px] font-bold text-white bg-rose-600 hover:bg-rose-500 px-1.5 py-0.5 rounded"
+                              >
+                                Ya, Hapus
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDeleteKey(null)}
+                                className="text-[10px] font-semibold text-slate-300 hover:text-white px-1 py-0.5"
+                              >
+                                Batal
+                              </button>
+                            </div>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDeleteKey(`cc:${cc.id}`)}
+                              className="p-1.5 rounded-lg bg-slate-800 hover:bg-rose-900/40 text-rose-400 transition-colors"
+                              title="Hapus Cost Center"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          )
                         )}
                       </div>
                     </td>
@@ -1766,17 +1879,37 @@ export const MasterDataView: React.FC<MasterDataViewProps> = ({
                               <Edit2 className="w-3.5 h-3.5" />
                             </button>
                             {canDeleteMaster && (
-                              <button
-                                onClick={() => {
-                                  if (confirm(`Yakin ingin menghapus akun COA ${coa.name} (${coa.code})?`)) {
-                                    if (onDeleteCoa) onDeleteCoa(coa.id);
-                                  }
-                                }}
-                                className="p-1.5 rounded-lg bg-slate-800 hover:bg-rose-900/40 text-rose-400 transition-colors"
-                                title="Hapus Akun COA"
-                              >
-                                <Trash2 className="w-3.5 h-3.5" />
-                              </button>
+                              confirmDeleteKey === `coa:${coa.id}` ? (
+                                <div className="flex items-center gap-1 bg-rose-950/70 border border-rose-500/50 rounded-lg px-2 py-0.5">
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      if (onDeleteCoa) onDeleteCoa(coa.id);
+                                      setConfirmDeleteKey(null);
+                                      setMasterBanner({ type: 'info', text: `Akun COA "${coa.name}" (${coa.code}) berhasil dihapus.` });
+                                    }}
+                                    className="text-[10px] font-bold text-white bg-rose-600 hover:bg-rose-500 px-1.5 py-0.5 rounded"
+                                  >
+                                    Ya, Hapus
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => setConfirmDeleteKey(null)}
+                                    className="text-[10px] font-semibold text-slate-300 hover:text-white px-1 py-0.5"
+                                  >
+                                    Batal
+                                  </button>
+                                </div>
+                              ) : (
+                                <button
+                                  type="button"
+                                  onClick={() => setConfirmDeleteKey(`coa:${coa.id}`)}
+                                  className="p-1.5 rounded-lg bg-slate-800 hover:bg-rose-900/40 text-rose-400 transition-colors"
+                                  title="Hapus Akun COA"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              )
                             )}
                           </div>
                         </td>
@@ -1876,14 +2009,34 @@ export const MasterDataView: React.FC<MasterDataViewProps> = ({
                             >
                               <Edit2 className="w-3.5 h-3.5" />
                             </button>
-                            {canDeleteMaster && (
-                              <button
-                                onClick={() => handleDeleteBank(bank.id)}
-                                className="p-1.5 rounded-lg bg-slate-800 hover:bg-rose-900/40 text-rose-400 transition-colors"
-                                title="Hapus Rekening"
-                              >
-                                <Trash2 className="w-3.5 h-3.5" />
-                              </button>
+                            {canDeleteBank && (
+                              confirmDeleteKey === `bank:${bank.id}` ? (
+                                <div className="flex items-center gap-1 bg-rose-950/70 border border-rose-500/50 rounded-lg px-2 py-0.5">
+                                  <button
+                                    type="button"
+                                    onClick={() => handleDeleteBank(bank.id)}
+                                    className="text-[10px] font-bold text-white bg-rose-600 hover:bg-rose-500 px-1.5 py-0.5 rounded"
+                                  >
+                                    Ya, Hapus
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => setConfirmDeleteKey(null)}
+                                    className="text-[10px] font-semibold text-slate-300 hover:text-white px-1 py-0.5"
+                                  >
+                                    Batal
+                                  </button>
+                                </div>
+                              ) : (
+                                <button
+                                  type="button"
+                                  onClick={() => setConfirmDeleteKey(`bank:${bank.id}`)}
+                                  className="p-1.5 rounded-lg bg-slate-800 hover:bg-rose-900/40 text-rose-400 transition-colors"
+                                  title="Hapus Rekening Bank"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              )
                             )}
                           </div>
                         </td>

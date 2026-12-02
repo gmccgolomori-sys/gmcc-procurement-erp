@@ -223,11 +223,22 @@ export default function App() {
   };
 
   // Non-destructive Master Data merge: keeps ALL existing local Master Data records intact
-  // and merges cloud records by ID (never drops or resets user's saved Master Data!).
-  const mergeMasterDataById = <T extends { id: string }>(localList: T[], cloudList: T[]): T[] => {
+  // and merges cloud records by ID (while respecting recent local deletions).
+  const mergeMasterDataById = <T extends { id: string }>(
+    localList: T[],
+    cloudList: T[],
+    deleteKeyPrefix?: string
+  ): T[] => {
     const map = new Map<string, T>();
-    localList.forEach(item => map.set(item.id, item));
+    localList.forEach(item => {
+      if (!deleteKeyPrefix || !isRecentlyWrittenLocally(`${deleteKeyPrefix}:${item.id}`, 60000)) {
+        map.set(item.id, item);
+      }
+    });
     cloudList.forEach(item => {
+      if (deleteKeyPrefix && isRecentlyWrittenLocally(`${deleteKeyPrefix}:${item.id}`, 60000)) {
+        return;
+      }
       if (!map.has(item.id)) {
         map.set(item.id, item);
       } else {
@@ -494,28 +505,28 @@ export default function App() {
             if (cancelled) return;
             if (snap.departments) {
               setDepartments(prev => {
-                const merged = mergeMasterDataById(prev, snap.departments!);
+                const merged = mergeMasterDataById(prev, snap.departments!, 'DEPT_DEL');
                 saveStoredDepartments(merged);
                 return merged;
               });
             }
             if (snap.costCenters) {
               setCostCenters(prev => {
-                const merged = mergeMasterDataById(prev, snap.costCenters!);
+                const merged = mergeMasterDataById(prev, snap.costCenters!, 'CC_DEL');
                 saveStoredCostCenters(merged);
                 return merged;
               });
             }
             if (snap.coas) {
               setCoas(prev => {
-                const merged = mergeMasterDataById(prev, snap.coas!);
+                const merged = mergeMasterDataById(prev, snap.coas!, 'COA_DEL');
                 saveStoredCOAs(merged);
                 return merged;
               });
             }
             if (snap.vendors) {
               setVendors(prev => {
-                const merged = mergeMasterDataById(prev, snap.vendors!);
+                const merged = mergeMasterDataById(prev, snap.vendors!, 'VENDOR_DEL');
                 saveStoredVendors(merged);
                 return merged;
               });
@@ -523,7 +534,7 @@ export default function App() {
             if (snap.items) {
               setItems(prev => {
                 const prevById = new Map(prev.map(it => [it.id, it]));
-                const merged = mergeMasterDataById(prev, snap.items!).map(it => {
+                const merged = mergeMasterDataById(prev, snap.items!, 'ITEM_DEL').map(it => {
                   const localMatch = prevById.get(it.id);
                   if (localMatch && isRecentlyWrittenLocally(`ITEM:${it.id}`, 15000)) {
                     return localMatch;
@@ -535,24 +546,29 @@ export default function App() {
               });
             }
             if (snap.prs) {
-              setPrs(snap.prs);
-              saveStoredPRs(snap.prs);
+              const filtered = snap.prs.filter(p => !isRecentlyWrittenLocally(`PR_DEL:${p.id}`, 60000));
+              setPrs(filtered);
+              saveStoredPRs(filtered);
             }
             if (snap.pos) {
-              setPos(snap.pos);
-              saveStoredPOs(snap.pos);
+              const filtered = snap.pos.filter(p => !isRecentlyWrittenLocally(`PO_DEL:${p.id}`, 60000));
+              setPos(filtered);
+              saveStoredPOs(filtered);
             }
             if (snap.grns) {
-              setGrns(snap.grns);
-              saveStoredGRNs(snap.grns);
+              const filtered = snap.grns.filter(g => !isRecentlyWrittenLocally(`GRN_DEL:${g.id}`, 60000));
+              setGrns(filtered);
+              saveStoredGRNs(filtered);
             }
             if (snap.foodFlash) {
-              setFoodFlash(snap.foodFlash);
-              saveStoredFoodFlash(snap.foodFlash);
+              const filtered = snap.foodFlash.filter(f => !isRecentlyWrittenLocally(`FOOD_FLASH_DEL:${f.id}`, 60000));
+              setFoodFlash(filtered);
+              saveStoredFoodFlash(filtered);
             }
             if (snap.recipes) {
-              setRecipes(snap.recipes);
-              saveStoredRecipes(snap.recipes);
+              const filtered = snap.recipes.filter(r => !isRecentlyWrittenLocally(`RECIPE_DEL:${r.id}`, 60000));
+              setRecipes(filtered);
+              saveStoredRecipes(filtered);
             }
             if (snap.pettyCashPeriods) {
               setPettyCashPeriods(prev => {
@@ -1057,6 +1073,7 @@ export default function App() {
 
   const handleDeletePR = (prId: string) => {
     const targetPr = prs.find(p => p.id === prId);
+    markLocalWrite(`PR_DEL:${prId}`);
     if (targetPr?.prNumber) {
       recordUsedDocumentNumber('PR', targetPr.prNumber);
       safeCloudSyncSequences();
@@ -1108,6 +1125,33 @@ export default function App() {
     setPos(updated);
     saveStoredPOs(updated);
     safeCloudSyncRecord('PO', updatedPO.id, updatedPO);
+  };
+
+  const handleDeletePO = (poId: string) => {
+    if (currentUser.role !== 'GM' && currentUser.role !== 'ADMIN') return;
+    const targetPo = pos.find(p => p.id === poId);
+    markLocalWrite(`PO_DEL:${poId}`);
+    if (targetPo?.poNumber) {
+      recordUsedDocumentNumber('PO', targetPo.poNumber);
+      safeCloudSyncSequences();
+    }
+    const updated = pos.filter(p => p.id !== poId);
+    setPos(updated);
+    saveStoredPOs(updated);
+    safeCloudDeleteRecord('PO', poId);
+
+    const log: AuditLog = {
+      id: `log-${Date.now()}`,
+      timestamp: new Date().toLocaleString('id-ID', { hour12: false }) + ' WITA',
+      username: currentUser.username,
+      module: 'Purchase Orders',
+      action: 'DELETE_PO',
+      details: `Menghapus dokumen PO ${targetPo?.poNumber || poId}${targetPo?.vendorName ? ` (${targetPo.vendorName})` : ''}`
+    };
+    const updatedLogs = [log, ...auditLogs];
+    setAuditLogs(updatedLogs);
+    saveStoredAuditLogs(updatedLogs);
+    safeCloudSyncRecord('AUDIT_LOG', log.id, log);
   };
 
   const handleSaveGRN = (newGRN: GoodsReceipt, updatedPO: PurchaseOrder) => {
@@ -1197,6 +1241,33 @@ export default function App() {
     }
   };
 
+  const handleDeleteGRN = (grnId: string) => {
+    if (currentUser.role !== 'GM' && currentUser.role !== 'ADMIN') return;
+    const targetGrn = grns.find(g => g.id === grnId);
+    markLocalWrite(`GRN_DEL:${grnId}`);
+    if (targetGrn?.grnNumber) {
+      recordUsedDocumentNumber('GRN', targetGrn.grnNumber);
+      safeCloudSyncSequences();
+    }
+    const updated = grns.filter(g => g.id !== grnId);
+    setGrns(updated);
+    saveStoredGRNs(updated);
+    safeCloudDeleteRecord('GRN', grnId);
+
+    const log: AuditLog = {
+      id: `log-${Date.now()}`,
+      timestamp: new Date().toLocaleString('id-ID', { hour12: false }) + ' WITA',
+      username: currentUser.username,
+      module: 'Goods Receiving',
+      action: 'DELETE_GRN',
+      details: `Menghapus dokumen GRN ${targetGrn?.grnNumber || grnId}${targetGrn?.vendorName ? ` (${targetGrn.vendorName})` : ''}`
+    };
+    const updatedLogs = [log, ...auditLogs];
+    setAuditLogs(updatedLogs);
+    saveStoredAuditLogs(updatedLogs);
+    safeCloudSyncRecord('AUDIT_LOG', log.id, log);
+  };
+
   const handleUpdateFoodFlash = (updatedRec: FoodFlashRecord) => {
     const updated = foodFlash.map(f => f.id === updatedRec.id ? updatedRec : f);
     setFoodFlash(updated);
@@ -1209,6 +1280,29 @@ export default function App() {
     setFoodFlash(updated);
     saveStoredFoodFlash(updated);
     safeCloudSyncRecord('FOOD_FLASH', newRec.id, newRec);
+  };
+
+  const handleDeleteFoodFlash = (recordId: string) => {
+    if (currentUser.role !== 'GM' && currentUser.role !== 'ADMIN') return;
+    const target = foodFlash.find(f => f.id === recordId);
+    markLocalWrite(`FOOD_FLASH_DEL:${recordId}`);
+    const updated = foodFlash.filter(f => f.id !== recordId);
+    setFoodFlash(updated);
+    saveStoredFoodFlash(updated);
+    safeCloudDeleteRecord('FOOD_FLASH', recordId);
+
+    const log: AuditLog = {
+      id: `log-${Date.now()}`,
+      timestamp: new Date().toLocaleString('id-ID', { hour12: false }) + ' WITA',
+      username: currentUser.username,
+      module: 'Daily Food Flash',
+      action: 'DELETE_FOOD_FLASH',
+      details: `Menghapus catatan Daily Food Flash tanggal ${target?.date || recordId}`
+    };
+    const updatedLogs = [log, ...auditLogs];
+    setAuditLogs(updatedLogs);
+    saveStoredAuditLogs(updatedLogs);
+    safeCloudSyncRecord('AUDIT_LOG', log.id, log);
   };
 
   const handleAddVendor = (newVendor: Vendor) => {
@@ -1270,6 +1364,7 @@ export default function App() {
 
   const handleDeleteVendor = (vendorId: string) => {
     const target = vendors.find(v => v.id === vendorId);
+    markLocalWrite(`VENDOR_DEL:${vendorId}`);
     if (target?.code) recordUsedDocumentNumber('VND', target.code);
     const updated = vendors.filter(v => v.id !== vendorId);
     setVendors(updated);
@@ -1336,6 +1431,7 @@ export default function App() {
       return;
     }
     const target = items.find(i => i.id === itemId);
+    markLocalWrite(`ITEM_DEL:${itemId}`);
     if (target?.sku) recordUsedDocumentNumber('ITM', target.sku);
     const updated = items.filter(i => i.id !== itemId);
     setItems(updated);
@@ -1360,6 +1456,7 @@ export default function App() {
   };
 
   const handleDeleteDepartment = (deptId: string) => {
+    markLocalWrite(`DEPT_DEL:${deptId}`);
     const updated = departments.filter(d => d.id !== deptId);
     setDepartments(updated);
     saveStoredDepartments(updated);
@@ -1388,6 +1485,7 @@ export default function App() {
 
   const handleDeleteCostCenter = (ccId: string) => {
     const target = costCenters.find(c => c.id === ccId);
+    markLocalWrite(`CC_DEL:${ccId}`);
     if (target?.code) recordUsedDocumentNumber('CC', target.code);
     const updated = costCenters.filter(c => c.id !== ccId);
     setCostCenters(updated);
@@ -1418,6 +1516,7 @@ export default function App() {
 
   const handleDeleteCoa = (coaId: string) => {
     const target = coas.find(c => c.id === coaId);
+    markLocalWrite(`COA_DEL:${coaId}`);
     if (target?.code) recordUsedDocumentNumber('COA', target.code);
     const updated = coas.filter(c => c.id !== coaId);
     setCoas(updated);
@@ -1586,6 +1685,7 @@ export default function App() {
 
   const handleDeleteRecipe = (recipeId: string) => {
     const target = recipes.find(r => r.id === recipeId);
+    markLocalWrite(`RECIPE_DEL:${recipeId}`);
     if (target?.recipeCode) recordUsedDocumentNumber('RCP', target.recipeCode);
     const updated = recipes.filter(r => r.id !== recipeId);
     setRecipes(updated);
@@ -1619,11 +1719,38 @@ export default function App() {
   };
 
   const handleDeletePettyCashPeriod = (periodId: string) => {
+    const target = pettyCashPeriods.find(p => p.id === periodId);
     if (pettyCashPeriods.length <= 1) {
+      // Untuk GM / Admin: izinkan mengosongkan seluruh transaksi periode terakhir agar tetap bisa dihapus bersih
+      if ((currentUser.role === 'GM' || currentUser.role === 'ADMIN') && target) {
+        const clearedPeriod: PettyCashSettlementPeriod = {
+          ...target,
+          items: [],
+          totalDebit: 0,
+          totalKredit: 0,
+          updatedAt: new Date().toISOString()
+        };
+        markLocalWrite(`PETTY_CASH:${clearedPeriod.id}`);
+        setPettyCashPeriods([clearedPeriod]);
+        saveStoredPettyCashPeriods([clearedPeriod]);
+        safeCloudSyncRecord('PETTY_CASH', clearedPeriod.id, clearedPeriod);
+
+        const log: AuditLog = {
+          id: `log-${Date.now()}`,
+          timestamp: new Date().toLocaleString('id-ID', { hour12: false }) + ' WITA',
+          username: currentUser.username,
+          module: 'Petty Cash',
+          action: 'CLEAR_PETTY_CASH_PERIOD',
+          details: `Mengosongkan seluruh transaksi kas kecil pada periode ${target.periodName}`
+        };
+        const updatedLogs = [log, ...auditLogs];
+        setAuditLogs(updatedLogs);
+        saveStoredAuditLogs(updatedLogs);
+        safeCloudSyncRecord('AUDIT_LOG', log.id, log);
+      }
       return;
     }
     markLocalWrite(`PETTY_CASH_DEL:${periodId}`);
-    const target = pettyCashPeriods.find(p => p.id === periodId);
     if (target?.itdcInvoiceNumber) {
       recordUsedDocumentNumber('ITDC_INV', target.itdcInvoiceNumber);
     }
@@ -1638,6 +1765,19 @@ export default function App() {
     });
     safeCloudDeleteRecord('PETTY_CASH', periodId);
     safeCloudSyncSequences();
+
+    const log: AuditLog = {
+      id: `log-${Date.now()}`,
+      timestamp: new Date().toLocaleString('id-ID', { hour12: false }) + ' WITA',
+      username: currentUser.username,
+      module: 'Petty Cash',
+      action: 'DELETE_PETTY_CASH_PERIOD',
+      details: `Menghapus periode kas kecil ${target?.periodName || periodId}`
+    };
+    const updatedLogs = [log, ...auditLogs];
+    setAuditLogs(updatedLogs);
+    saveStoredAuditLogs(updatedLogs);
+    safeCloudSyncRecord('AUDIT_LOG', log.id, log);
   };
 
   const handleSaveBillingFile = (newFile: PettyCashBillingFile) => {
@@ -2264,7 +2404,9 @@ export default function App() {
               grns={grns}
               pettyCashPeriods={pettyCashPeriods}
               billingFiles={billingFiles}
+              currentUser={currentUser}
               onUpdatePO={handleUpdatePO}
+              onDeletePO={handleDeletePO}
               users={users}
             />
           )}
@@ -2280,6 +2422,7 @@ export default function App() {
               onSaveGRN={handleSaveGRN}
               onUpdateGRN={handleUpdateGRN}
               onUpdatePO={handleUpdatePO}
+              onDeleteGRN={handleDeleteGRN}
             />
           )}
 
@@ -2303,6 +2446,7 @@ export default function App() {
               currentUser={currentUser}
               onUpdateRecord={handleUpdateFoodFlash}
               onAddRecord={handleAddFoodFlash}
+              onDeleteRecord={handleDeleteFoodFlash}
             />
           )}
 
@@ -2330,6 +2474,7 @@ export default function App() {
                 apEntries={apEntries}
                 currentUser={currentUser}
                 onUpdateGRN={handleUpdateGRN}
+                onDeleteGRN={handleDeleteGRN}
                 onAddApEntry={handleAddApEntry}
                 onUpdateApEntry={handleUpdateApEntry}
                 onDeleteApEntry={handleDeleteApEntry}
