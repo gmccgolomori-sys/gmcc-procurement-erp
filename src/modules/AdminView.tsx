@@ -1,6 +1,7 @@
 import React, { useState, useMemo, useEffect } from 'react';
 import { UserAccount, AuditLog, UserRole, Department } from '../types/procurement';
 import { SAMPLE_SIGNATURES } from '../data/procurementMock';
+import type { StaffLoginAuditItem } from '../services/firestoreSync';
 import { 
   ShieldCheck, 
   KeyRound, 
@@ -53,6 +54,9 @@ interface AdminViewProps {
   onConnectCloud?: () => void;
   onPushLocalToCloud?: () => void;
   onSyncSingleUserToCloud?: (user: UserAccount) => Promise<void>;
+  staffLoginAuditMap?: Record<string, StaffLoginAuditItem>;
+  isVerifyingLogins?: boolean;
+  onVerifyAndRepairAllLogins?: () => Promise<void>;
 }
 
 export const AdminView: React.FC<AdminViewProps> = ({
@@ -74,7 +78,10 @@ export const AdminView: React.FC<AdminViewProps> = ({
   cloudStatusMessage = null,
   onConnectCloud,
   onPushLocalToCloud,
-  onSyncSingleUserToCloud
+  onSyncSingleUserToCloud,
+  staffLoginAuditMap = {},
+  isVerifyingLogins = false,
+  onVerifyAndRepairAllLogins
 }) => {
   // Requirement: "system admin hanya diakses oleh admin dan GM"
   const isAuthorized = currentUser.role === 'ADMIN' || currentUser.role === 'GM';
@@ -310,6 +317,14 @@ export const AdminView: React.FC<AdminViewProps> = ({
         return;
       }
 
+      const usernameChanged = existing.username.trim().toLowerCase() !== cleanUsername;
+      if (usernameChanged && !cleanPassword && !existing.password) {
+        setFormError(
+          `Anda mengubah username menjadi "@${cleanUsername}". Masukkan juga password akun agar akses login Cloud langsung aktif pada username baru.`
+        );
+        return;
+      }
+
       if (users.some(u => u.id !== editingUserId && u.username.toLowerCase() === cleanUsername)) {
         setFormError(`Username "${cleanUsername}" sudah digunakan akun lain. Gunakan username lain.`);
         return;
@@ -525,10 +540,27 @@ export const AdminView: React.FC<AdminViewProps> = ({
             </div>
 
             <div className="shrink-0 flex flex-wrap items-center gap-2">
+              {cloudConnected && isCloudAdmin && onVerifyAndRepairAllLogins && (
+                <button
+                  type="button"
+                  disabled={cloudSyncing || isVerifyingLogins}
+                  onClick={() => void onVerifyAndRepairAllLogins()}
+                  className="px-3.5 py-2 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-white text-xs font-bold flex items-center gap-2 transition-colors disabled:opacity-60"
+                  title="Simulasikan login seluruh akun secara live ke Cloud dan perbaiki otomatis yang belum sinkron"
+                >
+                  {isVerifyingLogins ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <ShieldCheck className="w-3.5 h-3.5" />
+                  )}
+                  <span>{isVerifyingLogins ? 'Mengetes Login...' : 'Tes & Perbaiki Login'}</span>
+                </button>
+              )}
+
               {cloudConnected && isCloudAdmin && onPushLocalToCloud ? (
                 <button
                   type="button"
-                  disabled={cloudSyncing}
+                  disabled={cloudSyncing || isVerifyingLogins}
                   onClick={onPushLocalToCloud}
                   className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold flex items-center gap-2 transition-colors disabled:opacity-60"
                 >
@@ -873,75 +905,115 @@ export const AdminView: React.FC<AdminViewProps> = ({
 
                           {/* Verifikasi Cloud (diletakkan di sebelah Password Login agar tidak menutupi password) */}
                           <td className="px-4 py-3">
-                            {u.passwordHash && u.passwordSalt && u.linkedAuthUid ? (
-                              <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-950/40 border border-emerald-500/30 text-emerald-300 text-[11px] font-semibold whitespace-nowrap">
-                                <ShieldCheck className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-                                <span>Terenkripsi Cloud</span>
-                              </div>
-                            ) : u.passwordHash && u.passwordSalt && !u.linkedAuthUid ? (
-                              <div className="inline-flex items-center gap-1.5 whitespace-nowrap">
-                                <div
-                                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-rose-950/45 border border-rose-500/35 text-rose-300 text-[11px] font-semibold"
-                                  title="Profil sudah di Cloud tetapi akses Login Langsung (Firebase Auth) belum terhubung sehingga staf belum bisa login di komputer lain."
-                                >
-                                  <AlertCircle className="w-3.5 h-3.5 text-rose-400 shrink-0" />
-                                  <span>Belum Aktif Login</span>
-                                </div>
-                                <button
-                                  type="button"
-                                  disabled={cloudSyncing}
-                                  onClick={() => {
-                                    if (!isCloudAdmin && onConnectCloud) {
-                                      onConnectCloud();
-                                    } else if (u.password && onSyncSingleUserToCloud) {
-                                      void onSyncSingleUserToCloud(u);
-                                    } else {
-                                      startEditUser(u);
-                                    }
-                                  }}
-                                  className="px-2 py-1 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/35 text-cyan-300 text-[10px] font-bold inline-flex items-center gap-1 transition-colors disabled:opacity-50"
-                                  title={
-                                    !isCloudAdmin
-                                      ? 'Hubungkan Admin Cloud terlebih dahulu'
-                                      : u.password
-                                      ? `Aktifkan login langsung Cloud untuk @${u.username}`
-                                      : `Atur ulang password @${u.username} sekali untuk mengaktifkan login langsung Cloud`
-                                  }
-                                >
-                                  <RefreshCw className={`w-3 h-3 ${cloudSyncing ? 'animate-spin' : ''}`} />
-                                  <span>Aktifkan Login</span>
-                                </button>
-                              </div>
-                            ) : (
-                              <div className="inline-flex items-center gap-1.5 whitespace-nowrap">
-                                <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-amber-950/40 border border-amber-500/35 text-amber-300 text-[11px] font-semibold">
-                                  <Shield className="w-3.5 h-3.5 text-amber-400 shrink-0" />
-                                  <span>Lokal</span>
-                                </div>
-                                {(onSyncSingleUserToCloud || onConnectCloud) && (
-                                  <button
-                                    type="button"
-                                    disabled={cloudSyncing}
-                                    onClick={() => {
-                                      if (isCloudAdmin && onSyncSingleUserToCloud) {
-                                        void onSyncSingleUserToCloud(u);
-                                      } else if (onConnectCloud) {
-                                        onConnectCloud();
-                                      }
-                                    }}
-                                    className="px-2 py-1 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/35 text-cyan-300 text-[10px] font-bold inline-flex items-center gap-1 transition-colors disabled:opacity-50"
-                                    title={
-                                      isCloudAdmin
-                                        ? `Sinkronkan akun @${u.username} ke Database Cloud sekarang`
-                                        : 'Hubungkan Admin Cloud (Google) terlebih dahulu untuk menyinkronkan akun ini'
-                                    }
+                            {(() => {
+                              const auditItem = staffLoginAuditMap[u.id];
+                              if (auditItem && (auditItem.status === 'DESYNCED_NEEDS_RESET' || auditItem.status === 'ERROR')) {
+                                return (
+                                  <div className="inline-flex items-center gap-1.5 whitespace-nowrap">
+                                    <div
+                                      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-rose-950/50 border border-rose-500/40 text-rose-300 text-[11px] font-semibold"
+                                      title={auditItem.detail}
+                                    >
+                                      <AlertCircle className="w-3.5 h-3.5 text-rose-400 shrink-0" />
+                                      <span>Password Tidak Sinkron</span>
+                                    </div>
+                                    <button
+                                      type="button"
+                                      onClick={() => startEditUser(u)}
+                                      className="px-2 py-1 rounded-lg bg-rose-500/20 hover:bg-rose-500/30 border border-rose-400/40 text-rose-200 text-[10px] font-bold inline-flex items-center gap-1 transition-colors"
+                                      title={auditItem.detail}
+                                    >
+                                      <KeyRound className="w-3 h-3" />
+                                      <span>Perbaiki Password</span>
+                                    </button>
+                                  </div>
+                                );
+                              }
+                              if (u.passwordHash && u.passwordSalt && u.linkedAuthUid) {
+                                return (
+                                  <div
+                                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-950/40 border border-emerald-500/30 text-emerald-300 text-[11px] font-semibold whitespace-nowrap"
+                                    title={auditItem?.detail || 'Terenkripsi & aktif untuk login langsung lintas komputer'}
                                   >
-                                    <RefreshCw className={`w-3 h-3 ${cloudSyncing ? 'animate-spin' : ''}`} />
-                                    <span>Sync Cloud</span>
-                                  </button>
-                                )}
-                              </div>
-                            )}
+                                    <ShieldCheck className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                                    <span>
+                                      {auditItem?.status === 'REPAIRED_OK'
+                                        ? 'Diperbaiki • Cloud OK'
+                                        : auditItem?.status === 'VERIFIED_OK'
+                                        ? 'Terenkripsi Cloud ✓'
+                                        : 'Terenkripsi Cloud'}
+                                    </span>
+                                  </div>
+                                );
+                              }
+                              if (u.passwordHash && u.passwordSalt && !u.linkedAuthUid) {
+                                return (
+                                  <div className="inline-flex items-center gap-1.5 whitespace-nowrap">
+                                    <div
+                                      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-rose-950/45 border border-rose-500/35 text-rose-300 text-[11px] font-semibold"
+                                      title="Profil sudah di Cloud tetapi akses Login Langsung (Firebase Auth) belum terhubung sehingga staf belum bisa login di komputer lain."
+                                    >
+                                      <AlertCircle className="w-3.5 h-3.5 text-rose-400 shrink-0" />
+                                      <span>Belum Aktif Login</span>
+                                    </div>
+                                    <button
+                                      type="button"
+                                      disabled={cloudSyncing}
+                                      onClick={() => {
+                                        if (!isCloudAdmin && onConnectCloud) {
+                                          onConnectCloud();
+                                        } else if (u.password && onSyncSingleUserToCloud) {
+                                          void onSyncSingleUserToCloud(u);
+                                        } else {
+                                          startEditUser(u);
+                                        }
+                                      }}
+                                      className="px-2 py-1 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/35 text-cyan-300 text-[10px] font-bold inline-flex items-center gap-1 transition-colors disabled:opacity-50"
+                                      title={
+                                        !isCloudAdmin
+                                          ? 'Hubungkan Admin Cloud terlebih dahulu'
+                                          : u.password
+                                          ? `Aktifkan login langsung Cloud untuk @${u.username}`
+                                          : `Atur ulang password @${u.username} sekali untuk mengaktifkan login langsung Cloud`
+                                      }
+                                    >
+                                      <RefreshCw className={`w-3 h-3 ${cloudSyncing ? 'animate-spin' : ''}`} />
+                                      <span>Aktifkan Login</span>
+                                    </button>
+                                  </div>
+                                );
+                              }
+                              return (
+                                <div className="inline-flex items-center gap-1.5 whitespace-nowrap">
+                                  <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-amber-950/40 border border-amber-500/35 text-amber-300 text-[11px] font-semibold">
+                                    <Shield className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                                    <span>Lokal</span>
+                                  </div>
+                                  {(onSyncSingleUserToCloud || onConnectCloud) && (
+                                    <button
+                                      type="button"
+                                      disabled={cloudSyncing}
+                                      onClick={() => {
+                                        if (isCloudAdmin && onSyncSingleUserToCloud) {
+                                          void onSyncSingleUserToCloud(u);
+                                        } else if (onConnectCloud) {
+                                          onConnectCloud();
+                                        }
+                                      }}
+                                      className="px-2 py-1 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/35 text-cyan-300 text-[10px] font-bold inline-flex items-center gap-1 transition-colors disabled:opacity-50"
+                                      title={
+                                        isCloudAdmin
+                                          ? `Sinkronkan akun @${u.username} ke Database Cloud sekarang`
+                                          : 'Hubungkan Admin Cloud (Google) terlebih dahulu untuk menyinkronkan akun ini'
+                                      }
+                                    >
+                                      <RefreshCw className={`w-3 h-3 ${cloudSyncing ? 'animate-spin' : ''}`} />
+                                      <span>Sync Cloud</span>
+                                    </button>
+                                  )}
+                                </div>
+                              );
+                            })()}
                           </td>
 
                           {/* Tanda Tangan */}

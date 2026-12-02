@@ -1,11 +1,12 @@
 import React, { useState } from 'react';
 import { UserAccount } from '../types/procurement';
+import { verifyStaffPasswordHash } from '../services/firestoreSync';
 import { KeyRound, X, CheckCircle2, AlertCircle, Eye, EyeOff } from 'lucide-react';
 
 interface ChangePasswordModalProps {
   currentUser: UserAccount;
   onClose: () => void;
-  onSaveNewPassword: (userId: string, newPass: string) => void;
+  onSaveNewPassword: (userId: string, newPass: string, previousPass?: string) => void;
 }
 
 export const ChangePasswordModal: React.FC<ChangePasswordModalProps> = ({
@@ -18,29 +19,47 @@ export const ChangePasswordModal: React.FC<ChangePasswordModalProps> = ({
   const [confirmPassword, setConfirmPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState('');
+  const [isChecking, setIsChecking] = useState(false);
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     const currentStoredPass = String(currentUser.password ?? '').trim();
     const cleanOld = oldPassword.trim();
     const cleanNew = newPassword.trim();
     const cleanConfirm = confirmPassword.trim();
 
-    if (oldPassword !== String(currentUser.password ?? '') && cleanOld !== currentStoredPass) {
-      setError('Password lama yang Anda masukkan salah!');
-      return;
-    }
-    if (cleanNew.length < 4) {
-      setError('Password baru minimal 4 karakter.');
-      return;
-    }
-    if (cleanNew !== cleanConfirm) {
-      setError('Konfirmasi password baru tidak cocok!');
-      return;
-    }
+    setIsChecking(true);
+    try {
+      let oldMatches =
+        currentStoredPass.length > 0 &&
+        (oldPassword === String(currentUser.password ?? '') || cleanOld === currentStoredPass);
 
-    onSaveNewPassword(currentUser.id, cleanNew);
-    onClose();
+      if (!oldMatches && currentUser.passwordSalt && currentUser.passwordHash) {
+        oldMatches = await verifyStaffPasswordHash(
+          oldPassword,
+          currentUser.passwordSalt,
+          currentUser.passwordHash
+        );
+      }
+
+      if (!oldMatches) {
+        setError('Password lama yang Anda masukkan salah!');
+        return;
+      }
+      if (cleanNew.length < 4) {
+        setError('Password baru minimal 4 karakter.');
+        return;
+      }
+      if (cleanNew !== cleanConfirm) {
+        setError('Konfirmasi password baru tidak cocok!');
+        return;
+      }
+
+      onSaveNewPassword(currentUser.id, cleanNew, cleanOld);
+      onClose();
+    } finally {
+      setIsChecking(false);
+    }
   };
 
   return (
@@ -128,9 +147,10 @@ export const ChangePasswordModal: React.FC<ChangePasswordModalProps> = ({
             </button>
             <button
               type="submit"
-              className="px-5 py-2 rounded-xl bg-gradient-to-r from-cyan-600 to-sky-600 hover:from-cyan-500 hover:to-sky-500 text-white font-bold"
+              disabled={isChecking}
+              className="px-5 py-2 rounded-xl bg-gradient-to-r from-cyan-600 to-sky-600 hover:from-cyan-500 hover:to-sky-500 text-white font-bold disabled:opacity-60"
             >
-              Simpan Password Baru
+              {isChecking ? 'Memverifikasi...' : 'Simpan Password Baru'}
             </button>
           </div>
         </form>

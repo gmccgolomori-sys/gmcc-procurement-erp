@@ -71,6 +71,8 @@ import {
 import { syncMasterItemPricesFromGrn } from './utils/grnPriceSync';
 import type { User as FirebaseUser } from 'firebase/auth';
 import {
+  COMMON_LEGACY_PASSWORDS,
+  StaffLoginAuditItem,
   deleteErpRecordFromCloud,
   deleteStaffUserFromCloud,
   ensureCloudWorkspaceReady,
@@ -85,6 +87,7 @@ import {
   syncErpRecordToCloud,
   syncSequenceRegistryToCloud,
   syncStaffUserToCloud,
+  verifyAndRepairAllStaffLogins,
   verifyStaffPasswordHash,
   wipeCloudTransactionsKeepMasterAndUsers
 } from './services/firestoreSync';
@@ -205,6 +208,8 @@ export default function App() {
   const [isCloudAdmin, setIsCloudAdmin] = useState(false);
   const [cloudSyncing, setCloudSyncing] = useState(false);
   const [cloudStatusMessage, setCloudStatusMessage] = useState<string | null>(null);
+  const [staffLoginAuditMap, setStaffLoginAuditMap] = useState<Record<string, StaffLoginAuditItem>>({});
+  const [isVerifyingLogins, setIsVerifyingLogins] = useState(false);
 
   // Track recent local writes per document key so an in-flight Firestore onSnapshot
   // from a sibling write (e.g. DOC_SEQUENCE) NEVER reverts freshly saved local data!
@@ -307,6 +312,7 @@ export default function App() {
     let unsubStaff: (() => void) | null = null;
     let unsubErp: (() => void) | null = null;
     let cancelled = false;
+    let authRunId = 0;
 
     const cleanupListeners = () => {
       if (unsubStaff) {
@@ -320,6 +326,7 @@ export default function App() {
     };
 
     const unsubAuth = subscribeCloudAuth(async fbUser => {
+      const runId = ++authRunId;
       cleanupListeners();
       setCloudUser(fbUser);
 
@@ -333,7 +340,7 @@ export default function App() {
       setCloudStatusMessage(null);
       try {
         const prep = await ensureCloudWorkspaceReady(fbUser, buildLocalBundle());
-        if (cancelled) return;
+        if (cancelled || runId !== authRunId) return;
 
         if (!prep.ready) {
           setCloudConnected(false);
@@ -435,13 +442,7 @@ export default function App() {
                       new Set(
                         [
                           seed?.password,
-                          'pass123',
-                          'pass1234',
-                          'Pas1233',
-                          'gmcc123',
-                          'admin123',
-                          'gmcc2026',
-                          '123456',
+                          ...COMMON_LEGACY_PASSWORDS,
                           uname ? `${uname}123` : '',
                           uname ? `${uname}1234` : '',
                           capUname ? `${capUname}123` : '',
@@ -628,6 +629,7 @@ export default function App() {
           }
         );
       } catch (err) {
+        if (cancelled || runId !== authRunId) return;
         const msg = err instanceof Error ? err.message : String(err);
         if (msg.includes('Quota exceeded')) {
           setCloudStatusMessage('Kuota harian Firestore tercapai dan akan direset besok.');
@@ -636,7 +638,7 @@ export default function App() {
         }
         setCloudConnected(false);
       } finally {
-        if (!cancelled) setCloudSyncing(false);
+        if (!cancelled && runId === authRunId) setCloudSyncing(false);
       }
     });
 
@@ -760,6 +762,10 @@ export default function App() {
         );
         return;
       }
+      if (res?.authProvisionError) {
+        setCloudStatusMessage(`Gagal mengaktifkan login Cloud @${targetUser.username}: ${res.authProvisionError}`);
+        return;
+      }
       if (res?.synced) {
         applySyncedStaffMetaLocally({
           [targetUser.id]: {
@@ -767,6 +773,11 @@ export default function App() {
             passwordHash: res.passwordHash,
             linkedAuthUid: res.linkedAuthUid
           }
+        });
+        setStaffLoginAuditMap(prev => {
+          const next = { ...prev };
+          delete next[targetUser.id];
+          return next;
         });
         setCloudStatusMessage(
           res.providerDisabled
@@ -779,6 +790,72 @@ export default function App() {
       setCloudStatusMessage(`Gagal sinkronisasi @${targetUser.username} ke Cloud: ${rawMsg}`);
     } finally {
       setCloudSyncing(false);
+    }
+  };
+
+  const handleVerifyAndRepairAllLogins = async () => {
+    if (!cloudUser || !isCloudAdmin) {
+      await handleConnectCloudGoogle();
+      return;
+    }
+    setIsVerifyingLogins(true);
+    setCloudStatusMessage(null);
+    try {
+      const res = await verifyAndRepairAllStaffLogins(cloudUser, users);
+      if (res.skippedNonAdmin) {
+        setIsCloudAdmin(false);
+        setCloudStatusMessage(
+          'Sesi saat ini belum memiliki izin Admin Cloud untuk mengetes & memperbaiki akun. Klik "Hubungkan Admin Cloud (Google)" terlebih dahulu.'
+        );
+        return;
+      }
+
+      if (Object.keys(res.syncedMeta).length > 0) {
+        applySyncedStaffMetaLocally(res.syncedMeta);
+      }
+
+      if (Object.keys(res.recoveredPasswords).length > 0) {
+        setUsers(prev => {
+          let changed = false;
+          const next = prev.map(u => {
+            const pwd = res.recoveredPasswords[u.id];
+            if (pwd && !u.password) {
+              changed = true;
+              return normalizeUserAccount({ ...u, password: pwd });
+            }
+            return u;
+          });
+          if (changed) saveStoredUsers(next);
+          return changed ? next : prev;
+        });
+      }
+
+      const auditRecord: Record<string, StaffLoginAuditItem> = {};
+      res.items.forEach(item => {
+        auditRecord[item.userId] = item;
+      });
+      setStaffLoginAuditMap(auditRecord);
+
+      const okCount = res.items.filter(
+        i => i.status === 'VERIFIED_OK' || i.status === 'REPAIRED_OK' || i.status === 'PRIVATE_STRUCTURAL_OK'
+      ).length;
+      const flagged = res.items.filter(i => i.status === 'DESYNCED_NEEDS_RESET' || i.status === 'ERROR');
+      if (flagged.length === 0) {
+        setCloudStatusMessage(
+          res.repairedCount > 0
+            ? `Simulasi login selesai: seluruh ${okCount} akun aktif siap login (${res.repairedCount} akun diperbaiki otomatis). Seluruh data ERP tetap utuh 100%.`
+            : `Simulasi login selesai: seluruh ${okCount} akun aktif terverifikasi siap login lintas komputer!`
+        );
+      } else {
+        setCloudStatusMessage(
+          `Simulasi login selesai: ${okCount} akun siap login${res.repairedCount > 0 ? ` (${res.repairedCount} diperbaiki otomatis)` : ''}, namun ${flagged.length} akun perlu atur ulang password sekali: ${flagged.map(f => `@${f.username}`).join(', ')}. Klik tombol "Perbaiki Password" pada barisnya.`
+        );
+      }
+    } catch (err) {
+      const rawMsg = err instanceof Error ? err.message : String(err);
+      setCloudStatusMessage(`Gagal menjalankan simulasi login akun: ${rawMsg}`);
+    } finally {
+      setIsVerifyingLogins(false);
     }
   };
 
@@ -1366,6 +1443,12 @@ export default function App() {
             );
             return;
           }
+          if (res?.authProvisionError) {
+            setCloudStatusMessage(
+              `Perhatian: Akun "${normalized.name}" (@${normalized.username}) tersimpan lokal, namun aktivasi login Cloud gagal: ${res.authProvisionError}`
+            );
+            return;
+          }
           if (res?.synced) {
             applySyncedStaffMetaLocally({
               [normalized.id]: {
@@ -1418,6 +1501,12 @@ export default function App() {
             );
             return;
           }
+          if (res?.authProvisionError) {
+            setCloudStatusMessage(
+              `Perhatian: Perubahan "${normalized.name}" (@${normalized.username}) belum aktif di login Cloud: ${res.authProvisionError}`
+            );
+            return;
+          }
           if (res?.synced) {
             applySyncedStaffMetaLocally({
               [normalized.id]: {
@@ -1426,9 +1515,19 @@ export default function App() {
                 linkedAuthUid: res.linkedAuthUid
               }
             });
+            setStaffLoginAuditMap(prev => ({
+              ...prev,
+              [normalized.id]: {
+                userId: normalized.id,
+                username: normalized.username,
+                name: normalized.name,
+                status: 'REPAIRED_OK',
+                detail: 'Password & akses login Cloud berhasil diperbarui dan langsung aktif.'
+              }
+            }));
           }
           setCloudStatusMessage(
-            `Perubahan akun "${normalized.name}" (@${normalized.username}) berhasil disinkronkan ke Database Cloud.`
+            `Perubahan akun "${normalized.name}" (@${normalized.username}) berhasil disinkronkan ke Database Cloud & siap login langsung!`
           );
         })
         .catch(err => {
@@ -1771,8 +1870,13 @@ export default function App() {
     safeCloudSyncRecord('AUDIT_LOG', log.id, log);
   };
 
-  const handleUpdateUserPassword = (userId: string, newPassword: string) => {
-    const previousPassword = users.find(u => u.id === userId)?.password;
+  const handleUpdateUserPassword = (
+    userId: string,
+    newPassword: string,
+    explicitPreviousPassword?: string
+  ) => {
+    const previousPassword =
+      explicitPreviousPassword || users.find(u => u.id === userId)?.password;
     const cleanPass = String(newPassword ?? '').trim();
     markLocalWrite(`USER:${userId}`);
     const updated = users.map(u =>
@@ -1798,6 +1902,12 @@ export default function App() {
             );
             return;
           }
+          if (res?.authProvisionError) {
+            setCloudStatusMessage(
+              `Gagal mengaktifkan password baru "${targetUser.name}" di Cloud: ${res.authProvisionError}`
+            );
+            return;
+          }
           if (res?.synced) {
             applySyncedStaffMetaLocally({
               [targetUser.id]: {
@@ -1806,8 +1916,18 @@ export default function App() {
                 linkedAuthUid: res.linkedAuthUid
               }
             });
+            setStaffLoginAuditMap(prev => ({
+              ...prev,
+              [targetUser.id]: {
+                userId: targetUser.id,
+                username: targetUser.username,
+                name: targetUser.name,
+                status: 'REPAIRED_OK',
+                detail: 'Password baru terverifikasi aktif di Cloud.'
+              }
+            }));
           }
-          setCloudStatusMessage(`Password baru untuk "${targetUser.name}" berhasil disinkronkan ke Database Cloud.`);
+          setCloudStatusMessage(`Password baru untuk "${targetUser.name}" berhasil disinkronkan ke Database Cloud & langsung aktif login!`);
         })
         .catch(err => {
           console.error('Cloud password sync error:', err);
@@ -1896,7 +2016,7 @@ export default function App() {
             setIdleLogoutNotice(null);
             handleLoginSuccess(u);
           }}
-          onDirectCloudLogin={signInDirectWithCredentials}
+          onDirectCloudLogin={(identifier, pwd) => signInDirectWithCredentials(identifier, pwd, users)}
           onResetUsers={() => {
             const reset = resetUsersToDefault();
             setUsers(reset);
@@ -2453,6 +2573,9 @@ export default function App() {
               onConnectCloud={() => void handleConnectCloudGoogle()}
               onPushLocalToCloud={() => void handlePushLocalToCloud()}
               onSyncSingleUserToCloud={(u) => handleSyncSingleUserToCloud(u)}
+              staffLoginAuditMap={staffLoginAuditMap}
+              isVerifyingLogins={isVerifyingLogins}
+              onVerifyAndRepairAllLogins={() => handleVerifyAndRepairAllLogins()}
             />
           )}
         </main>
