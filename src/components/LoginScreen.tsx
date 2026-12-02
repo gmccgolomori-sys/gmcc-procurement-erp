@@ -356,12 +356,14 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
         }
 
         const isNotFound = Boolean(result.error && result.error.includes('tidak ditemukan'));
-        if (isNotFound) {
+        if (directRes?.error && !directRes.error.includes('belum terdaftar')) {
+          setErrorMessage(directRes.error);
+        } else if (isNotFound) {
           setErrorMessage(
-            `Akun "${username.trim()}" belum aktif untuk login langsung Cloud. Pastikan Admin sudah mengaktifkan metode Email/Password di Firebase Console dan klik "Sinkronkan Semua Akun ke Cloud" di menu System Admin.`
+            `Akun "${username.trim()}" belum aktif untuk login langsung Cloud. Minta Admin memeriksa status "Verifikasi Cloud" akun Anda di menu System Admin lalu klik "Aktifkan Login" / "Sync Cloud".`
           );
         } else {
-          setErrorMessage(result.error || 'Login gagal. Silakan periksa kembali username dan password Anda.');
+          setErrorMessage(result.error || directRes?.error || 'Login gagal. Silakan periksa kembali username dan password Anda.');
         }
         return;
       }

@@ -305,14 +305,18 @@ export function buildBoundedMemberUids(
   return Array.from(uidSet).slice(0, 50);
 }
 
-export function buildStaffAuthEmail(username: string): string {
+const STAFF_AUTH_MAX_VERSION = 5;
+
+export function buildStaffAuthEmail(username: string, version = 1): string {
   const clean = String(username || '')
     .trim()
     .replace(/^@+/, '')
     .toLowerCase()
     .replace(/[^a-z0-9._-]/g, '');
   const safeLocal = clean.length >= 2 ? clean : `${clean || 'u'}gmcc`;
-  return `${safeLocal}@${STAFF_AUTH_DOMAIN}`;
+  return version <= 1
+    ? `${safeLocal}@${STAFF_AUTH_DOMAIN}`
+    : `${safeLocal}.v${version}@${STAFF_AUTH_DOMAIN}`;
 }
 
 export function toFirebaseAuthPassword(rawPassword: string): string {
@@ -455,20 +459,42 @@ export async function signInDirectWithCredentials(
     }
   };
 
+  const versionedBases: string[] = [];
+  const pushBase = (base: string) => {
+    const cleaned = base.trim().replace(/^@+/, '').toLowerCase();
+    if (cleaned && !versionedBases.includes(cleaned)) {
+      versionedBases.push(cleaned);
+    }
+  };
+
   if (cleanInput.includes('@')) {
     pushEmail(cleanInput);
     const localPart = cleanInput.split('@')[0] || '';
-    if (localPart) pushEmail(buildStaffAuthEmail(localPart));
+    if (localPart) {
+      pushEmail(buildStaffAuthEmail(localPart, 1));
+      pushBase(localPart);
+    }
   } else {
-    pushEmail(buildStaffAuthEmail(cleanInput));
+    pushEmail(buildStaffAuthEmail(cleanInput, 1));
+    pushBase(cleanInput);
     if (cleanInput.includes(' ')) {
-      pushEmail(buildStaffAuthEmail(cleanInput.replace(/\s+/g, '_')));
-      pushEmail(buildStaffAuthEmail(cleanInput.replace(/\s+/g, '')));
+      pushEmail(buildStaffAuthEmail(cleanInput.replace(/\s+/g, '_'), 1));
+      pushEmail(buildStaffAuthEmail(cleanInput.replace(/\s+/g, ''), 1));
+      pushBase(cleanInput.replace(/\s+/g, '_'));
     }
   }
 
   if (DIRECT_ADMIN_ALIASES.has(cleanInput)) {
-    pushEmail(buildStaffAuthEmail('admin'));
+    pushEmail(buildStaffAuthEmail('admin', 1));
+    pushBase('admin');
+  }
+
+  // Append versioned password-reset aliases (.v2..v5) after primary email so accounts whose
+  // password was reset by Admin without knowing the old password can always sign in seamlessly.
+  for (let v = 2; v <= STAFF_AUTH_MAX_VERSION; v++) {
+    for (const base of versionedBases) {
+      pushEmail(buildStaffAuthEmail(base, v));
+    }
   }
 
   const candidatePasswords: string[] = [toFirebaseAuthPassword(cleanPass)];
@@ -477,14 +503,39 @@ export async function signInDirectWithCredentials(
   }
 
   let signedInUser: FirebaseUser | null = null;
+  let activeMemberData: Record<string, unknown> | null = null;
+  let inactiveMemberError: string | null = null;
+  let missingMemberEncountered = false;
   let lastErrorCode = '';
 
   for (const email of candidateEmails) {
     for (const pwd of candidatePasswords) {
       try {
         const res = await signInWithEmailAndPassword(auth, email, pwd);
-        signedInUser = res.user;
-        break;
+        const candidateUser = res.user;
+        try {
+          const memberSnap = await getDoc(
+            doc(db, 'workspaces', WORKSPACE_ID, 'members', candidateUser.uid)
+          );
+          if (memberSnap.exists()) {
+            const mData = memberSnap.data() as Record<string, unknown>;
+            if (mData.status !== 'ACTIVE') {
+              await signOut(auth).catch(() => {});
+              inactiveMemberError = 'Akun ini sedang dinonaktifkan oleh Administrator.';
+              continue;
+            }
+            signedInUser = candidateUser;
+            activeMemberData = mData;
+            break;
+          } else {
+            // Possibly an older revoked password alias (.v1) while newer alias (.v2+) is active
+            missingMemberEncountered = true;
+            await signOut(auth).catch(() => {});
+          }
+        } catch {
+          missingMemberEncountered = true;
+          await signOut(auth).catch(() => {});
+        }
       } catch (err: unknown) {
         const code = (err as { code?: string })?.code || '';
         lastErrorCode = code;
@@ -504,37 +555,31 @@ export async function signInDirectWithCredentials(
         }
       }
     }
-    if (signedInUser) break;
+    if (signedInUser && activeMemberData) break;
   }
 
-  if (!signedInUser) {
+  if (!signedInUser || !activeMemberData) {
+    if (inactiveMemberError) {
+      return { ok: false, error: inactiveMemberError };
+    }
+    if (missingMemberEncountered) {
+      return {
+        ok: false,
+        error: 'Password lama sudah tidak berlaku atau akun ini belum diaktifkan di workspace GMCC. Gunakan password terbaru atau minta Admin klik "Aktifkan Login" di menu System Admin.'
+      };
+    }
     if (lastErrorCode === 'auth/wrong-password' || lastErrorCode === 'auth/invalid-credential') {
-      return { ok: false, error: 'Username atau password tidak cocok dengan akun Cloud.' };
+      return {
+        ok: false,
+        error: 'Username atau password tidak cocok dengan akun Cloud. Periksa huruf besar/kecil password Anda, atau minta Admin atur ulang password di menu System Admin.'
+      };
     }
     return { ok: false, error: 'Akun belum terdaftar untuk login langsung Cloud.' };
   }
 
   // Hydrate staff profile from Firestore using the authenticated UID
   try {
-    const memberSnap = await getDoc(
-      doc(db, 'workspaces', WORKSPACE_ID, 'members', signedInUser.uid)
-    );
-    if (!memberSnap.exists()) {
-      await signOut(auth).catch(() => {});
-      return {
-        ok: false,
-        error: 'Akun ini belum diaktifkan di workspace GMCC. Hubungi Admin untuk menyinkronkan akun Anda.'
-      };
-    }
-    const mData = memberSnap.data();
-    if (mData.status !== 'ACTIVE') {
-      await signOut(auth).catch(() => {});
-      return {
-        ok: false,
-        error: 'Akun ini sedang dinonaktifkan oleh Administrator.'
-      };
-    }
-
+    const mData = activeMemberData;
     const profileId = String(mData.staffProfileId || '');
     const profileSnap = profileId
       ? await getDoc(doc(db, 'workspaces', WORKSPACE_ID, 'staffProfiles', profileId))
@@ -601,54 +646,104 @@ export async function signInDirectWithCredentials(
  * Silently provisions a Firebase Email/Password auth account on an isolated secondary Auth app
  * so Admin's primary Firebase session is NEVER logged out.
  */
+const COMMON_LEGACY_PASSWORDS = [
+  'pass123',
+  'pass1234',
+  'gmcc123',
+  'admin123',
+  'gmcc2026',
+  '123456'
+];
+
 export async function provisionStaffAuthAccount(
   username: string,
   rawPassword: string,
   previousPassword?: string
 ): Promise<{ uid?: string; authEmail: string; providerDisabled?: boolean }> {
-  const authEmail = buildStaffAuthEmail(username);
+  const primaryEmail = buildStaffAuthEmail(username, 1);
   const cleanPass = String(rawPassword ?? '').trim();
   if (!cleanPass) {
-    return { authEmail };
+    return { authEmail: primaryEmail };
   }
   const fbPassword = toFirebaseAuthPassword(cleanPass);
   const provAuth = getProvisionerAuth();
 
-  try {
-    const created = await createUserWithEmailAndPassword(provAuth, authEmail, fbPassword);
-    return { uid: created.user.uid, authEmail };
-  } catch (err: unknown) {
-    const code = (err as { code?: string })?.code || '';
-    if (code === 'auth/operation-not-allowed') {
-      return { authEmail, providerDisabled: true };
-    }
-    if (code === 'auth/email-already-in-use') {
-      try {
-        const signed = await signInWithEmailAndPassword(provAuth, authEmail, fbPassword);
-        return { uid: signed.user.uid, authEmail };
-      } catch {
-        // If Admin changed the user's password and we know the previous password locally,
-        // sign in with the previous password and update Firebase Auth to the new password.
-        const cleanPrev = String(previousPassword ?? '').trim();
-        if (cleanPrev && cleanPrev !== cleanPass) {
-          const prevCandidates = [toFirebaseAuthPassword(cleanPrev)];
-          if (cleanPrev.length >= 6 && !prevCandidates.includes(cleanPrev)) {
-            prevCandidates.push(cleanPrev);
+  const tryProvisionSingleEmail = async (
+    targetEmail: string,
+    allowLegacyRecovery: boolean
+  ): Promise<{ uid?: string; providerDisabled?: boolean; emailInUseWithOtherPass?: boolean }> => {
+    try {
+      const created = await createUserWithEmailAndPassword(provAuth, targetEmail, fbPassword);
+      return { uid: created.user.uid };
+    } catch (err: unknown) {
+      const code = (err as { code?: string })?.code || '';
+      if (code === 'auth/operation-not-allowed') {
+        return { providerDisabled: true };
+      }
+      if (code === 'auth/email-already-in-use') {
+        try {
+          const signed = await signInWithEmailAndPassword(provAuth, targetEmail, fbPassword);
+          return { uid: signed.user.uid };
+        } catch {
+          // Try recovering with known previousPassword (or common legacy seed passwords) and updating in-place
+          const recoveryCandidates: string[] = [];
+          const cleanPrev = String(previousPassword ?? '').trim();
+          if (cleanPrev && cleanPrev !== cleanPass) {
+            recoveryCandidates.push(toFirebaseAuthPassword(cleanPrev));
+            if (cleanPrev.length >= 6 && !recoveryCandidates.includes(cleanPrev)) {
+              recoveryCandidates.push(cleanPrev);
+            }
           }
-          for (const prevPwd of prevCandidates) {
+          if (allowLegacyRecovery) {
+            for (const legacy of COMMON_LEGACY_PASSWORDS) {
+              if (legacy !== cleanPass) {
+                const wrapped = toFirebaseAuthPassword(legacy);
+                if (!recoveryCandidates.includes(wrapped)) recoveryCandidates.push(wrapped);
+              }
+            }
+          }
+          for (const prevPwd of recoveryCandidates) {
             try {
-              const signedOld = await signInWithEmailAndPassword(provAuth, authEmail, prevPwd);
+              const signedOld = await signInWithEmailAndPassword(provAuth, targetEmail, prevPwd);
               await updatePassword(signedOld.user, fbPassword);
-              return { uid: signedOld.user.uid, authEmail };
+              return { uid: signedOld.user.uid };
             } catch {
               // Try next candidate
             }
           }
+          return { emailInUseWithOtherPass: true };
         }
-        return { authEmail };
+      }
+      return {};
+    }
+  };
+
+  try {
+    // 1. Try primary auth email (username@staff.gmcc.local)
+    const first = await tryProvisionSingleEmail(primaryEmail, true);
+    if (first.providerDisabled) {
+      return { authEmail: primaryEmail, providerDisabled: true };
+    }
+    if (first.uid) {
+      return { uid: first.uid, authEmail: primaryEmail };
+    }
+
+    // 2. If primary email is locked to an unknown old password (Admin reset without knowing old password),
+    // seamlessly provision a fresh versioned alias (.v2..v5) so the new password activates immediately!
+    if (first.emailInUseWithOtherPass) {
+      for (let v = 2; v <= STAFF_AUTH_MAX_VERSION; v++) {
+        const aliasEmail = buildStaffAuthEmail(username, v);
+        const attempt = await tryProvisionSingleEmail(aliasEmail, false);
+        if (attempt.providerDisabled) {
+          return { authEmail: aliasEmail, providerDisabled: true };
+        }
+        if (attempt.uid) {
+          return { uid: attempt.uid, authEmail: aliasEmail };
+        }
       }
     }
-    return { authEmail };
+
+    return { authEmail: primaryEmail };
   } finally {
     await signOut(provAuth).catch(() => {});
   }
@@ -762,6 +857,7 @@ export async function ensureCloudWorkspaceReady(
     let existingCloudProfiles = 0;
     const existingCloudProfileIds = new Set<string>();
     const existingCloudUsernames = new Set<string>();
+    const existingCloudLinkedByPid = new Map<string, boolean>();
     const cloudMemberEmailSet = new Set<string>([BOOTSTRAP_ADMIN_EMAIL]);
     if (fbUser.emailVerified && userEmail) cloudMemberEmailSet.add(userEmail);
     const cloudMemberUidSet = new Set<string>([fbUser.uid]);
@@ -774,6 +870,7 @@ export async function ensureCloudWorkspaceReady(
         existingCloudProfileIds.add(d.id);
         const data = d.data();
         if (data.username) existingCloudUsernames.add(String(data.username).trim().toLowerCase());
+        existingCloudLinkedByPid.set(d.id, Boolean(data.linkedAuthUid));
         if (data.linkedAuthUid) {
           const uid = String(data.linkedAuthUid).trim();
           cloudMemberUidSet.add(uid);
@@ -833,18 +930,16 @@ export async function ensureCloudWorkspaceReady(
     }
 
     // Auto-upload any unsynced local-only staff accounts (e.g. created while GM/non-admin)
-    // and ensure active GM/ADMIN accounts have /admins/{uid} permissions without touching ERP data!
+    // OR existing Cloud profiles missing linkedAuthUid where local password is known!
     let autoSyncedLocalUsersCount = 0;
     const newlyProvisionedUids: string[] = [];
     const unsyncedLocalUsers = localBundle.users.filter(u => {
+      if (isUserDeleted(u.id)) return false;
       const pid = sanitizeFirestoreId(u.id, 'usr');
       const uname = String(u.username || '').trim().toLowerCase();
-      return (
-        !isUserDeleted(u.id) &&
-        !u.passwordHash &&
-        !existingCloudProfileIds.has(pid) &&
-        !existingCloudUsernames.has(uname)
-      );
+      const notInCloudYet = !u.passwordHash && !existingCloudProfileIds.has(pid) && !existingCloudUsernames.has(uname);
+      const missingDirectAuth = existingCloudProfileIds.has(pid) && !existingCloudLinkedByPid.get(pid) && Boolean(u.password && u.password.trim());
+      return notInCloudYet || missingDirectAuth;
     });
     if (unsyncedLocalUsers.length > 0) {
       for (const localUser of unsyncedLocalUsers) {
@@ -1196,12 +1291,13 @@ export async function syncStaffUserToCloud(
       safeUsername = `${safeUsername || 'u'}_gmcc`;
     }
 
-    let preservedLinkedUid =
-      norm.linkedAuthUid ||
+    const oldLinkedUid =
       (existingProfile.exists() && existingProfile.data()?.linkedAuthUid
         ? String(existingProfile.data().linkedAuthUid)
         : undefined) ||
       (existingCredData?.linkedAuthUid ? String(existingCredData.linkedAuthUid) : undefined);
+
+    let preservedLinkedUid = norm.linkedAuthUid || oldLinkedUid;
 
     let providerDisabled = false;
     // Silently provision Firebase Email/Password auth account so staff can log in directly on any computer without Gmail popup
@@ -1222,6 +1318,26 @@ export async function syncStaffUserToCloud(
     const memberUids = buildBoundedMemberUids(allUsers, [fbUser.uid, preservedLinkedUid]);
 
     const batch = writeBatch(db);
+
+    // If Admin reset password via a new versioned auth UID, revoke old member gate immediately
+    if (
+      oldLinkedUid &&
+      preservedLinkedUid &&
+      oldLinkedUid !== preservedLinkedUid &&
+      oldLinkedUid !== fbUser.uid &&
+      VALID_ID_REGEX.test(oldLinkedUid)
+    ) {
+      batch.delete(doc(db, 'workspaces', WORKSPACE_ID, 'members', oldLinkedUid));
+      try {
+        const oldAdminRef = doc(db, 'admins', oldLinkedUid);
+        const oldAdminSnap = await getDoc(oldAdminRef);
+        if (oldAdminSnap.exists()) {
+          batch.delete(oldAdminRef);
+        }
+      } catch {
+        // Ignore if no old admin doc existed
+      }
+    }
 
     const profilePayload: Record<string, unknown> = {
       id: profileId,

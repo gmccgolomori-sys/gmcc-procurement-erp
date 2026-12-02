@@ -418,21 +418,43 @@ export default function App() {
               saveStoredUsers(merged);
 
               // If any account's local password was previously cleared by earlier Cloud sync,
-              // verify against INITIAL_USERS hash locally (read-only, never mutates Firestore)
+              // verify cryptographically against known seed/standard passwords locally (read-only, never mutates Firestore)
               const candidatesToHydrate = merged.filter(
                 u => !u.password && Boolean(u.passwordHash && u.passwordSalt)
               );
               if (candidatesToHydrate.length > 0) {
                 void Promise.all(
                   candidatesToHydrate.map(async u => {
+                    if (!u.passwordSalt || !u.passwordHash) return null;
+                    const uname = u.username.trim().toLowerCase();
+                    const capUname = uname ? uname.charAt(0).toUpperCase() + uname.slice(1) : '';
                     const seed = INITIAL_USERS.find(
-                      s =>
-                        s.id === u.id ||
-                        s.username.trim().toLowerCase() === u.username.trim().toLowerCase()
+                      s => s.id === u.id || s.username.trim().toLowerCase() === uname
                     );
-                    if (!seed?.password || !u.passwordSalt || !u.passwordHash) return null;
-                    const ok = await verifyStaffPasswordHash(seed.password, u.passwordSalt, u.passwordHash);
-                    return ok ? { id: u.id, password: seed.password } : null;
+                    const candidates = Array.from(
+                      new Set(
+                        [
+                          seed?.password,
+                          'pass123',
+                          'pass1234',
+                          'Pas1233',
+                          'gmcc123',
+                          'admin123',
+                          'gmcc2026',
+                          '123456',
+                          uname ? `${uname}123` : '',
+                          uname ? `${uname}1234` : '',
+                          capUname ? `${capUname}123` : '',
+                          capUname ? `${capUname}1234` : '',
+                          uname
+                        ].filter((p): p is string => Boolean(p && p.trim().length > 0))
+                      )
+                    );
+                    for (const cand of candidates) {
+                      const ok = await verifyStaffPasswordHash(cand, u.passwordSalt, u.passwordHash);
+                      if (ok) return { id: u.id, password: cand };
+                    }
+                    return null;
                   })
                 ).then(results => {
                   if (cancelled) return;

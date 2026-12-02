@@ -79,9 +79,17 @@ export const AdminView: React.FC<AdminViewProps> = ({
   // Requirement: "system admin hanya diakses oleh admin dan GM"
   const isAuthorized = currentUser.role === 'ADMIN' || currentUser.role === 'GM';
   const localOnlyUsers = useMemo(
-    () => users.filter(u => !(u.passwordHash && u.passwordSalt)),
+    () => users.filter(u => u.status !== 'INACTIVE' && !(u.passwordHash && u.passwordSalt)),
     [users]
   );
+  const missingDirectAuthUsers = useMemo(
+    () =>
+      users.filter(
+        u => u.status !== 'INACTIVE' && Boolean(u.passwordHash && u.passwordSalt) && !u.linkedAuthUid
+      ),
+    [users]
+  );
+  const notReadyLoginCount = localOnlyUsers.length + missingDirectAuthUsers.length;
 
   const [activeTab, setActiveTab] = useState<'USERS' | 'SIGNATURES' | 'PASSWORDS'>('USERS');
 
@@ -465,7 +473,7 @@ export const AdminView: React.FC<AdminViewProps> = ({
         <div className="space-y-2.5">
           <div
             className={`p-4 rounded-2xl border flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
-              cloudConnected && isCloudAdmin && localOnlyUsers.length === 0
+              cloudConnected && isCloudAdmin && notReadyLoginCount === 0
                 ? 'bg-emerald-950/30 border-emerald-500/30 text-emerald-200'
                 : 'bg-amber-950/35 border-amber-500/40 text-amber-200'
             }`}
@@ -473,7 +481,7 @@ export const AdminView: React.FC<AdminViewProps> = ({
             <div className="flex items-start gap-3">
               <div
                 className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 border ${
-                  cloudConnected && isCloudAdmin && localOnlyUsers.length === 0
+                  cloudConnected && isCloudAdmin && notReadyLoginCount === 0
                     ? 'bg-emerald-500/15 border-emerald-500/30 text-emerald-400'
                     : 'bg-amber-500/15 border-amber-500/30 text-amber-400'
                 }`}
@@ -505,6 +513,14 @@ export const AdminView: React.FC<AdminViewProps> = ({
                     </span>
                   </div>
                 )}
+                {missingDirectAuthUsers.length > 0 && (
+                  <div className="mt-1.5 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-rose-500/15 border border-rose-500/35 text-rose-200 text-[11px] font-semibold">
+                    <AlertCircle className="w-3.5 h-3.5 text-rose-400 shrink-0" />
+                    <span>
+                      {missingDirectAuthUsers.length} akun Cloud belum aktif login lintas komputer ({missingDirectAuthUsers.map(u => `@${u.username}`).join(', ')}) — klik "Aktifkan Login" pada barisnya (masukkan password sekali lalu simpan).
+                    </span>
+                  </div>
+                )}
               </div>
             </div>
 
@@ -520,8 +536,8 @@ export const AdminView: React.FC<AdminViewProps> = ({
                   <span>
                     {cloudSyncing
                       ? 'Menyinkronkan...'
-                      : localOnlyUsers.length > 0
-                      ? `Sinkronkan Semua Akun ke Cloud (${localOnlyUsers.length} Lokal)`
+                      : notReadyLoginCount > 0
+                      ? `Sinkronkan Semua Akun ke Cloud (${notReadyLoginCount})`
                       : 'Sinkronkan Semua Akun ke Cloud'}
                   </span>
                 </button>
@@ -857,10 +873,44 @@ export const AdminView: React.FC<AdminViewProps> = ({
 
                           {/* Verifikasi Cloud (diletakkan di sebelah Password Login agar tidak menutupi password) */}
                           <td className="px-4 py-3">
-                            {u.passwordHash && u.passwordSalt ? (
+                            {u.passwordHash && u.passwordSalt && u.linkedAuthUid ? (
                               <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-950/40 border border-emerald-500/30 text-emerald-300 text-[11px] font-semibold whitespace-nowrap">
                                 <ShieldCheck className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
                                 <span>Terenkripsi Cloud</span>
+                              </div>
+                            ) : u.passwordHash && u.passwordSalt && !u.linkedAuthUid ? (
+                              <div className="inline-flex items-center gap-1.5 whitespace-nowrap">
+                                <div
+                                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-rose-950/45 border border-rose-500/35 text-rose-300 text-[11px] font-semibold"
+                                  title="Profil sudah di Cloud tetapi akses Login Langsung (Firebase Auth) belum terhubung sehingga staf belum bisa login di komputer lain."
+                                >
+                                  <AlertCircle className="w-3.5 h-3.5 text-rose-400 shrink-0" />
+                                  <span>Belum Aktif Login</span>
+                                </div>
+                                <button
+                                  type="button"
+                                  disabled={cloudSyncing}
+                                  onClick={() => {
+                                    if (!isCloudAdmin && onConnectCloud) {
+                                      onConnectCloud();
+                                    } else if (u.password && onSyncSingleUserToCloud) {
+                                      void onSyncSingleUserToCloud(u);
+                                    } else {
+                                      startEditUser(u);
+                                    }
+                                  }}
+                                  className="px-2 py-1 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/35 text-cyan-300 text-[10px] font-bold inline-flex items-center gap-1 transition-colors disabled:opacity-50"
+                                  title={
+                                    !isCloudAdmin
+                                      ? 'Hubungkan Admin Cloud terlebih dahulu'
+                                      : u.password
+                                      ? `Aktifkan login langsung Cloud untuk @${u.username}`
+                                      : `Atur ulang password @${u.username} sekali untuk mengaktifkan login langsung Cloud`
+                                  }
+                                >
+                                  <RefreshCw className={`w-3 h-3 ${cloudSyncing ? 'animate-spin' : ''}`} />
+                                  <span>Aktifkan Login</span>
+                                </button>
                               </div>
                             ) : (
                               <div className="inline-flex items-center gap-1.5 whitespace-nowrap">
