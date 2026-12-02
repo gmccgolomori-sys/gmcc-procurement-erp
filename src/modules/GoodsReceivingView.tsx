@@ -72,18 +72,23 @@ export const GoodsReceivingView: React.FC<GoodsReceivingViewProps> = ({
   onUpdateGRN,
   onUpdatePO
 }) => {
-  // Requirement: "YG DAPAT MENERIMA BARANG HANYA PURCHASING."
-  const canReceiveGoods = currentUser.role === 'PURCHASING' || currentUser.role === 'ADMIN';
+  // Strict access control: hanya DEPT_HEAD, GM, dan PURCHASING yang dapat menerima barang & mengedit GRN
+  const isAuthorizedGrnActor =
+    currentUser.role === 'DEPT_HEAD' ||
+    currentUser.role === 'GM' ||
+    currentUser.role === 'PURCHASING';
+  const canReceiveGoods = isAuthorizedGrnActor;
+  const canEditGrn = isAuthorizedGrnActor;
+  const canClosePartialPo = isAuthorizedGrnActor;
 
-  // USER REQUEST: Fungsi edit bukti penerimaan barang khusus untuk IT dan GM
-  const isItUser = (currentUser.department || '').toLowerCase().includes('it') || 
-                   (currentUser.jobTitle || '').toLowerCase().includes('it') ||
-                   currentUser.role === 'ADMIN';
-  const isGmUser = currentUser.role === 'GM';
-  const canEditGrn = isItUser || isGmUser;
-  const canClosePartialPo = canReceiveGoods || isGmUser;
+  const getGrnActorRoleLabel = (): string => {
+    if (currentUser.role === 'GM') return 'General Manager';
+    if (currentUser.role === 'DEPT_HEAD') return 'Dept Head';
+    if (currentUser.role === 'PURCHASING') return 'Purchasing';
+    return currentUser.jobTitle || currentUser.role;
+  };
 
-  // State Modal Edit Bukti Penerimaan Barang (Khusus IT & GM)
+  // State Modal Edit Bukti Penerimaan Barang (Khusus Dept Head, GM & Purchasing)
   const [editingGrn, setEditingGrn] = useState<GoodsReceipt | null>(null);
   const [editDoNumber, setEditDoNumber] = useState('');
   const [editReceiptDate, setEditReceiptDate] = useState('');
@@ -99,6 +104,13 @@ export const GoodsReceivingView: React.FC<GoodsReceivingViewProps> = ({
   const [editRawNumericMap, setEditRawNumericMap] = useState<Record<string, string>>({});
 
   const handleOpenEditGrn = (grn: GoodsReceipt) => {
+    if (!canEditGrn) {
+      setStatusBanner({
+        type: 'error',
+        text: 'Akses Ditolak: Hanya Dept Head, GM, dan Purchasing yang berwenang mengedit Bukti Penerimaan Barang (GRN).'
+      });
+      return;
+    }
     setEditingGrn(grn);
     setEditDoNumber(grn.deliveryOrderNumber || '');
     setEditReceiptDate(grn.receiptDate || '');
@@ -169,7 +181,7 @@ export const GoodsReceivingView: React.FC<GoodsReceivingViewProps> = ({
   };
 
   const handleSaveEditedGrn = () => {
-    if (!editingGrn) return;
+    if (!editingGrn || !canEditGrn) return;
     setEditGrnError(null);
 
     const totalQtyReceived = editItems.reduce((acc, curr) => acc + toSafeNumber(curr.qtyReceived), 0);
@@ -243,7 +255,7 @@ export const GoodsReceivingView: React.FC<GoodsReceivingViewProps> = ({
     setEditGrnError(null);
     setStatusBanner({
       type: 'success',
-      text: `Bukti Penerimaan Barang ${updated.grnNumber} berhasil diperbarui oleh ${currentUser.name} (${isGmUser ? 'General Manager' : 'IT System Administrator'}). Harga acuan Master Data otomatis diperbarui untuk transaksi sekarang & mendatang (riwayat lama tetap utuh).`
+      text: `Bukti Penerimaan Barang ${updated.grnNumber} berhasil diperbarui oleh ${currentUser.name} (${getGrnActorRoleLabel()}). Harga acuan Master Data otomatis diperbarui untuk transaksi sekarang & mendatang (riwayat lama tetap utuh).`
     });
   };
 
@@ -315,7 +327,7 @@ export const GoodsReceivingView: React.FC<GoodsReceivingViewProps> = ({
     if (!canReceiveGoods) {
       setStatusBanner({
         type: 'error',
-        text: 'Akses Ditolak: Hanya staf Purchasing yang berwenang melakukan penerimaan barang dan audit nota vendor.'
+        text: 'Akses Ditolak: Hanya Dept Head, GM, dan Purchasing yang berwenang melakukan penerimaan barang dan audit nota vendor.'
       });
       return;
     }
@@ -621,7 +633,7 @@ export const GoodsReceivingView: React.FC<GoodsReceivingViewProps> = ({
 
   const handleSubmitGRN = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!targetPoForReceiving) return;
+    if (!targetPoForReceiving || !canReceiveGoods) return;
 
     const cleanDoNumber = deliveryOrderNumber.trim();
     const cleanProofNumber = receiptProofNumber.trim();
@@ -697,7 +709,7 @@ export const GoodsReceivingView: React.FC<GoodsReceivingViewProps> = ({
       poNumber: targetPoForReceiving.poNumber,
       deliveryOrderNumber: cleanDoNumber,
       receiptDate: `${nowStr} WITA`,
-      receivedBy: `${currentUser.name} (Purchasing GMCC)`,
+      receivedBy: `${currentUser.name} (${getGrnActorRoleLabel()} GMCC)`,
       requesterId: resolvedRequestorId,
       requesterName: resolvedRequestorName,
       department: targetPoForReceiving.department,
@@ -794,14 +806,14 @@ export const GoodsReceivingView: React.FC<GoodsReceivingViewProps> = ({
         </p>
       </div>
 
-      {/* Role Notice Banner: "YG DAPAT MENERIMA BARANG HANYA PURCHASING" */}
+      {/* Role Notice Banner: Akses Penerimaan & Edit GRN Khusus Dept Head, GM & Purchasing */}
       {!canReceiveGoods && (
         <div className="p-4 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-300 text-xs flex items-center gap-3">
           <ShieldAlert className="w-5 h-5 text-amber-400 shrink-0" />
           <div>
-            <div className="font-bold">Akses Penerimaan Barang Terbatas (Purchasing Only)</div>
+            <div className="font-bold">Akses Penerimaan &amp; Edit GRN Terbatas (Dept Head, GM &amp; Purchasing)</div>
             <p className="text-slate-300 text-[11px] mt-0.5 leading-relaxed">
-              Sesuai regulasi operasional GMCC, hanya staf <b>Purchasing</b> yang berwenang melakukan penerimaan fisik barang, audit harga nota supplier, dan validasi reject. Akun dengan peran lain hanya memiliki akses view & cetak bukti GRN.
+              Sesuai ketentuan operasional GMCC, hanya <b>Dept Head</b>, <b>General Manager (GM)</b>, dan <b>Purchasing</b> yang berwenang melakukan penerimaan fisik barang, audit harga nota, penutupan PO, dan edit bukti GRN. Akses penerimaan &amp; edit dimatikan untuk peran lain (hanya dapat melihat &amp; mencetak bukti GRN).
             </p>
           </div>
         </div>
@@ -924,9 +936,9 @@ export const GoodsReceivingView: React.FC<GoodsReceivingViewProps> = ({
                                 ? 'bg-emerald-600 hover:bg-emerald-500 text-white shadow-emerald-600/20'
                                 : 'bg-slate-800 text-slate-500 cursor-not-allowed border border-slate-700'
                             }`}
-                            title={canReceiveGoods ? 'Buka formulir audit fisik & nota' : 'Hanya staf Purchasing yang dapat menerima barang'}
+                            title={canReceiveGoods ? 'Buka formulir audit fisik & nota' : 'Akses dimatikan: hanya Dept Head, GM, dan Purchasing yang dapat menerima barang'}
                           >
-                            {hasPriorGrn ? 'Terima Sisa Kiriman' : 'Terima Barang (Purchasing)'}
+                            {hasPriorGrn ? 'Terima Sisa Kiriman' : 'Terima Barang'}
                           </button>
                         </div>
                       </td>
@@ -1029,7 +1041,7 @@ export const GoodsReceivingView: React.FC<GoodsReceivingViewProps> = ({
                             type="button"
                             onClick={() => handleOpenEditGrn(g)}
                             className="px-2.5 py-1.5 rounded-lg bg-amber-500/10 hover:bg-amber-500/20 text-amber-300 border border-amber-500/30 inline-flex items-center gap-1.5 font-semibold text-xs transition-colors"
-                            title="Edit Bukti Penerimaan Barang (Khusus IT & GM)"
+                            title="Edit Bukti Penerimaan Barang (Khusus Dept Head, GM & Purchasing)"
                           >
                             <Edit3 className="w-3.5 h-3.5 text-amber-400" />
                             <span>Edit GRN</span>
@@ -1053,7 +1065,7 @@ export const GoodsReceivingView: React.FC<GoodsReceivingViewProps> = ({
       </div>
 
       {/* MODAL AUDIT PENERIMAAN BARANG DARI PO YANG DIPILIH */}
-      {targetPoForReceiving && (
+      {targetPoForReceiving && canReceiveGoods && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-2 sm:p-4 bg-slate-950/85 backdrop-blur-md overflow-hidden">
           <div className="bg-slate-900 border border-slate-700 text-slate-100 rounded-2xl max-w-4xl w-full shadow-2xl overflow-hidden flex flex-col max-h-[92vh] my-auto">
             {/* Modal Header */}
@@ -1131,12 +1143,12 @@ export const GoodsReceivingView: React.FC<GoodsReceivingViewProps> = ({
                   </div>
                   <div>
                     <label className="block font-semibold text-slate-300 mb-1">
-                      Petugas Pemeriksa Purchasing
+                      Petugas Pemeriksa / Penerima Barang
                     </label>
                     <input
                       type="text"
                       disabled
-                      value={`${currentUser.name} (Purchasing GMCC)`}
+                      value={`${currentUser.name} (${getGrnActorRoleLabel()} GMCC)`}
                       className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-slate-400"
                     />
                   </div>
@@ -2055,8 +2067,8 @@ export const GoodsReceivingView: React.FC<GoodsReceivingViewProps> = ({
         </div>
       )}
 
-      {/* USER REQUEST: MODAL EDIT BUKTI PENERIMAAN BARANG (KHUSUS IT & GM) */}
-      {editingGrn && (
+      {/* MODAL EDIT BUKTI PENERIMAAN BARANG (KHUSUS DEPT HEAD, GM & PURCHASING) */}
+      {editingGrn && canEditGrn && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-2 sm:p-4 bg-slate-950/85 backdrop-blur-md overflow-hidden">
           <div className="bg-slate-900 border border-amber-500/40 text-slate-100 rounded-3xl max-w-5xl w-full shadow-2xl overflow-hidden flex flex-col max-h-[94vh] animate-in fade-in duration-200">
             {/* Header */}
@@ -2071,7 +2083,7 @@ export const GoodsReceivingView: React.FC<GoodsReceivingViewProps> = ({
                       Edit Bukti Penerimaan Barang (GRN) &amp; Nota
                     </h3>
                     <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-amber-500/20 text-amber-300 border border-amber-500/30">
-                      Otorisasi Khusus: IT &amp; GM
+                      Otorisasi Khusus: Dept Head, GM &amp; Purchasing
                     </span>
                   </div>
                   <p className="text-xs text-slate-400 mt-0.5">
@@ -2096,7 +2108,7 @@ export const GoodsReceivingView: React.FC<GoodsReceivingViewProps> = ({
               {/* Info Box */}
               <div className="p-3.5 rounded-xl bg-amber-500/10 border border-amber-500/20 text-amber-200 text-xs flex items-center justify-between">
                 <span>
-                  🛡️ <b>Mode Edit Manajerial:</b> Anda sedang melakukan revisi resmi bukti penerimaan barang sebagai <b>{isGmUser ? 'General Manager' : 'IT Administrator'}</b>. Seluruh perubahan nomor nota, tanggal, harga audit, atau bukti foto akan otomatis tersinkronisasi.
+                  🛡️ <b>Mode Edit Terotorisasi:</b> Anda sedang melakukan revisi resmi bukti penerimaan barang sebagai <b>{getGrnActorRoleLabel()}</b>. Seluruh perubahan nomor nota, tanggal, harga audit, atau bukti foto akan otomatis tersinkronisasi.
                 </span>
                 <span className="font-bold text-slate-300 shrink-0 ml-3">
                   Penerima Awal: {editingGrn.receivedBy.split('(')[0]}

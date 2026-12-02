@@ -206,17 +206,18 @@ export const PettyCashSettlementView: React.FC<PettyCashSettlementViewProps> = (
     if (!clean) return '';
     if (clean.includes('-')) {
       const parts = clean.split('-').map(p => p.replace(/[^0-9]/g, ''));
-      if (parts.length === 3 && parts[0].length === 4) {
+      if (parts.length === 3 && parts[0].length === 4 && parts[1] && parts[2]) {
         return `${parts[0]}-${parts[1].padStart(2, '0')}-${parts[2].padStart(2, '0')}`;
       }
-      return clean;
+      return '';
     } else if (clean.includes('/')) {
       const parts = clean.split('/').map(p => p.replace(/[^0-9]/g, ''));
-      if (parts.length === 3 && parts[2].length === 4) {
+      if (parts.length === 3 && parts[2].length === 4 && parts[0] && parts[1]) {
         return `${parts[2]}-${parts[1].padStart(2, '0')}-${parts[0].padStart(2, '0')}`;
       }
+      return '';
     }
-    return clean;
+    return '';
   };
 
   const toDisplayDate = (isoStr?: string): string => {
@@ -398,8 +399,7 @@ export const PettyCashSettlementView: React.FC<PettyCashSettlementViewProps> = (
       if (g.settlementStatus === 'SETTLED_PETTY_CASH') return;
       if (g.grnNumber && billedGrnNumbersSet.has(g.grnNumber.trim().toUpperCase())) return;
 
-      const rawDate = g.receiptProofDate || g.receiptDate;
-      const iso = toStandardIso(rawDate);
+      const iso = toStandardIso(g.receiptProofDate) || toStandardIso(g.receiptDate);
       if (!iso) return;
 
       // Filter by Date Range
@@ -1377,8 +1377,10 @@ export const PettyCashSettlementView: React.FC<PettyCashSettlementViewProps> = (
           (poRef?.items?.[0] as any)?.coaName ||
           'BPP'
         ).trim();
-        const rawPullDate = grn.receiptProofDate || grn.receiptDate.split(' ')[0] || new Date().toLocaleDateString('id-ID');
-        const itemDate = toDisplayDate(toStandardIso(rawPullDate)) || sanitizeDateString(rawPullDate);
+        const resolvedPullIso = toStandardIso(grn.receiptProofDate) || toStandardIso(grn.receiptDate);
+        const itemDate = resolvedPullIso
+          ? toDisplayDate(resolvedPullIso)
+          : sanitizeDateString(grn.receiptDate.split(' ')[0] || new Date().toLocaleDateString('id-ID'));
         const glInfo = pullGlAssignments[grn.id] || {
           glCode: '732-001',
           glName: 'Kitchen Operating Expense',

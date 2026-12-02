@@ -216,8 +216,7 @@ function prepareErpPayloadForFirestore(
         return leanPayload;
       }
 
-      // Step 3: If still over limit (e.g. 20+ large receipts in one doc), trim oversized raster strings >120KB
-      // so the transaction rows themselves ALWAYS save to Firestore without failing the entire doc write!
+      // Step 3: Trim oversized raster strings >120KB so the billing file NEVER fails Firestore 1MB write limit
       const ultraLeanItems = leanItems.map((it: any) => {
         if (typeof it.proofImageUrl === 'string' && it.proofImageUrl.length > 120_000 && !it.proofImageUrl.startsWith('data:image/svg+xml')) {
           const copy = { ...it };
@@ -226,7 +225,21 @@ function prepareErpPayloadForFirestore(
         }
         return it;
       });
-      return { ...deduped, items: ultraLeanItems };
+      const ultraPayload: Record<string, unknown> = { ...deduped, items: ultraLeanItems };
+      if (estimateJsonByteSize(ultraPayload) <= FIRESTORE_SAFE_PAYLOAD_BYTES) {
+        return ultraPayload;
+      }
+
+      // Step 4: Last resort if still over limit, strip remaining inline raster proofImageUrl strings while preserving all transaction data
+      const minimalItems = ultraLeanItems.map((it: any) => {
+        if (typeof it.proofImageUrl === 'string' && it.proofImageUrl.length > 12_000) {
+          const copy = { ...it };
+          delete copy.proofImageUrl;
+          return copy;
+        }
+        return it;
+      });
+      return { ...deduped, items: minimalItems };
     }
     return deduped;
   }
