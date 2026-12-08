@@ -226,13 +226,13 @@ export const saveStoredDepartments = (data: Department[]) => safeSet(KEYS.DEPART
 export const getStoredCostCenters = (): CostCenter[] => getOrInit(KEYS.COST_CENTERS, INITIAL_COST_CENTERS);
 export const saveStoredCostCenters = (data: CostCenter[]) => safeSet(KEYS.COST_CENTERS, JSON.stringify(data));
 
-export const getStoredCOAs = (): ChartOfAccount[] => getAndMergeById(KEYS.COAS, INITIAL_CHART_OF_ACCOUNTS);
+export const getStoredCOAs = (): ChartOfAccount[] => getOrInit(KEYS.COAS, INITIAL_CHART_OF_ACCOUNTS);
 export const saveStoredCOAs = (data: ChartOfAccount[]) => safeSet(KEYS.COAS, JSON.stringify(data));
 
-export const getStoredVendors = (): Vendor[] => getAndMergeById(KEYS.VENDORS, INITIAL_VENDORS);
+export const getStoredVendors = (): Vendor[] => getOrInit(KEYS.VENDORS, INITIAL_VENDORS);
 export const saveStoredVendors = (data: Vendor[]) => safeSet(KEYS.VENDORS, JSON.stringify(data));
 
-export const getStoredItems = (): MasterItem[] => getAndMergeById(KEYS.ITEMS, INITIAL_ITEMS);
+export const getStoredItems = (): MasterItem[] => getOrInit(KEYS.ITEMS, INITIAL_ITEMS);
 export const saveStoredItems = (data: MasterItem[]) => safeSet(KEYS.ITEMS, JSON.stringify(data));
 
 export const getStoredPRs = (): PurchaseRequisition[] => getOrInit(KEYS.PRS, INITIAL_PURCHASE_REQUISITIONS);

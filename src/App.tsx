@@ -222,32 +222,44 @@ export default function App() {
     return typeof ts === 'number' && Date.now() - ts < windowMs;
   };
 
-  // Non-destructive Master Data merge: keeps ALL existing local Master Data records intact
-  // and merges cloud records by ID (while respecting recent local deletions).
+  // Authoritative Cloud Master Data reconciliation:
+  // - Cloud Firestore is the single source of truth so edits & deletions (e.g. COA updates)
+  //   propagate immediately to every computer even after cache clear.
+  // - In-flight local writes (last 20s for updates, 60s for newly added docs) and recent local
+  //   deletions (last 60s) are preserved so UI never flickers while Firestore commits.
   const mergeMasterDataById = <T extends { id: string }>(
     localList: T[],
     cloudList: T[],
-    deleteKeyPrefix?: string
+    writeKeyPrefix: string,
+    deleteKeyPrefix: string
   ): T[] => {
-    const map = new Map<string, T>();
-    localList.forEach(item => {
-      if (!deleteKeyPrefix || !isRecentlyWrittenLocally(`${deleteKeyPrefix}:${item.id}`, 60000)) {
-        map.set(item.id, item);
-      }
-    });
-    cloudList.forEach(item => {
-      if (deleteKeyPrefix && isRecentlyWrittenLocally(`${deleteKeyPrefix}:${item.id}`, 60000)) {
+    const localMap = new Map<string, T>(localList.map(item => [item.id, item]));
+    const cloudMap = new Map<string, T>(cloudList.map(item => [item.id, item]));
+    const merged: T[] = [];
+
+    cloudList.forEach(cloudItem => {
+      if (isRecentlyWrittenLocally(`${deleteKeyPrefix}:${cloudItem.id}`, 60000)) {
         return;
       }
-      if (!map.has(item.id)) {
-        map.set(item.id, item);
+      const localItem = localMap.get(cloudItem.id);
+      if (localItem && isRecentlyWrittenLocally(`${writeKeyPrefix}:${cloudItem.id}`, 20000)) {
+        merged.push(localItem);
       } else {
-        // Keep existing local Master Data unless it was not edited locally in the last 15s
-        const existing = map.get(item.id)!;
-        map.set(item.id, { ...item, ...existing });
+        merged.push(cloudItem);
       }
     });
-    return Array.from(map.values());
+
+    localList.forEach(localItem => {
+      if (
+        !cloudMap.has(localItem.id) &&
+        isRecentlyWrittenLocally(`${writeKeyPrefix}:${localItem.id}`, 60000) &&
+        !isRecentlyWrittenLocally(`${deleteKeyPrefix}:${localItem.id}`, 60000)
+      ) {
+        merged.push(localItem);
+      }
+    });
+
+    return merged;
   };
 
   // Smart merge for Petty Cash Settlement periods: never overwrite freshly pulled items
@@ -505,42 +517,35 @@ export default function App() {
             if (cancelled) return;
             if (snap.departments) {
               setDepartments(prev => {
-                const merged = mergeMasterDataById(prev, snap.departments!, 'DEPT_DEL');
+                const merged = mergeMasterDataById(prev, snap.departments!, 'DEPT', 'DEPT_DEL');
                 saveStoredDepartments(merged);
                 return merged;
               });
             }
             if (snap.costCenters) {
               setCostCenters(prev => {
-                const merged = mergeMasterDataById(prev, snap.costCenters!, 'CC_DEL');
+                const merged = mergeMasterDataById(prev, snap.costCenters!, 'CC', 'CC_DEL');
                 saveStoredCostCenters(merged);
                 return merged;
               });
             }
             if (snap.coas) {
               setCoas(prev => {
-                const merged = mergeMasterDataById(prev, snap.coas!, 'COA_DEL');
+                const merged = mergeMasterDataById(prev, snap.coas!, 'COA', 'COA_DEL');
                 saveStoredCOAs(merged);
                 return merged;
               });
             }
             if (snap.vendors) {
               setVendors(prev => {
-                const merged = mergeMasterDataById(prev, snap.vendors!, 'VENDOR_DEL');
+                const merged = mergeMasterDataById(prev, snap.vendors!, 'VENDOR', 'VENDOR_DEL');
                 saveStoredVendors(merged);
                 return merged;
               });
             }
             if (snap.items) {
               setItems(prev => {
-                const prevById = new Map(prev.map(it => [it.id, it]));
-                const merged = mergeMasterDataById(prev, snap.items!, 'ITEM_DEL').map(it => {
-                  const localMatch = prevById.get(it.id);
-                  if (localMatch && isRecentlyWrittenLocally(`ITEM:${it.id}`, 15000)) {
-                    return localMatch;
-                  }
-                  return it;
-                });
+                const merged = mergeMasterDataById(prev, snap.items!, 'ITEM', 'ITEM_DEL');
                 saveStoredItems(merged);
                 return merged;
               });
@@ -1308,6 +1313,7 @@ export default function App() {
   const handleAddVendor = (newVendor: Vendor) => {
     const finalCode = ensureUniqueDocumentNumber('VND', newVendor.code, vendors.map(v => v.code));
     const safeVendor = { ...newVendor, code: finalCode };
+    markLocalWrite(`VENDOR:${safeVendor.id}`);
     const updated = [safeVendor, ...vendors];
     setVendors(updated);
     saveStoredVendors(updated);
@@ -1333,6 +1339,7 @@ export default function App() {
 
     if (filteredNew.length === 0) return;
 
+    filteredNew.forEach(vendor => markLocalWrite(`VENDOR:${vendor.id}`));
     const updated = [...filteredNew, ...vendors];
     setVendors(updated);
     saveStoredVendors(updated);
@@ -1355,6 +1362,7 @@ export default function App() {
 
   const handleEditVendor = (updatedVendor: Vendor) => {
     if (updatedVendor.code) recordUsedDocumentNumber('VND', updatedVendor.code);
+    markLocalWrite(`VENDOR:${updatedVendor.id}`);
     const updated = vendors.map(v => v.id === updatedVendor.id ? updatedVendor : v);
     setVendors(updated);
     saveStoredVendors(updated);
@@ -1442,6 +1450,7 @@ export default function App() {
 
   // Department CRUD
   const handleAddDepartment = (newDept: Department) => {
+    markLocalWrite(`DEPT:${newDept.id}`);
     const updated = [...departments, newDept];
     setDepartments(updated);
     saveStoredDepartments(updated);
@@ -1449,6 +1458,7 @@ export default function App() {
   };
 
   const handleEditDepartment = (updatedDept: Department) => {
+    markLocalWrite(`DEPT:${updatedDept.id}`);
     const updated = departments.map(d => d.id === updatedDept.id ? updatedDept : d);
     setDepartments(updated);
     saveStoredDepartments(updated);
@@ -1467,6 +1477,7 @@ export default function App() {
   const handleAddCostCenter = (newCc: CostCenter) => {
     const finalCode = ensureUniqueDocumentNumber('CC', newCc.code, costCenters.map(c => c.code));
     const safeCc = { ...newCc, code: finalCode };
+    markLocalWrite(`CC:${safeCc.id}`);
     const updated = [...costCenters, safeCc];
     setCostCenters(updated);
     saveStoredCostCenters(updated);
@@ -1476,6 +1487,7 @@ export default function App() {
 
   const handleEditCostCenter = (updatedCc: CostCenter) => {
     if (updatedCc.code) recordUsedDocumentNumber('CC', updatedCc.code);
+    markLocalWrite(`CC:${updatedCc.id}`);
     const updated = costCenters.map(c => c.id === updatedCc.id ? updatedCc : c);
     setCostCenters(updated);
     saveStoredCostCenters(updated);
@@ -1498,6 +1510,7 @@ export default function App() {
   const handleAddCoa = (newCoa: ChartOfAccount) => {
     const finalCode = ensureUniqueDocumentNumber('COA', newCoa.code, coas.map(c => c.code));
     const safeCoa = { ...newCoa, code: finalCode };
+    markLocalWrite(`COA:${safeCoa.id}`);
     const updated = [...coas, safeCoa];
     setCoas(updated);
     saveStoredCOAs(updated);
@@ -1507,6 +1520,7 @@ export default function App() {
 
   const handleEditCoa = (updatedCoa: ChartOfAccount) => {
     if (updatedCoa.code) recordUsedDocumentNumber('COA', updatedCoa.code);
+    markLocalWrite(`COA:${updatedCoa.id}`);
     const updated = coas.map(c => c.id === updatedCoa.id ? updatedCoa : c);
     setCoas(updated);
     saveStoredCOAs(updated);
