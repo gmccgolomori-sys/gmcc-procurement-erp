@@ -282,7 +282,6 @@ export const MasterDataView: React.FC<MasterDataViewProps> = ({
         'No',
         'Kode Vendor (Opsional)',
         'Nama Vendor / Rekanan',
-        'Kategori',
         'Kontak PIC',
         'No. Telepon / WA',
         'Email',
@@ -301,7 +300,6 @@ export const MasterDataView: React.FC<MasterDataViewProps> = ({
         1,
         '',
         'CV. Flores Fresh Seafood Bajo',
-        'Food & Beverage',
         'Bpk. Yohanes',
         '0812-3800-1122',
         'order@floresseafood.co.id',
@@ -318,7 +316,6 @@ export const MasterDataView: React.FC<MasterDataViewProps> = ({
         2,
         '',
         'PT. Komodo Dry Groceries Nusantara',
-        'Dry Goods & Groceries',
         'Ibu Maria',
         '0813-3911-4455',
         'sales@komodogroceries.co.id',
@@ -335,7 +332,6 @@ export const MasterDataView: React.FC<MasterDataViewProps> = ({
         3,
         '',
         'UD. Sinar Teknik & MEP Flores',
-        'Engineering & MEP',
         'Bpk. Hendra',
         '0811-3822-7788',
         'sinarteknik.lbj@gmail.com',
@@ -355,7 +351,6 @@ export const MasterDataView: React.FC<MasterDataViewProps> = ({
       { wch: 5 },
       { wch: 22 },
       { wch: 34 },
-      { wch: 24 },
       { wch: 18 },
       { wch: 18 },
       { wch: 28 },
@@ -375,7 +370,6 @@ export const MasterDataView: React.FC<MasterDataViewProps> = ({
       ['Kolom', 'Wajib?', 'Keterangan / Pilihan Nilai'],
       ['Nama Vendor / Rekanan', 'WAJIB', 'Nama resmi perusahaan / toko / supplier rekanan GMCC.'],
       ['Kode Vendor (Opsional)', 'Opsional', 'Kosongkan agar sistem otomatis membuat kode VND berurutan.'],
-      ['Kategori', 'Opsional', 'Pilihan: Food & Beverage | Dry Goods & Groceries | Operating Supplies | Engineering & MEP | IT & Audio Visual'],
       ['Kontak PIC', 'Opsional', 'Nama sales / kontak utama rekanan.'],
       ['No. Telepon / WA', 'Opsional', 'Nomor telepon atau WhatsApp aktif rekanan.'],
       ['Email', 'Opsional', 'Alamat email resmi untuk pengiriman PO.'],
@@ -1558,9 +1552,6 @@ export const MasterDataView: React.FC<MasterDataViewProps> = ({
                     {v.code}
                   </span>
                   <div className="flex items-center gap-2">
-                    <span className="px-2 py-0.5 rounded-full bg-indigo-500/10 text-indigo-300 text-[10px] font-bold border border-indigo-500/20">
-                      {v.category}
-                    </span>
                     <button
                       onClick={() => startEditVendor(v)}
                       className="p-1 rounded bg-slate-800 text-slate-400 hover:text-white"
@@ -2218,7 +2209,6 @@ export const MasterDataView: React.FC<MasterDataViewProps> = ({
                         <tr>
                           <th className="px-3 py-2.5 text-center w-10">No</th>
                           <th className="px-3 py-2.5">Nama Vendor</th>
-                          <th className="px-3 py-2.5">Kategori</th>
                           <th className="px-3 py-2.5">PIC &amp; Telepon</th>
                           <th className="px-3 py-2.5">Termin &amp; Limit</th>
                           <th className="px-3 py-2.5">Rekening Bank</th>
@@ -2241,7 +2231,6 @@ export const MasterDataView: React.FC<MasterDataViewProps> = ({
                                 </div>
                                 <div className="text-[10px] text-slate-400">{vnd.city}</div>
                               </td>
-                              <td className="px-3 py-2 text-indigo-300">{vnd.category}</td>
                               <td className="px-3 py-2">
                                 <div className="text-slate-200">{vnd.contactPerson}</div>
                                 <div className="text-[10px] font-mono text-slate-400">{vnd.phone}</div>
@@ -2682,31 +2671,15 @@ export const MasterDataView: React.FC<MasterDataViewProps> = ({
             </div>
 
             <form onSubmit={handleSaveVendor} className="space-y-3 text-xs">
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-slate-300 font-semibold mb-1">Kode Vendor</label>
-                  <input
-                    type="text"
-                    value={newVenCode}
-                    onChange={(e) => setNewVenCode(e.target.value)}
-                    className="w-full px-3 py-2 rounded-xl bg-slate-800 border border-slate-700 text-white font-mono"
-                    required
-                  />
-                </div>
-                <div>
-                  <label className="block text-slate-300 font-semibold mb-1">Kategori Usaha *</label>
-                  <select
-                    value={newVenCategory}
-                    onChange={(e) => setNewVenCategory(e.target.value as any)}
-                    className="w-full px-3 py-2 rounded-xl bg-slate-800 border border-slate-700 text-white"
-                  >
-                    <option value="Food & Beverage">Food & Beverage</option>
-                    <option value="Dry Goods & Groceries">Dry Goods & Groceries</option>
-                    <option value="Operating Supplies">Operating Supplies</option>
-                    <option value="Engineering & MEP">Engineering & MEP</option>
-                    <option value="IT & Audio Visual">IT & Audio Visual</option>
-                  </select>
-                </div>
+              <div>
+                <label className="block text-slate-300 font-semibold mb-1">Kode Vendor</label>
+                <input
+                  type="text"
+                  value={newVenCode}
+                  onChange={(e) => setNewVenCode(e.target.value)}
+                  className="w-full px-3 py-2 rounded-xl bg-slate-800 border border-slate-700 text-white font-mono"
+                  required
+                />
               </div>
 
               <div>
