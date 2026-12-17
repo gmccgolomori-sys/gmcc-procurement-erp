@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useRef, useEffect } from 'react';
+import React, { useState, useMemo } from 'react';
 import { 
   RecipeCostRecord, 
   RecipeIngredient, 
@@ -7,6 +7,7 @@ import {
   UserAccount 
 } from '../types/procurement';
 import { previewNextDocumentNumber } from '../utils/documentNumbering';
+import { MasterItemAutocomplete } from '../components/MasterItemAutocomplete';
 import { 
   ChefHat, 
   Plus, 
@@ -76,55 +77,17 @@ export const RecipeCostCenterView: React.FC<RecipeCostCenterViewProps> = ({
   const [notes, setNotes] = useState('');
   const [recipeIngredients, setRecipeIngredients] = useState<RecipeIngredient[]>([]);
 
-  // Temp ingredient line (supports both Master Item reference lookup AND manual typing)
+  // Temp ingredient line (ketik untuk cari referensi, WAJIB pilih dari Master Item — tidak boleh input manual)
   const [selectedItemId, setSelectedItemId] = useState('');
-  const [ingredientSearchText, setIngredientSearchText] = useState('');
-  const [ingredientUnit, setIngredientUnit] = useState('KG');
-  const [ingredientUnitCost, setIngredientUnitCost] = useState<number>(0);
+  const [selectedItemName, setSelectedItemName] = useState('');
   const [ingredientQty, setIngredientQty] = useState<number>(0.2);
-  const [isSuggestionOpen, setIsSuggestionOpen] = useState(false);
-  const [highlightedSuggestionIdx, setHighlightedSuggestionIdx] = useState(0);
-  const suggestionBoxRef = useRef<HTMLDivElement>(null);
+  const [pickerResetKey, setPickerResetKey] = useState(0);
 
-  // Close suggestion dropdown when clicking outside
-  useEffect(() => {
-    if (!isSuggestionOpen) return;
-    const handleOutsideClick = (e: MouseEvent) => {
-      if (suggestionBoxRef.current && !suggestionBoxRef.current.contains(e.target as Node)) {
-        setIsSuggestionOpen(false);
-      }
-    };
-    document.addEventListener('mousedown', handleOutsideClick);
-    return () => document.removeEventListener('mousedown', handleOutsideClick);
-  }, [isSuggestionOpen]);
-
-  // Filtered Master Item suggestions sorted A-Z with prefix matches first
-  const filteredMasterSuggestions = useMemo(() => {
-    const compareAlpha = (a: MasterItem, b: MasterItem) =>
-      (a.name || '').localeCompare(b.name || '', 'id', { sensitivity: 'base' });
-    const q = ingredientSearchText.trim().toLowerCase();
-    if (!q) {
-      return [...items].sort(compareAlpha).slice(0, 40);
-    }
-    const scored: Array<{ item: MasterItem; rank: number }> = [];
-    for (const it of items) {
-      const nameLower = (it.name || '').toLowerCase();
-      const skuLower = (it.sku || '').toLowerCase();
-      const catLower = (it.category || '').toLowerCase();
-      const specLower = (it.specification || '').toLowerCase();
-      if (nameLower === q) scored.push({ item: it, rank: 0 });
-      else if (nameLower.startsWith(q)) scored.push({ item: it, rank: 1 });
-      else if (nameLower.split(/\s+/).some(w => w.startsWith(q))) scored.push({ item: it, rank: 2 });
-      else if (nameLower.includes(q)) scored.push({ item: it, rank: 3 });
-      else if (skuLower.includes(q) || specLower.includes(q) || catLower.includes(q)) scored.push({ item: it, rank: 4 });
-    }
-    scored.sort((a, b) => (a.rank !== b.rank ? a.rank - b.rank : compareAlpha(a.item, b.item)));
-    return scored.map(s => s.item).slice(0, 40);
-  }, [items, ingredientSearchText]);
-
-  useEffect(() => {
-    setHighlightedSuggestionIdx(0);
-  }, [filteredMasterSuggestions.length, ingredientSearchText]);
+  const sortedMasterItems = useMemo(() => {
+    return [...items].sort((a, b) =>
+      (a.name || '').localeCompare(b.name || '', 'id', { sensitivity: 'base' })
+    );
+  }, [items]);
 
   const formatRupiah = (val?: number) => {
     const num = typeof val === 'number' && !isNaN(val) ? val : 0;
@@ -227,11 +190,9 @@ export const RecipeCostCenterView: React.FC<RecipeCostCenterViewProps> = ({
 
   const resetIngredientDraft = () => {
     setSelectedItemId('');
-    setIngredientSearchText('');
-    setIngredientUnit('KG');
-    setIngredientUnitCost(0);
+    setSelectedItemName('');
     setIngredientQty(0.2);
-    setIsSuggestionOpen(false);
+    setPickerResetKey(prev => prev + 1);
   };
 
   // Handle open modal for new recipe
@@ -271,32 +232,25 @@ export const RecipeCostCenterView: React.FC<RecipeCostCenterViewProps> = ({
   };
 
   const handleSelectMasterSuggestion = (it: MasterItem) => {
-    const price = it.lastPurchasePrice || it.lastPrice || 0;
     setSelectedItemId(it.id);
-    setIngredientSearchText(it.name);
-    setIngredientUnit(it.unit || 'KG');
-    setIngredientUnitCost(price);
-    setIsSuggestionOpen(false);
+    setSelectedItemName(it.name);
     setModalError(null);
   };
 
-  // Add ingredient line (from Master Item preference OR manual entry)
+  const handleClearMasterSelection = () => {
+    setSelectedItemId('');
+    setSelectedItemName('');
+  };
+
+  // Add ingredient line (WAJIB dari Master Item — ketik hanya untuk mencari referensi)
   const handleAddIngredient = () => {
-    const typedName = ingredientSearchText.trim();
-    if (!typedName) {
-      setModalError('Ketik nama bahan baku terlebih dahulu (bisa pilih dari referensi Master Item atau ketik manual).');
+    const matchedMaster = selectedItemId ? items.find(i => i.id === selectedItemId) : undefined;
+    if (!matchedMaster) {
+      setModalError('Bahan baku wajib dipilih dari daftar Master Data. Ketik nama barang untuk mencari lalu klik item yang muncul (tidak diperbolehkan input manual).');
       return;
     }
 
-    const matchedMaster =
-      (selectedItemId ? items.find(i => i.id === selectedItemId) : undefined) ||
-      items.find(i => (i.name || '').trim().toLowerCase() === typedName.toLowerCase());
-
-    const finalName = matchedMaster ? matchedMaster.name : typedName;
-    const finalItemId = matchedMaster ? matchedMaster.id : `manual-${Date.now()}-${Math.floor(Math.random() * 1000)}`;
-    const finalUnit = (ingredientUnit || matchedMaster?.unit || 'KG').trim().toUpperCase();
-    const resolvedMasterPrice = matchedMaster ? (matchedMaster.lastPurchasePrice || matchedMaster.lastPrice || 0) : 0;
-    const price = Math.max(0, Number(ingredientUnitCost) || resolvedMasterPrice);
+    const price = Math.max(0, matchedMaster.lastPurchasePrice || matchedMaster.lastPrice || 0);
     const qty = Math.max(0.001, Number(ingredientQty) || 0.1);
     const lineTotal = Math.round(qty * price);
 
@@ -304,9 +258,9 @@ export const RecipeCostCenterView: React.FC<RecipeCostCenterViewProps> = ({
       ...prev,
       {
         id: `ing-${Date.now()}-${Math.random()}`,
-        itemId: finalItemId,
-        itemName: finalName,
-        unit: finalUnit,
+        itemId: matchedMaster.id,
+        itemName: matchedMaster.name,
+        unit: matchedMaster.unit,
         quantity: qty,
         unitCost: price,
         totalCost: lineTotal
@@ -321,7 +275,7 @@ export const RecipeCostCenterView: React.FC<RecipeCostCenterViewProps> = ({
     setRecipeIngredients(prev => prev.filter(ing => ing.id !== id));
   };
 
-  // Update ingredient qty / unit / unitCost inline
+  // Update ingredient qty inline
   const handleUpdateIngredientQty = (id: string, newQty: number) => {
     setRecipeIngredients(prev => prev.map(ing => {
       if (ing.id === id) {
@@ -330,26 +284,6 @@ export const RecipeCostCenterView: React.FC<RecipeCostCenterViewProps> = ({
           ...ing,
           quantity: qty,
           totalCost: Math.round(qty * ing.unitCost)
-        };
-      }
-      return ing;
-    }));
-  };
-
-  const handleUpdateIngredientUnit = (id: string, newUnit: string) => {
-    setRecipeIngredients(prev => prev.map(ing =>
-      ing.id === id ? { ...ing, unit: newUnit.toUpperCase() } : ing
-    ));
-  };
-
-  const handleUpdateIngredientUnitCost = (id: string, newCost: number) => {
-    setRecipeIngredients(prev => prev.map(ing => {
-      if (ing.id === id) {
-        const cost = Math.max(0, newCost);
-        return {
-          ...ing,
-          unitCost: cost,
-          totalCost: Math.round(ing.quantity * cost)
         };
       }
       return ing;
@@ -365,7 +299,7 @@ export const RecipeCostCenterView: React.FC<RecipeCostCenterViewProps> = ({
       return;
     }
     if (recipeIngredients.length === 0) {
-      setModalError('Tambahkan setidaknya 1 bahan baku (pilih dari referensi Master Item atau ketik manual lalu klik Tambah)!');
+      setModalError('Tambahkan setidaknya 1 bahan baku yang dipilih dari Master Data!');
       return;
     }
 
@@ -1090,218 +1024,57 @@ export const RecipeCostCenterView: React.FC<RecipeCostCenterViewProps> = ({
                 </div>
               </div>
 
-              {/* Bagian 3: Komposisi Bahan Baku (Cari Referensi Master Item atau Ketik Manual) */}
+              {/* Bagian 3: Komposisi Bahan Baku (Ketik untuk Cari, Wajib Pilih dari Master Item) */}
               <div className="space-y-3 border border-slate-800 rounded-xl p-4 bg-slate-900/70">
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1 border-b border-slate-800 pb-2">
                   <span className="font-bold text-white uppercase text-[11px] flex items-center gap-1.5">
                     <Layers className="w-3.5 h-3.5 text-cyan-400" />
-                    <span>Komposisi Bahan Baku (Referensi Master Item / Input Manual)</span>
+                    <span>Komposisi Bahan Baku (Cari &amp; Pilih dari Master Item)</span>
                   </span>
                   <span className="text-[10px] text-slate-400">
-                    Ketik untuk cari item yang ada, atau tulis bahan baku manual
+                    Ketik nama untuk mencari — wajib pilih dari Master Item (harga otomatis tersinkron)
                   </span>
                 </div>
 
-                {/* Ingredient Searchable ComboBox + Manual Input Row */}
-                <div className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-end bg-slate-800/60 p-2.5 rounded-xl border border-slate-700/80">
-                  <div className="sm:col-span-5 relative" ref={suggestionBoxRef}>
-                    <label className="flex items-center justify-between text-[10px] text-slate-400 mb-0.5">
-                      <span>Nama Bahan Baku (Cari Master / Ketik Manual)</span>
-                      {ingredientSearchText.trim() && (
-                        <span
-                          className={`px-1.5 py-0.2 rounded text-[9px] font-bold ${
-                            selectedItemId
-                              ? 'bg-emerald-500/20 text-emerald-300'
-                              : 'bg-amber-500/20 text-amber-300'
-                          }`}
-                        >
-                          {selectedItemId ? 'Referensi Master' : 'Input Manual'}
-                        </span>
-                      )}
+                {/* Ingredient Searchable Master-Only Selector Row */}
+                <div className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-start bg-slate-800/60 p-2.5 rounded-xl border border-slate-700/80">
+                  <div className="sm:col-span-7">
+                    <label className="block text-[10px] text-slate-400 mb-0.5">
+                      Cari &amp; Pilih Bahan Baku Master Item (Urut A–Z) *
                     </label>
-                    <div className="relative">
-                      <Search className="w-3.5 h-3.5 absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none" />
-                      <input
-                        type="text"
-                        value={ingredientSearchText}
-                        onFocus={() => setIsSuggestionOpen(true)}
-                        onChange={(e) => {
-                          const val = e.target.value;
-                          setIngredientSearchText(val);
-                          setIsSuggestionOpen(true);
-                          const exact = items.find(
-                            it => (it.name || '').trim().toLowerCase() === val.trim().toLowerCase()
-                          );
-                          if (exact) {
-                            setSelectedItemId(exact.id);
-                            setIngredientUnit(exact.unit || 'KG');
-                            setIngredientUnitCost(exact.lastPurchasePrice || exact.lastPrice || 0);
-                          } else {
-                            setSelectedItemId('');
-                          }
-                        }}
-                        onKeyDown={(e) => {
-                          if (e.key === 'ArrowDown') {
-                            e.preventDefault();
-                            setIsSuggestionOpen(true);
-                            setHighlightedSuggestionIdx(prev =>
-                              filteredMasterSuggestions.length > 0
-                                ? (prev + 1) % filteredMasterSuggestions.length
-                                : 0
-                            );
-                          } else if (e.key === 'ArrowUp') {
-                            e.preventDefault();
-                            setHighlightedSuggestionIdx(prev =>
-                              filteredMasterSuggestions.length > 0
-                                ? (prev - 1 + filteredMasterSuggestions.length) % filteredMasterSuggestions.length
-                                : 0
-                            );
-                          } else if (e.key === 'Enter') {
-                            e.preventDefault();
-                            if (isSuggestionOpen && filteredMasterSuggestions.length > 0 && !selectedItemId) {
-                              const picked = filteredMasterSuggestions[Math.min(highlightedSuggestionIdx, filteredMasterSuggestions.length - 1)];
-                              if (picked && picked.name.toLowerCase().includes(ingredientSearchText.trim().toLowerCase())) {
-                                handleSelectMasterSuggestion(picked);
-                                return;
-                              }
-                            }
-                            handleAddIngredient();
-                          } else if (e.key === 'Escape') {
-                            setIsSuggestionOpen(false);
-                          }
-                        }}
-                        placeholder="Ketik bahan (misal: Ayam, Telur, atau bahan baru)..."
-                        autoComplete="off"
-                        className="w-full pl-8 pr-7 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-white text-xs focus:outline-none focus:border-cyan-500"
-                      />
-                      {ingredientSearchText && (
-                        <button
-                          type="button"
-                          onClick={resetIngredientDraft}
-                          className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-white"
-                          title="Bersihkan input"
-                        >
-                          <X className="w-3.5 h-3.5" />
-                        </button>
-                      )}
-                    </div>
-
-                    {isSuggestionOpen && (
-                      <div className="absolute left-0 right-0 mt-1 rounded-xl bg-slate-950 border border-cyan-500/40 shadow-2xl z-30 max-h-56 overflow-y-auto">
-                        <div className="px-2.5 py-1.5 bg-slate-900 border-b border-slate-800 flex items-center justify-between text-[10px]">
-                          <span className="font-bold text-cyan-300 uppercase">Referensi Master Item</span>
-                          <span className="text-slate-400 font-mono">{filteredMasterSuggestions.length} item</span>
-                        </div>
-                        {filteredMasterSuggestions.length > 0 ? (
-                          <div className="divide-y divide-slate-800/80">
-                            {filteredMasterSuggestions.map((it, idx) => {
-                              const price = it.lastPurchasePrice || it.lastPrice || 0;
-                              const isHighlighted = idx === highlightedSuggestionIdx;
-                              return (
-                                <button
-                                  key={it.id}
-                                  type="button"
-                                  onMouseDown={(e) => {
-                                    e.preventDefault();
-                                    handleSelectMasterSuggestion(it);
-                                  }}
-                                  onMouseEnter={() => setHighlightedSuggestionIdx(idx)}
-                                  className={`w-full text-left px-2.5 py-1.5 flex items-center justify-between gap-2 transition-colors ${
-                                    isHighlighted
-                                      ? 'bg-cyan-500/20 text-white'
-                                      : 'hover:bg-slate-800/80 text-slate-200'
-                                  }`}
-                                >
-                                  <div className="min-w-0">
-                                    <div className="text-xs font-bold truncate">{it.name}</div>
-                                    <div className="text-[10px] text-slate-400 truncate">
-                                      <span className="font-mono text-slate-500">{it.sku}</span> • {it.unit}
-                                      {it.category ? ` • ${it.category}` : ''}
-                                    </div>
-                                  </div>
-                                  <span className="font-mono text-[10.5px] font-bold text-cyan-300 shrink-0">
-                                    {formatRupiah(price)}
-                                  </span>
-                                </button>
-                              );
-                            })}
-                          </div>
-                        ) : (
-                          <div className="p-2.5 text-[11px] text-amber-300">
-                            Tidak ditemukan di Master Item. Lanjutkan ketik satuan &amp; harga untuk menambahkan <b>&ldquo;{ingredientSearchText.trim()}&rdquo;</b> secara manual.
-                          </div>
-                        )}
-                        {ingredientSearchText.trim() && !items.some(i => i.name.trim().toLowerCase() === ingredientSearchText.trim().toLowerCase()) && (
-                          <button
-                            type="button"
-                            onMouseDown={(e) => {
-                              e.preventDefault();
-                              setSelectedItemId('');
-                              setIsSuggestionOpen(false);
-                            }}
-                            className="w-full text-left px-2.5 py-2 bg-amber-500/10 hover:bg-amber-500/20 border-t border-amber-500/30 text-[11px] font-semibold text-amber-300 flex items-center justify-between"
-                          >
-                            <span>Gunakan sebagai bahan manual: &ldquo;{ingredientSearchText.trim()}&rdquo;</span>
-                            <span className="text-[9px] uppercase font-bold px-1.5 py-0.5 rounded bg-amber-500/20">Manual</span>
-                          </button>
-                        )}
-                      </div>
-                    )}
-                  </div>
-
-                  <div className="sm:col-span-2">
-                    <label className="block text-[10px] text-slate-400 mb-0.5">Satuan</label>
-                    <input
-                      type="text"
-                      list="recipe-unit-presets"
-                      value={ingredientUnit}
-                      onChange={(e) => setIngredientUnit(e.target.value.toUpperCase())}
-                      placeholder="KG / GR / PCS"
-                      className="w-full px-2 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-white font-mono uppercase text-xs focus:outline-none focus:border-cyan-500"
+                    <MasterItemAutocomplete
+                      key={pickerResetKey}
+                      items={sortedMasterItems}
+                      selectedItemId={selectedItemId}
+                      selectedItemName={selectedItemName}
+                      onSelectItem={handleSelectMasterSuggestion}
+                      onClearSelection={handleClearMasterSelection}
+                      placeholder="Ketik huruf awal barang (misal: ay -> ayam) lalu pilih dari daftar..."
                     />
-                    <datalist id="recipe-unit-presets">
-                      <option value="KG" />
-                      <option value="GR" />
-                      <option value="LTR" />
-                      <option value="ML" />
-                      <option value="PCS" />
-                      <option value="BKS" />
-                      <option value="BTL" />
-                      <option value="PAX" />
-                      <option value="IKAT" />
-                    </datalist>
                   </div>
 
-                  <div className="sm:col-span-1">
-                    <label className="block text-[10px] text-slate-400 mb-0.5">Qty</label>
+                  <div className="sm:col-span-3">
+                    <label className="block text-[10px] text-slate-400 mb-0.5">Kuantitas Resep (Qty)</label>
                     <input
                       type="number"
                       step="0.01"
                       min="0.01"
                       value={ingredientQty}
                       onChange={(e) => setIngredientQty(parseFloat(e.target.value) || 0)}
-                      className="w-full px-2 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-white font-mono text-xs focus:outline-none focus:border-cyan-500"
+                      className="w-full px-2.5 py-1.5 rounded-lg bg-slate-800 border border-slate-700 text-white font-mono text-xs focus:outline-none focus:border-cyan-500"
                     />
                   </div>
 
-                  <div className="sm:col-span-2">
-                    <label className="block text-[10px] text-slate-400 mb-0.5">Harga / Satuan (Rp)</label>
-                    <input
-                      type="number"
-                      min="0"
-                      step="100"
-                      value={ingredientUnitCost}
-                      onChange={(e) => setIngredientUnitCost(Math.max(0, parseInt(e.target.value, 10) || 0))}
-                      placeholder="0"
-                      className="w-full px-2 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-white font-mono text-xs focus:outline-none focus:border-cyan-500"
-                    />
-                  </div>
-
-                  <div className="sm:col-span-2">
+                  <div className="sm:col-span-2 sm:pt-[18px]">
                     <button
                       type="button"
                       onClick={handleAddIngredient}
-                      className="w-full py-1.5 rounded-lg bg-teal-600 hover:bg-teal-500 text-white font-bold text-xs flex items-center justify-center gap-1 shadow-md"
+                      disabled={!selectedItemId}
+                      className={`w-full py-1.5 rounded-lg font-bold text-xs flex items-center justify-center gap-1 shadow-md transition-colors ${
+                        selectedItemId
+                          ? 'bg-teal-600 hover:bg-teal-500 text-white'
+                          : 'bg-slate-700 text-slate-400 cursor-not-allowed opacity-70'
+                      }`}
                     >
                       <Plus className="w-3.5 h-3.5" />
                       <span>Tambah</span>
@@ -1315,9 +1088,9 @@ export const RecipeCostCenterView: React.FC<RecipeCostCenterViewProps> = ({
                     <thead className="bg-slate-800 text-slate-400 uppercase text-[10px] font-bold">
                       <tr>
                         <th className="px-3 py-2">Bahan Baku</th>
-                        <th className="px-2 py-2 text-center w-20">Satuan</th>
-                        <th className="px-2 py-2 text-center w-24">Qty Resep</th>
-                        <th className="px-2 py-2 text-right w-32">Harga Satuan</th>
+                        <th className="px-3 py-2 text-center w-20">Satuan</th>
+                        <th className="px-3 py-2 text-center w-24">Qty Resep</th>
+                        <th className="px-3 py-2 text-right w-28">Harga Kontrak</th>
                         <th className="px-3 py-2 text-right w-32">Total Biaya</th>
                         <th className="px-2 py-2 text-center w-10">Aksi</th>
                       </tr>
@@ -1326,69 +1099,37 @@ export const RecipeCostCenterView: React.FC<RecipeCostCenterViewProps> = ({
                       {recipeIngredients.length === 0 ? (
                         <tr>
                           <td colSpan={6} className="px-3 py-5 text-center text-slate-500 text-xs">
-                            Belum ada bahan baku. Ketik nama bahan di kolom atas untuk memilih referensi Master Item atau ketik bahan manual, lalu klik <b>Tambah</b>.
+                            Belum ada bahan baku. Ketik nama barang di kolom atas lalu klik item dari daftar Master Data, kemudian klik <b>Tambah</b>.
                           </td>
                         </tr>
                       ) : (
-                        recipeIngredients.map((ing) => {
-                          const isManualItem = !ing.itemId || ing.itemId.startsWith('manual-') || !items.some(it => it.id === ing.itemId);
-                          return (
-                            <tr key={ing.id} className="hover:bg-slate-800/40">
-                              <td className="px-3 py-2">
-                                <div className="flex items-center gap-1.5 flex-wrap">
-                                  <span className="font-bold text-white">{ing.itemName}</span>
-                                  <span
-                                    className={`px-1.5 py-0.5 rounded text-[9px] font-bold ${
-                                      isManualItem
-                                        ? 'bg-amber-500/15 text-amber-300 border border-amber-500/30'
-                                        : 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/30'
-                                    }`}
-                                  >
-                                    {isManualItem ? 'Manual' : 'Master'}
-                                  </span>
-                                </div>
-                              </td>
-                              <td className="px-2 py-2 text-center">
-                                <input
-                                  type="text"
-                                  value={ing.unit}
-                                  onChange={(e) => handleUpdateIngredientUnit(ing.id, e.target.value)}
-                                  className="w-16 px-1.5 py-0.5 rounded bg-slate-800 border border-slate-700 text-slate-200 font-mono uppercase text-center text-xs"
-                                />
-                              </td>
-                              <td className="px-2 py-2 text-center">
-                                <input
-                                  type="number"
-                                  step="0.01"
-                                  min="0.01"
-                                  value={ing.quantity}
-                                  onChange={(e) => handleUpdateIngredientQty(ing.id, parseFloat(e.target.value) || 0)}
-                                  className="w-16 px-1.5 py-0.5 rounded bg-slate-800 border border-slate-700 text-white font-mono text-center text-xs"
-                                />
-                              </td>
-                              <td className="px-2 py-2 text-right">
-                                <input
-                                  type="number"
-                                  min="0"
-                                  step="100"
-                                  value={ing.unitCost}
-                                  onChange={(e) => handleUpdateIngredientUnitCost(ing.id, parseInt(e.target.value, 10) || 0)}
-                                  className="w-24 px-1.5 py-0.5 rounded bg-slate-800 border border-slate-700 text-slate-200 font-mono text-right text-xs"
-                                />
-                              </td>
-                              <td className="px-3 py-2 text-right font-mono font-bold text-cyan-300">{formatRupiah(ing.totalCost)}</td>
-                              <td className="px-2 py-2 text-center">
-                                <button
-                                  type="button"
-                                  onClick={() => handleRemoveIngredient(ing.id)}
-                                  className="p-1 rounded text-slate-400 hover:text-rose-400"
-                                >
-                                  <Trash2 className="w-3.5 h-3.5" />
-                                </button>
-                              </td>
-                            </tr>
-                          );
-                        })
+                        recipeIngredients.map((ing) => (
+                          <tr key={ing.id} className="hover:bg-slate-800/40">
+                            <td className="px-3 py-2 font-bold text-white">{ing.itemName}</td>
+                            <td className="px-3 py-2 text-center font-mono text-slate-400">{ing.unit}</td>
+                            <td className="px-3 py-2 text-center">
+                              <input
+                                type="number"
+                                step="0.01"
+                                min="0.01"
+                                value={ing.quantity}
+                                onChange={(e) => handleUpdateIngredientQty(ing.id, parseFloat(e.target.value) || 0)}
+                                className="w-16 px-1.5 py-0.5 rounded bg-slate-800 border border-slate-700 text-white font-mono text-center text-xs"
+                              />
+                            </td>
+                            <td className="px-3 py-2 text-right font-mono text-slate-400">{formatRupiah(ing.unitCost)}</td>
+                            <td className="px-3 py-2 text-right font-mono font-bold text-cyan-300">{formatRupiah(ing.totalCost)}</td>
+                            <td className="px-2 py-2 text-center">
+                              <button
+                                type="button"
+                                onClick={() => handleRemoveIngredient(ing.id)}
+                                className="p-1 rounded text-slate-400 hover:text-rose-400"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            </td>
+                          </tr>
+                        ))
                       )}
                     </tbody>
                   </table>
