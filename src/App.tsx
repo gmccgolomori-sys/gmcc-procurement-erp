@@ -551,29 +551,39 @@ export default function App() {
               });
             }
             if (snap.prs) {
-              const filtered = snap.prs.filter(p => !isRecentlyWrittenLocally(`PR_DEL:${p.id}`, 60000));
-              setPrs(filtered);
-              saveStoredPRs(filtered);
+              setPrs(prev => {
+                const merged = mergeMasterDataById(prev, snap.prs!, 'PR', 'PR_DEL');
+                saveStoredPRs(merged);
+                return merged;
+              });
             }
             if (snap.pos) {
-              const filtered = snap.pos.filter(p => !isRecentlyWrittenLocally(`PO_DEL:${p.id}`, 60000));
-              setPos(filtered);
-              saveStoredPOs(filtered);
+              setPos(prev => {
+                const merged = mergeMasterDataById(prev, snap.pos!, 'PO', 'PO_DEL');
+                saveStoredPOs(merged);
+                return merged;
+              });
             }
             if (snap.grns) {
-              const filtered = snap.grns.filter(g => !isRecentlyWrittenLocally(`GRN_DEL:${g.id}`, 60000));
-              setGrns(filtered);
-              saveStoredGRNs(filtered);
+              setGrns(prev => {
+                const merged = mergeMasterDataById(prev, snap.grns!, 'GRN', 'GRN_DEL');
+                saveStoredGRNs(merged);
+                return merged;
+              });
             }
             if (snap.foodFlash) {
-              const filtered = snap.foodFlash.filter(f => !isRecentlyWrittenLocally(`FOOD_FLASH_DEL:${f.id}`, 60000));
-              setFoodFlash(filtered);
-              saveStoredFoodFlash(filtered);
+              setFoodFlash(prev => {
+                const merged = mergeMasterDataById(prev, snap.foodFlash!, 'FOOD_FLASH', 'FOOD_FLASH_DEL');
+                saveStoredFoodFlash(merged);
+                return merged;
+              });
             }
             if (snap.recipes) {
-              const filtered = snap.recipes.filter(r => !isRecentlyWrittenLocally(`RECIPE_DEL:${r.id}`, 60000));
-              setRecipes(filtered);
-              saveStoredRecipes(filtered);
+              setRecipes(prev => {
+                const merged = mergeMasterDataById(prev, snap.recipes!, 'RECIPE', 'RECIPE_DEL');
+                saveStoredRecipes(merged);
+                return merged;
+              });
             }
             if (snap.pettyCashPeriods) {
               setPettyCashPeriods(prev => {
@@ -886,24 +896,32 @@ export default function App() {
     payload: unknown,
     currentUsersList: UserAccount[] = users
   ) => {
-    if (!cloudConnected) return;
-    void syncErpRecordToCloud(type, id, payload as Record<string, unknown>, currentUsersList).catch(err =>
-      console.error(`Cloud sync (${type}/${id}) error:`, err)
-    );
+    if (!cloudConnected && !cloudUser) return;
+    void syncErpRecordToCloud(type, id, payload as Record<string, unknown>, currentUsersList).catch(err => {
+      console.error(`Cloud sync (${type}/${id}) error:`, err);
+      const rawMsg = err instanceof Error ? err.message : String(err);
+      if (type !== 'AUDIT_LOG' && type !== 'DOC_SEQUENCE') {
+        if (rawMsg.includes('Quota exceeded')) {
+          setCloudStatusMessage('Kuota harian Database Cloud tercapai. Data tetap tersimpan lokal dan akan tersinkron setelah kuota direset.');
+        } else if (rawMsg.includes('permission') || rawMsg.includes('PERMISSION_DENIED')) {
+          setCloudStatusMessage(`Gagal menyinkronkan data ${type} ke Cloud (akses ditolak). Silakan login ulang atau hubungi Admin.`);
+        }
+      }
+    });
   };
 
   const safeCloudDeleteRecord = (
     type: Parameters<typeof deleteErpRecordFromCloud>[0],
     id: string
   ) => {
-    if (!cloudConnected) return;
+    if (!cloudConnected && !cloudUser) return;
     void deleteErpRecordFromCloud(type, id).catch(err =>
       console.error(`Cloud delete (${type}/${id}) error:`, err)
     );
   };
 
   const safeCloudSyncSequences = (currentUsersList: UserAccount[] = users) => {
-    if (!cloudConnected) return;
+    if (!cloudConnected && !cloudUser) return;
     void syncSequenceRegistryToCloud(getSequenceRegistrySnapshot(), currentUsersList).catch(err =>
       console.error('Cloud sequence sync error:', err)
     );
@@ -1016,6 +1034,7 @@ export default function App() {
   const handleSavePR = (newPR: PurchaseRequisition) => {
     const finalPrNumber = ensureUniqueDocumentNumber('PR', newPR.prNumber, prs.map(p => p.prNumber));
     const safePR: PurchaseRequisition = { ...newPR, prNumber: finalPrNumber };
+    markLocalWrite(`PR:${safePR.id}`);
     const updated = [safePR, ...prs];
     setPrs(updated);
     saveStoredPRs(updated);
@@ -1037,6 +1056,7 @@ export default function App() {
   };
 
   const handleUpdatePRStatus = (updatedPR: PurchaseRequisition) => {
+    markLocalWrite(`PR:${updatedPR.id}`);
     const updated = prs.map(p => p.id === updatedPR.id ? updatedPR : p);
     setPrs(updated);
     saveStoredPRs(updated);
@@ -1057,6 +1077,7 @@ export default function App() {
   };
 
   const handleEditPR = (updatedPR: PurchaseRequisition) => {
+    markLocalWrite(`PR:${updatedPR.id}`);
     const updated = prs.map(p => p.id === updatedPR.id ? updatedPR : p);
     setPrs(updated);
     saveStoredPRs(updated);
@@ -1105,6 +1126,7 @@ export default function App() {
   const handleCreatePOFromApprovedPR = (newPO: PurchaseOrder) => {
     const finalPoNumber = ensureUniqueDocumentNumber('PO', newPO.poNumber, pos.map(p => p.poNumber));
     const safePO: PurchaseOrder = { ...newPO, poNumber: finalPoNumber };
+    markLocalWrite(`PO:${safePO.id}`);
     const updatedPos = [safePO, ...pos];
     setPos(updatedPos);
     saveStoredPOs(updatedPos);
@@ -1126,6 +1148,7 @@ export default function App() {
   };
 
   const handleUpdatePO = (updatedPO: PurchaseOrder) => {
+    markLocalWrite(`PO:${updatedPO.id}`);
     const updated = pos.map(p => p.id === updatedPO.id ? updatedPO : p);
     setPos(updated);
     saveStoredPOs(updated);
@@ -1162,6 +1185,8 @@ export default function App() {
   const handleSaveGRN = (newGRN: GoodsReceipt, updatedPO: PurchaseOrder) => {
     const finalGrnNumber = ensureUniqueDocumentNumber('GRN', newGRN.grnNumber, grns.map(g => g.grnNumber));
     const safeGRN: GoodsReceipt = { ...newGRN, grnNumber: finalGrnNumber };
+    markLocalWrite(`GRN:${safeGRN.id}`);
+    markLocalWrite(`PO:${updatedPO.id}`);
     if (safeGRN.deliveryOrderNumber) recordUsedDocumentNumber('DO', safeGRN.deliveryOrderNumber);
     if (safeGRN.receiptProofNumber) recordUsedDocumentNumber('NOTA', safeGRN.receiptProofNumber);
     if (safeGRN.invoiceNumber) recordUsedDocumentNumber('VENDOR_INV', safeGRN.invoiceNumber);
@@ -1211,6 +1236,7 @@ export default function App() {
   };
 
   const handleUpdateGRN = (updatedGRN: GoodsReceipt) => {
+    markLocalWrite(`GRN:${updatedGRN.id}`);
     const updated = grns.map(g => g.id === updatedGRN.id ? updatedGRN : g);
     setGrns(updated);
     saveStoredGRNs(updated);
@@ -1274,6 +1300,7 @@ export default function App() {
   };
 
   const handleUpdateFoodFlash = (updatedRec: FoodFlashRecord) => {
+    markLocalWrite(`FOOD_FLASH:${updatedRec.id}`);
     const updated = foodFlash.map(f => f.id === updatedRec.id ? updatedRec : f);
     setFoodFlash(updated);
     saveStoredFoodFlash(updated);
@@ -1281,6 +1308,7 @@ export default function App() {
   };
 
   const handleAddFoodFlash = (newRec: FoodFlashRecord) => {
+    markLocalWrite(`FOOD_FLASH:${newRec.id}`);
     const updated = [newRec, ...foodFlash];
     setFoodFlash(updated);
     saveStoredFoodFlash(updated);
@@ -1681,6 +1709,7 @@ export default function App() {
   const handleAddRecipe = (newRecipe: RecipeCostRecord) => {
     const finalCode = ensureUniqueDocumentNumber('RCP', newRecipe.recipeCode, recipes.map(r => r.recipeCode));
     const safeRecipe = { ...newRecipe, recipeCode: finalCode };
+    markLocalWrite(`RECIPE:${safeRecipe.id}`);
     const updated = [safeRecipe, ...recipes];
     setRecipes(updated);
     saveStoredRecipes(updated);
@@ -1690,6 +1719,7 @@ export default function App() {
 
   const handleEditRecipe = (updatedRecipe: RecipeCostRecord) => {
     if (updatedRecipe.recipeCode) recordUsedDocumentNumber('RCP', updatedRecipe.recipeCode);
+    markLocalWrite(`RECIPE:${updatedRecipe.id}`);
     const updated = recipes.map(r => r.id === updatedRecipe.id ? updatedRecipe : r);
     setRecipes(updated);
     saveStoredRecipes(updated);

@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect, useRef } from 'react';
 import { 
   PurchaseRequisition, 
   PRItemLine, 
@@ -17,8 +17,7 @@ import {
   toSafeNumber
 } from '../types/procurement';
 import {
-  previewNextDocumentNumber,
-  allocateDocumentNumber
+  previewNextDocumentNumber
 } from '../utils/documentNumbering';
 import {
   formatDecimalInputValue,
@@ -120,6 +119,41 @@ export const RequisitionCreateView: React.FC<RequisitionCreateViewProps> = ({
   const [error, setError] = useState('');
   const [numericWarning, setNumericWarning] = useState<string | null>(null);
   const [rawNumericMap, setRawNumericMap] = useState<Record<string, string>>({});
+  const errorBannerRef = useRef<HTMLDivElement>(null);
+
+  // Keep selected COA, Cost Center, and Vendor synchronized if Master Data updates from Cloud after mount
+  useEffect(() => {
+    if (coas.length > 0 && !coas.some(c => c.name === selectedCoaName)) {
+      const nextCoa = coas[0];
+      const nextIsBpp = isStrictBppCoa(nextCoa.name, nextCoa.code);
+      const nextOutlet: OutletDestination = nextIsBpp ? 'NUKA' : 'NONE';
+      setSelectedCoaName(nextCoa.name);
+      setOutletDestination(nextOutlet);
+      setItemLines(prev =>
+        prev.map(l => ({
+          ...l,
+          coaName: nextCoa.name,
+          coaCode: nextCoa.code,
+          coaId: nextCoa.id,
+          outletDestination: nextIsBpp || isEventCoa(nextCoa.name, nextCoa.code) ? nextOutlet : undefined
+        }))
+      );
+    }
+  }, [coas, selectedCoaName]);
+
+  useEffect(() => {
+    if (costCenters.length > 0 && !costCenters.some(c => c.name === selectedCostCenterName)) {
+      const nextCc = costCenters[0].name;
+      setSelectedCostCenterName(nextCc);
+      setItemLines(prev => prev.map(l => ({ ...l, costCenterName: nextCc })));
+    }
+  }, [costCenters, selectedCostCenterName]);
+
+  useEffect(() => {
+    if (vendors.length > 0 && (!suggestedVendorId || !vendors.some(v => v.id === suggestedVendorId))) {
+      setSuggestedVendorId(vendors[0].id);
+    }
+  }, [vendors, suggestedVendorId]);
 
   // Item lines state with Cost Center & COA column & detail specification
   const [itemLines, setItemLines] = useState<PRItemLine[]>(() => {
@@ -153,15 +187,15 @@ export const RequisitionCreateView: React.FC<RequisitionCreateViewProps> = ({
   // - Meal Employee: Ambil kedua data BPP dan Non-BPP
   // - COA Non-BPP/lainnya: Hanya item Non-BPP
   const availableCatalogItems = useMemo(() => {
-    return [...filterItemsByCoa(items, selectedCoaName, outletDestination)].sort((a, b) =>
+    return [...filterItemsByCoa(items, selectedCoaName, outletDestination, selectedCoaObj?.code)].sort((a, b) =>
       (a.name || '').localeCompare(b.name || '', 'id', { sensitivity: 'base' })
     );
-  }, [items, selectedCoaName, outletDestination]);
+  }, [items, selectedCoaName, outletDestination, selectedCoaObj?.code]);
 
   const syncLinesWithCoaFilter = (nextCoaName: string, nextOutlet: OutletDestination, cObj?: ChartOfAccount) => {
     const isBpp = isStrictBppCoa(nextCoaName, cObj?.code);
     const isEvt = isEventCoa(nextCoaName, cObj?.code);
-    const nextFiltered = filterItemsByCoa(items, nextCoaName, nextOutlet);
+    const nextFiltered = filterItemsByCoa(items, nextCoaName, nextOutlet, cObj?.code);
 
     setItemLines(prev => prev.map(l => {
       const stillValid = Boolean(l.itemId) && nextFiltered.some(it => it.id === l.itemId);
@@ -328,50 +362,51 @@ export const RequisitionCreateView: React.FC<RequisitionCreateViewProps> = ({
   const remainingPrQuota = Math.max(0, MAX_PR_LIMIT - subtotalEstimated);
   const prUsagePercent = Math.min(100, Math.round((subtotalEstimated / MAX_PR_LIMIT) * 100));
 
+  const showValidationError = (msg: string) => {
+    setError(msg);
+    setTimeout(() => {
+      errorBannerRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }, 30);
+  };
+
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
     if (!purpose.trim()) {
-      setError('Mohon tuliskan tujuan / peruntukan pengajuan barang ini.');
+      showValidationError('Mohon tuliskan tujuan / peruntukan pengajuan barang ini.');
       return;
     }
     if (
       itemLines.length === 0 ||
       itemLines.some(l => !l.itemId || !l.itemName.trim() || !availableCatalogItems.some(it => it.id === l.itemId))
     ) {
-      setError(`Setiap baris wajib memilih barang yang terdaftar di Master Data (COA "${selectedCoaName}"). Ketik huruf awal barang lalu klik dari daftar yang muncul — tidak diperbolehkan input barang manual yang tidak ada di Master Data.`);
-      window.scrollTo({ top: 0, behavior: 'smooth' });
+      showValidationError(`Setiap baris wajib memilih barang yang terdaftar di Master Data (COA "${selectedCoaName}"). Ketik huruf awal barang lalu klik dari daftar yang muncul — tidak diperbolehkan input barang manual yang tidak ada di Master Data.`);
       return;
     }
     const invalidQtyLine = itemLines.find(l => !Number.isFinite(toSafeNumber(l.quantityRequested)) || toSafeNumber(l.quantityRequested) <= 0);
     if (invalidQtyLine) {
-      setError(`Qty barang "${invalidQtyLine.itemName}" harus berupa angka lebih besar dari 0 (tidak boleh kosong, 0, atau huruf).`);
-      window.scrollTo({ top: 0, behavior: 'smooth' });
+      showValidationError(`Qty barang "${invalidQtyLine.itemName}" harus berupa angka lebih besar dari 0 (tidak boleh kosong, 0, atau huruf).`);
       return;
     }
     const invalidPriceLine = itemLines.find(l => !Number.isFinite(toSafeNumber(l.estimatedPrice)) || toSafeNumber(l.estimatedPrice) <= 0);
     if (invalidPriceLine) {
-      setError(`Harga estimasi barang "${invalidPriceLine.itemName}" harus berupa angka lebih besar dari Rp 0.`);
-      window.scrollTo({ top: 0, behavior: 'smooth' });
+      showValidationError(`Harga estimasi barang "${invalidPriceLine.itemName}" harus berupa angka lebih besar dari Rp 0. Silakan isi harga estimasi pada baris tersebut.`);
       return;
     }
     if (subtotalEstimated <= 0) {
-      setError('Total estimasi pengajuan PR harus lebih besar dari Rp 0.');
-      window.scrollTo({ top: 0, behavior: 'smooth' });
+      showValidationError('Total estimasi pengajuan PR harus lebih besar dari Rp 0.');
       return;
     }
     if (subtotalEstimated > MAX_PR_LIMIT) {
-      setError(`Total pengajuan PR (${formatRupiah(subtotalEstimated)}) melebihi batas maksimal ${formatRupiah(MAX_PR_LIMIT)} (kelebihan ${formatRupiah(subtotalEstimated - MAX_PR_LIMIT)}). Silakan kurangi jumlah/item atau pecah ke PR terpisah agar pagu Petty Cash Rp 50.000.000 tetap aman.`);
-      window.scrollTo({ top: 0, behavior: 'smooth' });
+      showValidationError(`Total pengajuan PR (${formatRupiah(subtotalEstimated)}) melebihi batas maksimal ${formatRupiah(MAX_PR_LIMIT)} (kelebihan ${formatRupiah(subtotalEstimated - MAX_PR_LIMIT)}). Silakan kurangi jumlah/item atau pecah ke PR terpisah agar pagu Petty Cash Rp 50.000.000 tetap aman.`);
       return;
     }
 
     const coaMatch = coas.find(c => c.name === selectedCoaName);
-    const allocatedPrNumber = allocateDocumentNumber('PR', prs.map(p => p.prNumber));
 
     const newPR: PurchaseRequisition = {
       id: `pr-${Date.now()}`,
-      prNumber: allocatedPrNumber,
+      prNumber: autoPrNumber,
       requestDate: new Date().toISOString().split('T')[0],
       requiredDate,
       requesterId: currentUser.id,
@@ -385,7 +420,7 @@ export const RequisitionCreateView: React.FC<RequisitionCreateViewProps> = ({
       costControlReview: costCenterReview || `Alokasi anggaran Cost Center ${selectedCostCenterName} & COA ${selectedCoaName}${isBppCoa || isEventCoaSelected ? ` (Outlet: ${outletDestination})` : ''} terhubung.`,
       suggestedVendorId: selectedVendorObj?.id,
       suggestedVendorName: selectedVendorObj?.name,
-      purpose,
+      purpose: purpose.trim(),
       notes: prNotes.trim() || undefined,
       items: itemLines.map(l => {
         const qty = toSafeNumber(l.quantityRequested);
@@ -432,8 +467,11 @@ export const RequisitionCreateView: React.FC<RequisitionCreateViewProps> = ({
       </div>
 
       {error && (
-        <div className="p-4 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-300 text-xs flex items-center gap-2">
-          <AlertCircle className="w-4 h-4 shrink-0" />
+        <div
+          ref={errorBannerRef}
+          className="p-4 rounded-xl bg-rose-500/15 border border-rose-500/40 text-rose-200 text-xs flex items-center gap-2"
+        >
+          <AlertCircle className="w-4 h-4 text-rose-400 shrink-0" />
           <span>{error}</span>
         </div>
       )}
@@ -1043,6 +1081,13 @@ export const RequisitionCreateView: React.FC<RequisitionCreateViewProps> = ({
             </div>
           )}
         </div>
+
+        {error && (
+          <div className="p-3.5 rounded-xl bg-rose-500/15 border border-rose-500/40 text-rose-200 text-xs flex items-center gap-2">
+            <AlertCircle className="w-4 h-4 text-rose-400 shrink-0" />
+            <span>{error}</span>
+          </div>
+        )}
 
         {/* Submit Bar */}
         <div className="flex items-center justify-end gap-3 pt-2">

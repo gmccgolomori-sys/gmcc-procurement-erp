@@ -246,22 +246,32 @@ export const getItemLinkedCoas = (item: MasterItem): string[] => {
 export const filterItemsByCoa = (
   items: MasterItem[],
   coaName?: string,
-  outletDestination?: OutletDestination
+  outletDestination?: OutletDestination,
+  coaCode?: string
 ): MasterItem[] => {
-  if (!coaName) return items;
-  const name = coaName.toUpperCase().trim();
+  if (!coaName && !coaCode) return items;
+  const name = (coaName || '').toUpperCase().trim();
+  const codeUpper = (coaCode || '').toUpperCase().trim();
 
   const getUpperCoas = (it: MasterItem): string[] =>
     getItemLinkedCoas(it).map(c => c.toUpperCase().trim());
 
-  const itemHasCoa = (it: MasterItem, targetUpper: string): boolean =>
-    getUpperCoas(it).some(cu => cu === targetUpper || (targetUpper.includes('EVENT') && cu.includes('EVENT')));
+  const getUpperCodes = (it: MasterItem): string[] =>
+    Array.isArray(it.coaCodes) ? it.coaCodes.map(c => String(c || '').toUpperCase().trim()).filter(Boolean) : [];
+
+  const itemHasCoa = (it: MasterItem, targetUpper: string): boolean => {
+    const codeMatch = Boolean(codeUpper) && getUpperCodes(it).includes(codeUpper);
+    return (
+      codeMatch ||
+      getUpperCoas(it).some(cu => cu === targetUpper || (targetUpper.includes('EVENT') && cu.includes('EVENT')))
+    );
+  };
 
   // Aturan 4: Meal Employee -> Mengambil data BPP, Non-BPP, serta item yang terhubung ke Meal Employee
   if (name.includes('MEAL') || name.includes('DUTY MEAL') || name.includes('KARYAWAN')) {
     return items.filter(it => {
       const upperCoas = getUpperCoas(it);
-      return upperCoas.some(cu => cu === 'BPP' || cu === 'NON BPP' || cu.includes('MEAL'));
+      return upperCoas.some(cu => cu === 'BPP' || cu === 'NON BPP' || cu.includes('MEAL')) || itemHasCoa(it, name);
     });
   }
 
@@ -289,7 +299,7 @@ export const filterItemsByCoa = (
   if (name === 'BPP' || (name.includes('BPP') && !name.includes('NON'))) {
     return items.filter(it => {
       const upperCoas = getUpperCoas(it);
-      return upperCoas.includes('BPP') || upperCoas.includes(name);
+      return upperCoas.includes('BPP') || upperCoas.includes(name) || itemHasCoa(it, name);
     });
   }
 
@@ -297,7 +307,7 @@ export const filterItemsByCoa = (
   if (name === 'NON BPP' || name === 'COA-NONBPP' || name === 'NON-BPP') {
     return items.filter(it => {
       const upperCoas = getUpperCoas(it);
-      return upperCoas.includes('NON BPP') || upperCoas.includes(name);
+      return upperCoas.includes('NON BPP') || upperCoas.includes(name) || itemHasCoa(it, name);
     });
   }
 

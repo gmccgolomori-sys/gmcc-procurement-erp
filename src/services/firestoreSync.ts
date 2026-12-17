@@ -339,6 +339,101 @@ export function toFirebaseAuthPassword(rawPassword: string): string {
   return clean.length >= 6 ? clean : `${clean}#gmcc`;
 }
 
+const WORKSPACE_MEMBER_CACHE_TTL_MS = 60_000;
+let cachedWorkspaceMembers: {
+  memberEmails: string[];
+  memberUids: string[];
+  fetchedAt: number;
+} = {
+  memberEmails: [BOOTSTRAP_ADMIN_EMAIL],
+  memberUids: [],
+  fetchedAt: 0
+};
+
+function recordKnownWorkspaceMembers(
+  emails?: unknown,
+  uids?: unknown,
+  markFresh = false
+): void {
+  const emailSet = new Set<string>(cachedWorkspaceMembers.memberEmails);
+  emailSet.add(BOOTSTRAP_ADMIN_EMAIL);
+  if (Array.isArray(emails)) {
+    for (const raw of emails) {
+      const clean = sanitizeEmail(raw, '');
+      if (clean) emailSet.add(clean);
+      if (emailSet.size >= 50) break;
+    }
+  }
+
+  const uidSet = new Set<string>(cachedWorkspaceMembers.memberUids);
+  if (Array.isArray(uids)) {
+    for (const raw of uids) {
+      const clean = String(raw || '').trim();
+      if (clean && VALID_ID_REGEX.test(clean) && clean.length <= 128) {
+        uidSet.add(clean);
+      }
+      if (uidSet.size >= 50) break;
+    }
+  }
+
+  cachedWorkspaceMembers = {
+    memberEmails: Array.from(emailSet).slice(0, 50),
+    memberUids: Array.from(uidSet).slice(0, 50),
+    fetchedAt: markFresh ? Date.now() : cachedWorkspaceMembers.fetchedAt
+  };
+}
+
+async function resolveCanonicalMemberLists(
+  fbUser: FirebaseUser,
+  allUsers: UserAccount[],
+  extraUids: Array<string | null | undefined> = []
+): Promise<{ memberEmails: string[]; memberUids: string[] }> {
+  // Refresh canonical memberEmails/memberUids from root workspace document (readable by all active members)
+  if (Date.now() - cachedWorkspaceMembers.fetchedAt > WORKSPACE_MEMBER_CACHE_TTL_MS) {
+    try {
+      const wsSnap = await getDoc(doc(db, 'workspaces', WORKSPACE_ID));
+      if (wsSnap.exists()) {
+        const wsData = wsSnap.data();
+        recordKnownWorkspaceMembers(wsData.memberEmails, wsData.memberUids, true);
+      }
+    } catch {
+      // Fallback safely to cached + local user lists if offline
+    }
+  }
+
+  const localEmails = buildBoundedMemberEmails(allUsers, fbUser.emailVerified ? fbUser.email : null);
+  const localUids = buildBoundedMemberUids(allUsers, [fbUser.uid, ...extraUids]);
+
+  const emailSet = new Set<string>([BOOTSTRAP_ADMIN_EMAIL]);
+  for (const em of cachedWorkspaceMembers.memberEmails) {
+    const clean = sanitizeEmail(em, '');
+    if (clean) emailSet.add(clean);
+    if (emailSet.size >= 50) break;
+  }
+  for (const em of localEmails) {
+    if (emailSet.size >= 50) break;
+    const clean = sanitizeEmail(em, '');
+    if (clean) emailSet.add(clean);
+  }
+
+  const uidSet = new Set<string>();
+  const addUid = (raw: string | null | undefined) => {
+    const clean = String(raw || '').trim();
+    if (clean && VALID_ID_REGEX.test(clean) && clean.length <= 128 && uidSet.size < 50) {
+      uidSet.add(clean);
+    }
+  };
+  addUid(fbUser.uid);
+  for (const uid of cachedWorkspaceMembers.memberUids) addUid(uid);
+  for (const uid of localUids) addUid(uid);
+
+  const memberEmails = Array.from(emailSet).slice(0, 50);
+  const memberUids = Array.from(uidSet).slice(0, 50);
+  recordKnownWorkspaceMembers(memberEmails, memberUids, false);
+
+  return { memberEmails, memberUids };
+}
+
 function buildWorkspaceCollectionQuery(
   fbUser: FirebaseUser,
   subcollection: 'staffProfiles' | 'erpDocuments'
@@ -1061,6 +1156,16 @@ export async function ensureCloudWorkspaceReady(
       }
     }
 
+    // Always keep workspace + erpDocuments memberEmails/memberUids healed for all active users
+    // (arraysDiffer skips already-synced docs so 0 writes occur when already consistent).
+    if (autoSyncedLocalUsersCount === 0) {
+      void propagateMemberEmailsToWorkspace(
+        fbUser,
+        localBundle.users,
+        Array.from(cloudMemberUidSet)
+      ).catch(err => console.warn('Background workspace member access heal warning:', err));
+    }
+
     // 4. One-time automatic reset of Purchasing (PR/PO), Receiving (GRN), and Petty Cash (Settlement/Billing)
     // back to zero in Cloud — strictly preserving 100% of Master Data and User Admin accounts!
     let transactionsResetToZero = false;
@@ -1217,8 +1322,49 @@ export async function propagateMemberEmailsToWorkspace(
   const isAdmin = await checkIsCloudAdmin(fbUser);
   if (!isAdmin) return;
 
-  const memberEmails = buildBoundedMemberEmails(allUsers, fbUser.emailVerified ? fbUser.email : null);
+  const emailSet = new Set<string>(
+    buildBoundedMemberEmails(allUsers, fbUser.emailVerified ? fbUser.email : null)
+  );
   const uidSet = new Set<string>(buildBoundedMemberUids(allUsers, [fbUser.uid, ...extraUids]));
+
+  // Preserve existing canonical workspace emails/UIDs
+  try {
+    const wsSnap = await getDoc(doc(db, 'workspaces', WORKSPACE_ID));
+    if (wsSnap.exists()) {
+      const wsData = wsSnap.data();
+      if (Array.isArray(wsData.memberEmails)) {
+        wsData.memberEmails.forEach((em: unknown) => {
+          const clean = sanitizeEmail(em, '');
+          if (clean) emailSet.add(clean);
+        });
+      }
+      if (Array.isArray(wsData.memberUids)) {
+        wsData.memberUids.forEach((uid: unknown) => {
+          const clean = String(uid || '').trim();
+          if (clean && VALID_ID_REGEX.test(clean)) uidSet.add(clean);
+        });
+      }
+    }
+  } catch {
+    // Ignore workspace read hiccup
+  }
+
+  // Include every active enrolled member's real Auth UID & email from /members (Bootstrap Admin)
+  if (isBootstrapAdminUser(fbUser)) {
+    try {
+      const membersSnap = await getDocs(collection(db, 'workspaces', WORKSPACE_ID, 'members'));
+      membersSnap.forEach(d => {
+        const m = d.data();
+        if (m.status !== 'ACTIVE') return;
+        const uid = String(m.uid || d.id || '').trim();
+        if (uid && VALID_ID_REGEX.test(uid)) uidSet.add(uid);
+        const em = sanitizeEmail(m.email, '');
+        if (em && !em.endsWith(`@${STAFF_AUTH_DOMAIN}`)) emailSet.add(em);
+      });
+    } catch (err) {
+      console.warn('Propagate members scan skipped:', err);
+    }
+  }
 
   const staffDocsToCheck: Array<{ ref: ReturnType<typeof doc>; data: Record<string, unknown> }> = [];
   const erpDocsToCheck: Array<{ ref: ReturnType<typeof doc>; data: Record<string, unknown> }> = [];
@@ -1246,7 +1392,10 @@ export async function propagateMemberEmailsToWorkspace(
     console.warn('Propagate memberEmails/memberUids erpDocuments scan skipped:', err);
   }
 
+  const memberEmails = Array.from(emailSet).slice(0, 50);
   const memberUids = Array.from(uidSet).slice(0, 50);
+  recordKnownWorkspaceMembers(memberEmails, memberUids, true);
+
   const arraysDiffer = (existing: unknown, desired: string[]) => {
     const arr = Array.isArray(existing) ? (existing as string[]) : [];
     return arr.length !== desired.length || desired.some(val => !arr.includes(val));
@@ -2176,8 +2325,7 @@ export async function syncErpRecordToCloud(
   const docId = buildErpDocId(collectionType, recordId);
   const docPath = `workspaces/${WORKSPACE_ID}/erpDocuments/${docId}`;
   const docRef = doc(db, 'workspaces', WORKSPACE_ID, 'erpDocuments', docId);
-  const memberEmails = buildBoundedMemberEmails(allUsers, fbUser.emailVerified ? fbUser.email : null);
-  const memberUids = buildBoundedMemberUids(allUsers, [fbUser.uid]);
+  const { memberEmails, memberUids } = await resolveCanonicalMemberLists(fbUser, allUsers);
   const cleanPayload = prepareErpPayloadForFirestore(collectionType, payload);
 
   try {
@@ -2370,6 +2518,15 @@ export function subscribeCloudStaffUsers(
       const hydrated: UserAccount[] = await Promise.all(
         snapshot.docs.map(async profileDoc => {
           const p = profileDoc.data();
+          // Harvest workspace memberEmails / memberUids / linkedAuthUid so non-admin creates stay visible to all users
+          recordKnownWorkspaceMembers(
+            p.memberEmails,
+            [
+              ...(Array.isArray(p.memberUids) ? p.memberUids : []),
+              ...(p.status !== 'INACTIVE' && p.linkedAuthUid ? [String(p.linkedAuthUid)] : [])
+            ],
+            false
+          );
           let email = `${p.username || profileDoc.id}@golomori.id`;
           let phone: string | undefined;
           let passwordSalt: string | undefined;
