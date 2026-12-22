@@ -254,6 +254,7 @@ service cloud.firestore {
         isValidId(workspaceId) &&
         (
           isAdmin() ||
+          isActiveWorkspaceMember(workspaceId) ||
           existing().ownerId == request.auth.uid ||
           (isVerifiedUser() && request.auth.token.email in existing().memberEmails) ||
           ('memberUids' in existing() && request.auth.uid in existing().memberUids)
@@ -298,6 +299,7 @@ service cloud.firestore {
           (request.auth.uid == memberUid || isAdmin());
 
         allow list: if isSignedIn() && (
+          (existing().workspaceId == workspaceId && isAdmin()) ||
           isBootstrapAdmin() ||
           existing().uid == request.auth.uid ||
           existing().ownerId == request.auth.uid
@@ -358,6 +360,7 @@ service cloud.firestore {
           (isAdmin() || isActiveWorkspaceMember(workspaceId));
 
         allow list: if isSignedIn() && (
+          (existing().workspaceId == workspaceId && (isAdmin() || isActiveWorkspaceMember(workspaceId))) ||
           isBootstrapAdmin() ||
           existing().ownerId == request.auth.uid ||
           (isVerifiedUser() && request.auth.token.email in existing().memberEmails) ||
@@ -491,6 +494,7 @@ service cloud.firestore {
           (isAdmin() || isActiveWorkspaceMember(workspaceId));
 
         allow list: if isSignedIn() && (
+          (existing().workspaceId == workspaceId && (isAdmin() || isActiveWorkspaceMember(workspaceId))) ||
           isBootstrapAdmin() ||
           existing().ownerId == request.auth.uid ||
           (isVerifiedUser() && request.auth.token.email in existing().memberEmails) ||

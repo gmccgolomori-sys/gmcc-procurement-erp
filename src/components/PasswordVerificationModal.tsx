@@ -24,7 +24,12 @@ export const PasswordVerificationModal: React.FC<PasswordVerificationModalProps>
 
   const handleVerify = async (e: React.FormEvent) => {
     e.preventDefault();
-    let isValid = Boolean(user.password && password === user.password);
+    const cleanInput = String(password ?? '').trim();
+    const cleanStored = String(user.password ?? '').trim();
+    let isValid = Boolean(
+      (user.password && password === user.password) ||
+      (cleanStored.length > 0 && cleanInput === cleanStored)
+    );
     if (!isValid && user.passwordSalt && user.passwordHash) {
       isValid = await verifyStaffPasswordHash(password, user.passwordSalt, user.passwordHash);
     }

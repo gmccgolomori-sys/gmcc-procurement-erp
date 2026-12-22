@@ -88,6 +88,8 @@ export type ErpDocStatus =
   | 'LOCKED';
 
 export interface CloudErpSnapshot {
+  fromCache?: boolean;
+  hasPendingWrites?: boolean;
   departments?: Department[];
   costCenters?: CostCenter[];
   coas?: ChartOfAccount[];
@@ -320,7 +322,7 @@ export function buildBoundedMemberUids(
   return Array.from(uidSet).slice(0, 50);
 }
 
-const STAFF_AUTH_MAX_VERSION = 8;
+const STAFF_AUTH_MAX_VERSION = 15;
 
 export function buildStaffAuthEmail(username: string, version = 1): string {
   const clean = String(username || '')
@@ -442,10 +444,11 @@ function buildWorkspaceCollectionQuery(
   if (isBootstrapAdminUser(fbUser)) {
     return colRef;
   }
-  if (fbUser.emailVerified && fbUser.email) {
-    return query(colRef, where('memberEmails', 'array-contains', fbUser.email.trim().toLowerCase()));
-  }
-  return query(colRef, where('memberUids', 'array-contains', fbUser.uid));
+  // Every staffProfiles and erpDocuments record enforces workspaceId == WORKSPACE_ID,
+  // and firestore.rules enforces Master Gate (isAdmin() || isActiveWorkspaceMember(WORKSPACE_ID)).
+  // Querying by workspaceId guarantees 100% consistent real-time visibility for all active users
+  // without 50-UID truncation or disappearing/reappearing documents.
+  return query(colRef, where('workspaceId', '==', WORKSPACE_ID));
 }
 
 // ============================================================================
@@ -592,50 +595,55 @@ export async function signInDirectWithCredentials(
     }
   };
 
-  // If caller provided known staff list, resolve full name / personal email directly to exact username first
-  if (Array.isArray(knownLocalUsers) && knownLocalUsers.length > 0) {
-    const compactIn = cleanInput.replace(/[_\s.-]+/g, '');
-    for (const u of knownLocalUsers) {
-      const uname = String(u.username || '').trim().replace(/^@+/, '').toLowerCase();
-      const uemail = String(u.email || '').trim().toLowerCase();
-      const unameFull = String(u.name || '').trim().toLowerCase().replace(/\s+/g, ' ');
-      if (
-        uname &&
-        (uname === cleanInput ||
-          (uemail && uemail === cleanInput) ||
-          (unameFull && unameFull === cleanInput.replace(/\s+/g, ' ')) ||
-          (compactIn && unameFull.replace(/[_\s.-]+/g, '') === compactIn))
-      ) {
-        pushEmail(buildStaffAuthEmail(uname, 1));
-        pushBase(uname);
+  const isAdminAliasInput = DIRECT_ADMIN_ALIASES.has(cleanInput);
+  if (isAdminAliasInput) {
+    pushEmail(buildStaffAuthEmail('admin', 1));
+    pushBase('admin');
+  } else {
+    // If caller provided known staff list, resolve full name / personal email directly to exact username first
+    let matchedKnownUser = false;
+    if (Array.isArray(knownLocalUsers) && knownLocalUsers.length > 0) {
+      const compactIn = cleanInput.replace(/[_\s.-]+/g, '');
+      for (const u of knownLocalUsers) {
+        const uname = String(u.username || '').trim().replace(/^@+/, '').toLowerCase();
+        const uemail = String(u.email || '').trim().toLowerCase();
+        const unameFull = String(u.name || '').trim().toLowerCase().replace(/\s+/g, ' ');
+        if (
+          uname &&
+          (uname === cleanInput ||
+            (uemail && uemail === cleanInput) ||
+            (unameFull && unameFull === cleanInput.replace(/\s+/g, ' ')) ||
+            (compactIn && unameFull.replace(/[_\s.-]+/g, '') === compactIn))
+        ) {
+          pushEmail(buildStaffAuthEmail(uname, 1));
+          pushBase(uname);
+          matchedKnownUser = true;
+        }
+      }
+    }
+
+    if (!matchedKnownUser) {
+      if (cleanInput.includes('@')) {
+        const localPart = cleanInput.split('@')[0] || '';
+        // Try @staff.golomori.id FIRST before raw email to minimize wasted auth calls
+        if (localPart) {
+          pushEmail(buildStaffAuthEmail(localPart, 1));
+          pushBase(localPart);
+        }
+        pushEmail(cleanInput);
+      } else {
+        pushEmail(buildStaffAuthEmail(cleanInput, 1));
+        pushBase(cleanInput);
+        if (cleanInput.includes(' ')) {
+          pushEmail(buildStaffAuthEmail(cleanInput.replace(/\s+/g, '_'), 1));
+          pushEmail(buildStaffAuthEmail(cleanInput.replace(/\s+/g, ''), 1));
+          pushBase(cleanInput.replace(/\s+/g, '_'));
+        }
       }
     }
   }
 
-  if (cleanInput.includes('@')) {
-    const localPart = cleanInput.split('@')[0] || '';
-    // Try @staff.golomori.id FIRST before raw email to minimize wasted auth calls
-    if (localPart) {
-      pushEmail(buildStaffAuthEmail(localPart, 1));
-      pushBase(localPart);
-    }
-    pushEmail(cleanInput);
-  } else {
-    pushEmail(buildStaffAuthEmail(cleanInput, 1));
-    pushBase(cleanInput);
-    if (cleanInput.includes(' ')) {
-      pushEmail(buildStaffAuthEmail(cleanInput.replace(/\s+/g, '_'), 1));
-      pushEmail(buildStaffAuthEmail(cleanInput.replace(/\s+/g, ''), 1));
-      pushBase(cleanInput.replace(/\s+/g, '_'));
-    }
-  }
-
-  if (DIRECT_ADMIN_ALIASES.has(cleanInput)) {
-    pushEmail(buildStaffAuthEmail('admin', 1));
-    pushBase('admin');
-  }
-
-  // Append versioned password-reset aliases (.v2..v8) after primary email so accounts whose
+  // Append versioned password-reset aliases (.v2..v15) after primary email so accounts whose
   // password was reset by Admin without knowing the old password can always sign in seamlessly.
   for (let v = 2; v <= STAFF_AUTH_MAX_VERSION; v++) {
     for (const base of versionedBases) {
@@ -729,9 +737,17 @@ export async function signInDirectWithCredentials(
     try {
       const mData = activeMemberData;
       const profileId = String(mData.staffProfileId || '');
-      const profileSnap = profileId
+      let profileSnap = profileId
         ? await getDoc(doc(db, 'workspaces', WORKSPACE_ID, 'staffProfiles', profileId))
         : null;
+
+      // Fallback for legacy Admin member docs whose staffProfileId pointed to 'usr-admin' instead of 'u-1'
+      if ((!profileSnap || !profileSnap.exists()) && String(mData.role || '') === 'ADMIN') {
+        const fallbackSnap = await getDoc(doc(db, 'workspaces', WORKSPACE_ID, 'staffProfiles', 'u-1'));
+        if (fallbackSnap.exists()) {
+          profileSnap = fallbackSnap;
+        }
+      }
 
       if (!profileSnap || !profileSnap.exists()) {
         await signOut(auth).catch(() => {});
@@ -855,7 +871,8 @@ export async function provisionStaffAuthAccount(
           if (signCode === 'auth/too-many-requests') {
             return { error: 'Firebase Auth membatasi percobaan sementara (too-many-requests). Tunggu 1 menit lalu coba simpan ulang.' };
           }
-          // Try recovering with known previousPassword (or common legacy/username passwords) and updating in-place
+          // Try recovering ONLY with known previousPassword or at most 2 targeted legacy defaults
+          // so Firebase Auth NEVER trips auth/too-many-requests rate-limit lockout!
           const recoveryCandidates: string[] = [];
           const pushCandidate = (cand: string) => {
             const c = cand.trim();
@@ -866,14 +883,13 @@ export async function provisionStaffAuthAccount(
 
           if (previousPassword) {
             pushCandidate(previousPassword);
-          }
-          if (allowLegacyRecovery) {
-            if (cleanUser) {
-              pushCandidate(`${cleanUser}123`);
-              pushCandidate(`${cleanUser}1234`);
-            }
-            for (const legacy of COMMON_LEGACY_PASSWORDS) {
-              pushCandidate(legacy);
+          } else if (allowLegacyRecovery) {
+            if (cleanUser === 'admin') {
+              pushCandidate('admin123');
+              pushCandidate('gmcc123');
+            } else {
+              pushCandidate('pass123');
+              if (cleanUser) pushCandidate(`${cleanUser}123`);
             }
           }
           for (const prevPwd of recoveryCandidates) {
@@ -1021,23 +1037,31 @@ export async function ensureCloudWorkspaceReady(
       }
     }
 
-    // 2. Ensure admin's own workspace member gate document exists
+    // 2. Ensure admin's own workspace member gate document exists (and heal legacy 'usr-admin' profileId)
     const memberPath = `workspaces/${WORKSPACE_ID}/members/${fbUser.uid}`;
     const memberRef = doc(db, 'workspaces', WORKSPACE_ID, 'members', fbUser.uid);
     try {
       const mSnap = await getDoc(memberRef);
+      const adminStaff =
+        localBundle.users.find(u => u.id === 'u-1' || u.username === 'admin') ||
+        localBundle.users.find(u => u.role === 'ADMIN') ||
+        localBundle.users[0];
+      const resolvedAdminProfileId = sanitizeFirestoreId(adminStaff?.id || 'u-1', 'u');
       if (!mSnap.exists()) {
-        const adminStaff =
-          localBundle.users.find(u => u.role === 'ADMIN') || localBundle.users[0];
         await setDoc(memberRef, {
           uid: fbUser.uid,
           workspaceId: WORKSPACE_ID,
           email: sanitizeEmail(userEmail, BOOTSTRAP_ADMIN_EMAIL),
-          staffProfileId: sanitizeFirestoreId(adminStaff?.id || 'usr-admin', 'usr'),
+          staffProfileId: resolvedAdminProfileId,
           role: 'ADMIN',
           status: 'ACTIVE',
           ownerId: fbUser.uid,
           createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp()
+        });
+      } else if (mSnap.data()?.staffProfileId === 'usr-admin' && resolvedAdminProfileId !== 'usr-admin') {
+        await updateDoc(memberRef, {
+          staffProfileId: resolvedAdminProfileId,
           updatedAt: serverTimestamp()
         });
       }
@@ -1156,15 +1180,13 @@ export async function ensureCloudWorkspaceReady(
       }
     }
 
-    // Always keep workspace + erpDocuments memberEmails/memberUids healed for all active users
-    // (arraysDiffer skips already-synced docs so 0 writes occur when already consistent).
-    if (autoSyncedLocalUsersCount === 0) {
-      void propagateMemberEmailsToWorkspace(
-        fbUser,
-        localBundle.users,
-        Array.from(cloudMemberUidSet)
-      ).catch(err => console.warn('Background workspace member access heal warning:', err));
-    }
+    // Cache known active workspace members without rewriting all erpDocuments on every Admin startup
+    // (erpDocuments visibility is now enforced directly via Master Gate workspaceId + isActiveWorkspaceMember).
+    recordKnownWorkspaceMembers(
+      Array.from(cloudMemberEmailSet),
+      Array.from(cloudMemberUidSet),
+      true
+    );
 
     // 4. One-time automatic reset of Purchasing (PR/PO), Receiving (GRN), and Petty Cash (Settlement/Billing)
     // back to zero in Cloud — strictly preserving 100% of Master Data and User Admin accounts!
@@ -1327,48 +1349,28 @@ export async function propagateMemberEmailsToWorkspace(
   );
   const uidSet = new Set<string>(buildBoundedMemberUids(allUsers, [fbUser.uid, ...extraUids]));
 
-  // Preserve existing canonical workspace emails/UIDs
+  // Include every currently ACTIVE enrolled member's real Auth UID & email from /members
+  // (avoids carrying forward revoked/old UIDs so memberUids never overflows the 50-item cap!)
   try {
-    const wsSnap = await getDoc(doc(db, 'workspaces', WORKSPACE_ID));
-    if (wsSnap.exists()) {
-      const wsData = wsSnap.data();
-      if (Array.isArray(wsData.memberEmails)) {
-        wsData.memberEmails.forEach((em: unknown) => {
-          const clean = sanitizeEmail(em, '');
-          if (clean) emailSet.add(clean);
-        });
-      }
-      if (Array.isArray(wsData.memberUids)) {
-        wsData.memberUids.forEach((uid: unknown) => {
-          const clean = String(uid || '').trim();
-          if (clean && VALID_ID_REGEX.test(clean)) uidSet.add(clean);
-        });
-      }
-    }
-  } catch {
-    // Ignore workspace read hiccup
-  }
-
-  // Include every active enrolled member's real Auth UID & email from /members (Bootstrap Admin)
-  if (isBootstrapAdminUser(fbUser)) {
-    try {
-      const membersSnap = await getDocs(collection(db, 'workspaces', WORKSPACE_ID, 'members'));
-      membersSnap.forEach(d => {
-        const m = d.data();
-        if (m.status !== 'ACTIVE') return;
-        const uid = String(m.uid || d.id || '').trim();
-        if (uid && VALID_ID_REGEX.test(uid)) uidSet.add(uid);
-        const em = sanitizeEmail(m.email, '');
-        if (em && !em.endsWith(`@${STAFF_AUTH_DOMAIN}`)) emailSet.add(em);
-      });
-    } catch (err) {
-      console.warn('Propagate members scan skipped:', err);
-    }
+    const membersSnap = await getDocs(
+      query(
+        collection(db, 'workspaces', WORKSPACE_ID, 'members'),
+        where('workspaceId', '==', WORKSPACE_ID)
+      )
+    );
+    membersSnap.forEach(d => {
+      const m = d.data();
+      if (m.status !== 'ACTIVE') return;
+      const uid = String(m.uid || d.id || '').trim();
+      if (uid && VALID_ID_REGEX.test(uid)) uidSet.add(uid);
+      const em = sanitizeEmail(m.email, '');
+      if (em && !em.endsWith(`@${STAFF_AUTH_DOMAIN}`)) emailSet.add(em);
+    });
+  } catch (err) {
+    console.warn('Propagate members scan skipped:', err);
   }
 
   const staffDocsToCheck: Array<{ ref: ReturnType<typeof doc>; data: Record<string, unknown> }> = [];
-  const erpDocsToCheck: Array<{ ref: ReturnType<typeof doc>; data: Record<string, unknown> }> = [];
-
   try {
     const staffSnap = await getDocs(buildWorkspaceCollectionQuery(fbUser, 'staffProfiles'));
     staffSnap.forEach(d => {
@@ -1383,15 +1385,6 @@ export async function propagateMemberEmailsToWorkspace(
     console.warn('Propagate memberEmails/memberUids staffProfiles scan skipped:', err);
   }
 
-  try {
-    const erpSnap = await getDocs(buildWorkspaceCollectionQuery(fbUser, 'erpDocuments'));
-    erpSnap.forEach(d => {
-      erpDocsToCheck.push({ ref: d.ref, data: d.data() });
-    });
-  } catch (err) {
-    console.warn('Propagate memberEmails/memberUids erpDocuments scan skipped:', err);
-  }
-
   const memberEmails = Array.from(emailSet).slice(0, 50);
   const memberUids = Array.from(uidSet).slice(0, 50);
   recordKnownWorkspaceMembers(memberEmails, memberUids, true);
@@ -1403,11 +1396,6 @@ export async function propagateMemberEmailsToWorkspace(
 
   const refsToUpdate: ReturnType<typeof doc>[] = [doc(db, 'workspaces', WORKSPACE_ID)];
   for (const item of staffDocsToCheck) {
-    if (arraysDiffer(item.data.memberEmails, memberEmails) || arraysDiffer(item.data.memberUids, memberUids)) {
-      refsToUpdate.push(item.ref);
-    }
-  }
-  for (const item of erpDocsToCheck) {
     if (arraysDiffer(item.data.memberEmails, memberEmails) || arraysDiffer(item.data.memberUids, memberUids)) {
       refsToUpdate.push(item.ref);
     }
@@ -1572,27 +1560,55 @@ export async function syncStaffUserToCloud(
     let providerDisabled = false;
     // Silently provision Firebase Email/Password auth account so staff can log in directly on any computer without Gmail popup
     if (norm.password && norm.password.trim().length > 0) {
-      const prov = await provisionStaffAuthAccount(
-        safeUsername,
-        norm.password.trim(),
-        options?.previousPassword
-      );
-      if (prov.uid) {
-        preservedLinkedUid = prov.uid;
-      } else if (prov.providerDisabled) {
-        providerDisabled = true;
-      } else {
-        // NEVER silently write a new Firestore passwordHash when Firebase Auth failed to accept it!
-        return {
-          synced: false,
-          authProvisionError:
-            prov.error ||
-            `Gagal menyinkronkan password login Cloud untuk @${safeUsername}. Coba simpan ulang 1 menit lagi.`
-        };
+      let updatedSelfDirectly = false;
+      // When an Admin/GM logged in via Email/Password changes their OWN password, update their active Firebase Auth
+      // user directly in-place first (zero .v2 alias churn, zero rate-limit lockout, immediate activation!).
+      if (oldLinkedUid && oldLinkedUid === fbUser.uid && !fbUser.emailVerified) {
+        try {
+          if (options?.previousPassword && fbUser.email) {
+            try {
+              const credential = EmailAuthProvider.credential(
+                fbUser.email,
+                toFirebaseAuthPassword(options.previousPassword.trim())
+              );
+              await reauthenticateWithCredential(fbUser, credential);
+            } catch {
+              // Proceed to updatePassword directly if current session is recent
+            }
+          }
+          await updatePassword(fbUser, toFirebaseAuthPassword(norm.password.trim()));
+          preservedLinkedUid = fbUser.uid;
+          updatedSelfDirectly = true;
+        } catch (selfPwErr) {
+          console.warn('Admin direct self updatePassword fallback to provisioner:', selfPwErr);
+        }
+      }
+
+      if (!updatedSelfDirectly) {
+        const prov = await provisionStaffAuthAccount(
+          safeUsername,
+          norm.password.trim(),
+          options?.previousPassword
+        );
+        if (prov.uid) {
+          preservedLinkedUid = prov.uid;
+        } else if (prov.providerDisabled) {
+          providerDisabled = true;
+        } else {
+          // NEVER silently write a new Firestore passwordHash when Firebase Auth failed to accept it!
+          return {
+            synced: false,
+            authProvisionError:
+              prov.error ||
+              `Gagal menyinkronkan password login Cloud untuk @${safeUsername}. Coba simpan ulang 1 menit lagi.`
+          };
+        }
       }
     }
 
-    const memberUids = buildBoundedMemberUids(allUsers, [fbUser.uid, preservedLinkedUid]);
+    const canonicalMembers = await resolveCanonicalMemberLists(fbUser, allUsers, [preservedLinkedUid]);
+    const finalMemberEmails = canonicalMembers.memberEmails;
+    const memberUids = canonicalMembers.memberUids;
 
     const batch = writeBatch(db);
 
@@ -1624,7 +1640,7 @@ export async function syncStaffUserToCloud(
       role: sanitizeRole(norm.role),
       department: clampString(norm.department, 120, 'General'),
       status: norm.status === 'INACTIVE' ? 'INACTIVE' : 'ACTIVE',
-      memberEmails,
+      memberEmails: finalMemberEmails,
       memberUids,
       updatedAt: serverTimestamp()
     };
@@ -1714,7 +1730,7 @@ export async function syncStaffUserToCloud(
     // Keep root workspace memberEmails & memberUids updated when Admin modifies users
     const wsRef = doc(db, 'workspaces', WORKSPACE_ID);
     batch.update(wsRef, {
-      memberEmails,
+      memberEmails: finalMemberEmails,
       memberUids,
       updatedAt: serverTimestamp()
     });
@@ -2595,7 +2611,12 @@ export function subscribeCloudErpDocuments(
   return onSnapshot(
     q,
     snapshot => {
-      if (snapshot.empty) return;
+      const isFromCache = snapshot.metadata.fromCache;
+      const hasPendingWrites = snapshot.metadata.hasPendingWrites;
+
+      // Never wipe local state on an empty local-cache snapshot (prevents data disappearing during reconnects/initial load)
+      if (snapshot.empty && isFromCache) return;
+      if (snapshot.empty && hasPendingWrites) return;
 
       const grouped: Record<ErpCollectionType, Record<string, unknown>[]> = {
         DEPARTMENT: [],
@@ -2623,7 +2644,10 @@ export function subscribeCloudErpDocuments(
         }
       });
 
-      const result: CloudErpSnapshot = {};
+      const result: CloudErpSnapshot = {
+        fromCache: isFromCache,
+        hasPendingWrites
+      };
       // Master Data collections: never clear locally if empty in a partial snapshot
       if (grouped.DEPARTMENT.length > 0) result.departments = grouped.DEPARTMENT as unknown as Department[];
       if (grouped.COST_CENTER.length > 0) result.costCenters = grouped.COST_CENTER as unknown as CostCenter[];
@@ -2634,17 +2658,30 @@ export function subscribeCloudErpDocuments(
       if (grouped.FOOD_FLASH.length > 0) result.foodFlash = grouped.FOOD_FLASH as unknown as FoodFlashRecord[];
       if (grouped.AUDIT_LOG.length > 0) result.auditLogs = grouped.AUDIT_LOG as unknown as AuditLog[];
 
-      // Transactional collections (Purchasing, Receiving, Petty Cash, AP Entries): always emit even when empty ([])
-      // so deletions and resets to zero propagate cleanly to every connected browser/device.
-      result.prs = grouped.PR as unknown as PurchaseRequisition[];
-      result.pos = grouped.PO as unknown as PurchaseOrder[];
-      result.grns = grouped.GRN as unknown as GoodsReceipt[];
-      result.billingFiles = grouped.BILLING_FILE as unknown as PettyCashBillingFile[];
-      result.apEntries = grouped.AP_ENTRY as unknown as ApAgingEntry[];
-      result.pettyCashPeriods =
-        grouped.PETTY_CASH.length > 0
-          ? (grouped.PETTY_CASH as unknown as PettyCashSettlementPeriod[])
-          : [createFreshEmptyPettyCashPeriod()];
+      // Transactional collections (Purchasing, Receiving, Petty Cash, AP Entries):
+      // ONLY emit empty arrays when confirmed directly by the Firestore server (!fromCache && !hasPendingWrites).
+      // During partial local-cache / optimistic-write snapshots, never emit [] so data NEVER flickers or vanishes!
+      const isAuthoritativeServerSnapshot = !isFromCache && !hasPendingWrites;
+      if (grouped.PR.length > 0 || isAuthoritativeServerSnapshot) {
+        result.prs = grouped.PR as unknown as PurchaseRequisition[];
+      }
+      if (grouped.PO.length > 0 || isAuthoritativeServerSnapshot) {
+        result.pos = grouped.PO as unknown as PurchaseOrder[];
+      }
+      if (grouped.GRN.length > 0 || isAuthoritativeServerSnapshot) {
+        result.grns = grouped.GRN as unknown as GoodsReceipt[];
+      }
+      if (grouped.BILLING_FILE.length > 0 || isAuthoritativeServerSnapshot) {
+        result.billingFiles = grouped.BILLING_FILE as unknown as PettyCashBillingFile[];
+      }
+      if (grouped.AP_ENTRY.length > 0 || isAuthoritativeServerSnapshot) {
+        result.apEntries = grouped.AP_ENTRY as unknown as ApAgingEntry[];
+      }
+      if (grouped.PETTY_CASH.length > 0) {
+        result.pettyCashPeriods = grouped.PETTY_CASH as unknown as PettyCashSettlementPeriod[];
+      } else if (isAuthoritativeServerSnapshot) {
+        result.pettyCashPeriods = [createFreshEmptyPettyCashPeriod()];
+      }
       if (grouped.DOC_SEQUENCE.length > 0) {
         const mergedReg: SequenceRegistry = {};
         for (const entry of grouped.DOC_SEQUENCE) {

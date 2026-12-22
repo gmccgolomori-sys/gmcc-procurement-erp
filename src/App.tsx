@@ -227,11 +227,13 @@ export default function App() {
   //   propagate immediately to every computer even after cache clear.
   // - In-flight local writes (last 20s for updates, 60s for newly added docs) and recent local
   //   deletions (last 60s) are preserved so UI never flickers while Firestore commits.
+  // - Partial / fromCache snapshots NEVER delete existing local items (prevents data disappearing & reappearing).
   const mergeMasterDataById = <T extends { id: string }>(
     localList: T[],
     cloudList: T[],
     writeKeyPrefix: string,
-    deleteKeyPrefix: string
+    deleteKeyPrefix: string,
+    isFromCache = false
   ): T[] => {
     const localMap = new Map<string, T>(localList.map(item => [item.id, item]));
     const cloudMap = new Map<string, T>(cloudList.map(item => [item.id, item]));
@@ -252,8 +254,8 @@ export default function App() {
     localList.forEach(localItem => {
       if (
         !cloudMap.has(localItem.id) &&
-        isRecentlyWrittenLocally(`${writeKeyPrefix}:${localItem.id}`, 60000) &&
-        !isRecentlyWrittenLocally(`${deleteKeyPrefix}:${localItem.id}`, 60000)
+        !isRecentlyWrittenLocally(`${deleteKeyPrefix}:${localItem.id}`, 60000) &&
+        (isFromCache || isRecentlyWrittenLocally(`${writeKeyPrefix}:${localItem.id}`, 60000))
       ) {
         merged.push(localItem);
       }
@@ -263,10 +265,11 @@ export default function App() {
   };
 
   // Smart merge for Petty Cash Settlement periods: never overwrite freshly pulled items
-  // with an older/empty cloud snapshot while a save is in-flight!
+  // with an older/empty cloud snapshot while a save is in-flight or from partial local cache!
   const mergePettyCashPeriodsSafe = (
     localList: PettyCashSettlementPeriod[],
-    cloudList: PettyCashSettlementPeriod[]
+    cloudList: PettyCashSettlementPeriod[],
+    isFromCache = false
   ): PettyCashSettlementPeriod[] => {
     const localMap = new Map<string, PettyCashSettlementPeriod>(localList.map(p => [p.id, p]));
     const cloudMap = new Map<string, PettyCashSettlementPeriod>(cloudList.map(p => [p.id, p]));
@@ -277,8 +280,11 @@ export default function App() {
       const loc = localMap.get(id);
       const cld = cloudMap.get(id);
       if (loc && !cld) {
-        // Keep locally created period only while its Cloud write is in-flight
-        if (isRecentlyWrittenLocally(`PETTY_CASH:${id}`, 60000)) {
+        // Keep locally created period while Cloud write is in-flight OR during partial local-cache snapshot
+        if (
+          !isRecentlyWrittenLocally(`PETTY_CASH_DEL:${id}`, 60000) &&
+          (isFromCache || isRecentlyWrittenLocally(`PETTY_CASH:${id}`, 60000))
+        ) {
           merged.push(loc);
         }
         return;
@@ -409,18 +415,22 @@ export default function App() {
                 if (localMatch && isRecentlyWrittenLocally(`USER:${cu.id}`, 15000)) {
                   return localMatch;
                 }
-                const hashChangedRemotely = Boolean(
+                // CRITICAL: Never let a stale INITIAL_USERS seed password (passwordHash === undefined)
+                // overwrite or masquerade as a real Cloud password hash! Only keep localMatch.password
+                // when its passwordHash matches Cloud's passwordHash (or Cloud has no hash yet).
+                const localHashMatchesCloud = Boolean(
                   localMatch?.passwordHash &&
                   cu.passwordHash &&
-                  localMatch.passwordHash !== cu.passwordHash
+                  localMatch.passwordHash === cu.passwordHash
                 );
-                const preservedPassword = hashChangedRemotely
-                  ? (cu.password || '')
-                  : (cu.password || localMatch?.password || '');
+                const preservedPassword = cu.password
+                  ? cu.password
+                  : cu.passwordHash
+                  ? (localHashMatchesCloud ? (localMatch?.password || '') : '')
+                  : (localMatch?.password || '');
                 return normalizeUserAccount({
                   ...localMatch,
                   ...cu,
-                  // Preserve locally known password so Admin can view it; only clear if hash changed on another device
                   password: preservedPassword,
                   passwordHash: cu.passwordHash || localMatch?.passwordHash,
                   passwordSalt: cu.passwordSalt || localMatch?.passwordSalt
@@ -508,6 +518,10 @@ export default function App() {
           },
           err => {
             console.error('Cloud staff listener error:', err);
+            const msg = err instanceof Error ? err.message : String(err);
+            if (msg.includes('Quota exceeded')) {
+              setCloudStatusMessage('Kuota harian Firestore tercapai dan akan direset besok.');
+            }
           }
         );
 
@@ -515,79 +529,80 @@ export default function App() {
           fbUser,
           snap => {
             if (cancelled) return;
+            const isCachedSnap = Boolean(snap.fromCache || snap.hasPendingWrites);
             if (snap.departments) {
               setDepartments(prev => {
-                const merged = mergeMasterDataById(prev, snap.departments!, 'DEPT', 'DEPT_DEL');
+                const merged = mergeMasterDataById(prev, snap.departments!, 'DEPT', 'DEPT_DEL', isCachedSnap);
                 saveStoredDepartments(merged);
                 return merged;
               });
             }
             if (snap.costCenters) {
               setCostCenters(prev => {
-                const merged = mergeMasterDataById(prev, snap.costCenters!, 'CC', 'CC_DEL');
+                const merged = mergeMasterDataById(prev, snap.costCenters!, 'CC', 'CC_DEL', isCachedSnap);
                 saveStoredCostCenters(merged);
                 return merged;
               });
             }
             if (snap.coas) {
               setCoas(prev => {
-                const merged = mergeMasterDataById(prev, snap.coas!, 'COA', 'COA_DEL');
+                const merged = mergeMasterDataById(prev, snap.coas!, 'COA', 'COA_DEL', isCachedSnap);
                 saveStoredCOAs(merged);
                 return merged;
               });
             }
             if (snap.vendors) {
               setVendors(prev => {
-                const merged = mergeMasterDataById(prev, snap.vendors!, 'VENDOR', 'VENDOR_DEL');
+                const merged = mergeMasterDataById(prev, snap.vendors!, 'VENDOR', 'VENDOR_DEL', isCachedSnap);
                 saveStoredVendors(merged);
                 return merged;
               });
             }
             if (snap.items) {
               setItems(prev => {
-                const merged = mergeMasterDataById(prev, snap.items!, 'ITEM', 'ITEM_DEL');
+                const merged = mergeMasterDataById(prev, snap.items!, 'ITEM', 'ITEM_DEL', isCachedSnap);
                 saveStoredItems(merged);
                 return merged;
               });
             }
             if (snap.prs) {
               setPrs(prev => {
-                const merged = mergeMasterDataById(prev, snap.prs!, 'PR', 'PR_DEL');
+                const merged = mergeMasterDataById(prev, snap.prs!, 'PR', 'PR_DEL', isCachedSnap);
                 saveStoredPRs(merged);
                 return merged;
               });
             }
             if (snap.pos) {
               setPos(prev => {
-                const merged = mergeMasterDataById(prev, snap.pos!, 'PO', 'PO_DEL');
+                const merged = mergeMasterDataById(prev, snap.pos!, 'PO', 'PO_DEL', isCachedSnap);
                 saveStoredPOs(merged);
                 return merged;
               });
             }
             if (snap.grns) {
               setGrns(prev => {
-                const merged = mergeMasterDataById(prev, snap.grns!, 'GRN', 'GRN_DEL');
+                const merged = mergeMasterDataById(prev, snap.grns!, 'GRN', 'GRN_DEL', isCachedSnap);
                 saveStoredGRNs(merged);
                 return merged;
               });
             }
             if (snap.foodFlash) {
               setFoodFlash(prev => {
-                const merged = mergeMasterDataById(prev, snap.foodFlash!, 'FOOD_FLASH', 'FOOD_FLASH_DEL');
+                const merged = mergeMasterDataById(prev, snap.foodFlash!, 'FOOD_FLASH', 'FOOD_FLASH_DEL', isCachedSnap);
                 saveStoredFoodFlash(merged);
                 return merged;
               });
             }
             if (snap.recipes) {
               setRecipes(prev => {
-                const merged = mergeMasterDataById(prev, snap.recipes!, 'RECIPE', 'RECIPE_DEL');
+                const merged = mergeMasterDataById(prev, snap.recipes!, 'RECIPE', 'RECIPE_DEL', isCachedSnap);
                 saveStoredRecipes(merged);
                 return merged;
               });
             }
             if (snap.pettyCashPeriods) {
               setPettyCashPeriods(prev => {
-                const merged = mergePettyCashPeriodsSafe(prev, snap.pettyCashPeriods!);
+                const merged = mergePettyCashPeriodsSafe(prev, snap.pettyCashPeriods!, isCachedSnap);
                 saveStoredPettyCashPeriods(merged);
                 return merged;
               });
@@ -605,7 +620,12 @@ export default function App() {
                     merged.push(loc);
                   } else if (cld && !isRecentlyWrittenLocally(`BILLING_FILE_DEL:${id}`, 60000)) {
                     merged.push(cld);
-                  } else if (loc && !cld && isRecentlyWrittenLocally(`BILLING_FILE:${id}`, 60000)) {
+                  } else if (
+                    loc &&
+                    !cld &&
+                    !isRecentlyWrittenLocally(`BILLING_FILE_DEL:${id}`, 60000) &&
+                    (isCachedSnap || isRecentlyWrittenLocally(`BILLING_FILE:${id}`, 60000))
+                  ) {
                     merged.push(loc);
                   }
                 });
@@ -626,7 +646,12 @@ export default function App() {
                     merged.push(loc);
                   } else if (cld && !isRecentlyWrittenLocally(`AP_ENTRY_DEL:${id}`, 60000)) {
                     merged.push(cld);
-                  } else if (loc && !cld && isRecentlyWrittenLocally(`AP_ENTRY:${id}`, 60000)) {
+                  } else if (
+                    loc &&
+                    !cld &&
+                    !isRecentlyWrittenLocally(`AP_ENTRY_DEL:${id}`, 60000) &&
+                    (isCachedSnap || isRecentlyWrittenLocally(`AP_ENTRY:${id}`, 60000))
+                  ) {
                     merged.push(loc);
                   }
                 });
@@ -657,6 +682,12 @@ export default function App() {
           },
           err => {
             console.error('Cloud ERP listener error:', err);
+            const msg = err instanceof Error ? err.message : String(err);
+            if (msg.includes('Quota exceeded')) {
+              setCloudStatusMessage('Kuota harian Database Cloud tercapai. Data tetap aman tersimpan lokal dan akan sinkron kembali besok.');
+            } else if (msg.includes('permission') || msg.includes('PERMISSION_DENIED')) {
+              setCloudStatusMessage('Akses pembacaan Database Cloud ditolak untuk sesi ini. Silakan Logout lalu Login kembali.');
+            }
           }
         );
       } catch (err) {

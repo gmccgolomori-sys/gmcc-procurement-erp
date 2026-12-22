@@ -330,20 +330,43 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
       storedLatest.forEach(u => mergedMap.set(u.id, u));
       users.forEach(u => {
         const existing = mergedMap.get(u.id);
-        const hashChangedRemotely = Boolean(
+        const existingHashMatches = Boolean(
           existing?.passwordHash &&
           u.passwordHash &&
-          existing.passwordHash !== u.passwordHash
+          existing.passwordHash === u.passwordHash
         );
+        const safePassword = u.password
+          ? u.password
+          : u.passwordHash
+          ? (existingHashMatches ? (existing?.password || '') : '')
+          : (existing?.password || '');
         mergedMap.set(u.id, {
           ...existing,
           ...u,
-          password: hashChangedRemotely ? (u.password || '') : (u.password || existing?.password || ''),
+          password: safePassword,
           passwordHash: u.passwordHash || existing?.passwordHash,
           passwordSalt: u.passwordSalt || existing?.passwordSalt
         });
       });
       const mergedUsers = Array.from(mergedMap.values());
+
+      // If direct Cloud login explicitly rejected an Admin alias with wrong password / invalid credential,
+      // avoid entering a disconnected offline session with stale local data — guide Admin to use the right
+      // password or click "Login Admin via Google" to enter with full Cloud sync & reset the Admin password.
+      const cleanAttempt = username.trim().replace(/^@+/, '').toLowerCase();
+      const isAdminAttempt = ADMIN_ALIASES.has(cleanAttempt);
+      const cloudExplicitlyRejected = Boolean(
+        directRes?.error &&
+          (directRes.error.includes('tidak cocok') ||
+            directRes.error.includes('Password lama') ||
+            directRes.error.includes('Terlalu banyak'))
+      );
+      if (isAdminAttempt && cloudExplicitlyRejected && !cloudConnected) {
+        setErrorMessage(
+          `${directRes?.error} Jika lupa atau password Admin belum sinkron, klik tombol "Login Admin via Google" di bawah untuk langsung masuk dengan sinkronisasi Cloud penuh lalu atur ulang password Admin di menu System Admin.`
+        );
+        return;
+      }
 
       const result = await authenticateUserCredentialsAsync(mergedUsers, username, password);
       if (!result.ok || !result.user) {
