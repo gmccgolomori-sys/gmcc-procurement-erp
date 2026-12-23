@@ -901,17 +901,29 @@ export default function App() {
       const okCount = res.items.filter(
         i => i.status === 'VERIFIED_OK' || i.status === 'REPAIRED_OK' || i.status === 'PRIVATE_STRUCTURAL_OK'
       ).length;
-      const flagged = res.items.filter(i => i.status === 'DESYNCED_NEEDS_RESET' || i.status === 'ERROR');
-      if (flagged.length === 0) {
+      const desynced = res.items.filter(i => i.status === 'DESYNCED_NEEDS_RESET');
+      const rateLimited = res.items.filter(i => i.status === 'RATE_LIMITED' || i.status === 'ERROR');
+      if (desynced.length === 0 && rateLimited.length === 0) {
         setCloudStatusMessage(
           res.repairedCount > 0
             ? `Simulasi login selesai: seluruh ${okCount} akun aktif siap login (${res.repairedCount} akun diperbaiki otomatis). Seluruh data ERP tetap utuh 100%.`
             : `Simulasi login selesai: seluruh ${okCount} akun aktif terverifikasi siap login lintas komputer!`
         );
       } else {
-        setCloudStatusMessage(
-          `Simulasi login selesai: ${okCount} akun siap login${res.repairedCount > 0 ? ` (${res.repairedCount} diperbaiki otomatis)` : ''}, namun ${flagged.length} akun perlu atur ulang password sekali: ${flagged.map(f => `@${f.username}`).join(', ')}. Klik tombol "Perbaiki Password" pada barisnya.`
-        );
+        const parts: string[] = [
+          `Simulasi login selesai: ${okCount} akun siap login${res.repairedCount > 0 ? ` (${res.repairedCount} diperbaiki otomatis)` : ''}.`
+        ];
+        if (desynced.length > 0) {
+          parts.push(
+            `${desynced.length} akun perlu perbaikan password: ${desynced.map(f => `@${f.username}`).join(', ')} (klik "Perbaiki Password").`
+          );
+        }
+        if (rateLimited.length > 0) {
+          parts.push(
+            `${rateLimited.length} akun tertunda karena batas percobaan sementara Firebase Auth — tunggu 1 menit lalu klik "Tes & Perbaiki Login" atau "Coba Sync" lagi.`
+          );
+        }
+        setCloudStatusMessage(parts.join(' '));
       }
     } catch (err) {
       const rawMsg = err instanceof Error ? err.message : String(err);

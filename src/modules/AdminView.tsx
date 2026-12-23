@@ -907,7 +907,38 @@ export const AdminView: React.FC<AdminViewProps> = ({
                           <td className="px-4 py-3">
                             {(() => {
                               const auditItem = staffLoginAuditMap[u.id];
-                              if (auditItem && (auditItem.status === 'DESYNCED_NEEDS_RESET' || auditItem.status === 'ERROR')) {
+                              if (auditItem && (auditItem.status === 'RATE_LIMITED' || auditItem.status === 'ERROR')) {
+                                return (
+                                  <div className="inline-flex items-center gap-1.5 whitespace-nowrap">
+                                    <div
+                                      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-amber-950/50 border border-amber-500/40 text-amber-300 text-[11px] font-semibold"
+                                      title={auditItem.detail}
+                                    >
+                                      <AlertCircle className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                                      <span>
+                                        {auditItem.status === 'RATE_LIMITED' ? 'Tunggu 1 Menit' : 'Gagal Cek Cloud'}
+                                      </span>
+                                    </div>
+                                    <button
+                                      type="button"
+                                      disabled={cloudSyncing}
+                                      onClick={() => {
+                                        if (u.password && isCloudAdmin && onSyncSingleUserToCloud) {
+                                          void onSyncSingleUserToCloud(u);
+                                        } else {
+                                          startEditUser(u);
+                                        }
+                                      }}
+                                      className="px-2 py-1 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 border border-amber-400/40 text-amber-200 text-[10px] font-bold inline-flex items-center gap-1 transition-colors disabled:opacity-50"
+                                      title={auditItem.detail}
+                                    >
+                                      <RefreshCw className={`w-3 h-3 ${cloudSyncing ? 'animate-spin' : ''}`} />
+                                      <span>Coba Sync</span>
+                                    </button>
+                                  </div>
+                                );
+                              }
+                              if (auditItem && auditItem.status === 'DESYNCED_NEEDS_RESET') {
                                 return (
                                   <div className="inline-flex items-center gap-1.5 whitespace-nowrap">
                                     <div
@@ -919,9 +950,20 @@ export const AdminView: React.FC<AdminViewProps> = ({
                                     </div>
                                     <button
                                       type="button"
-                                      onClick={() => startEditUser(u)}
-                                      className="px-2 py-1 rounded-lg bg-rose-500/20 hover:bg-rose-500/30 border border-rose-400/40 text-rose-200 text-[10px] font-bold inline-flex items-center gap-1 transition-colors"
-                                      title={auditItem.detail}
+                                      disabled={cloudSyncing}
+                                      onClick={() => {
+                                        if (u.password && isCloudAdmin && onSyncSingleUserToCloud) {
+                                          void onSyncSingleUserToCloud(u);
+                                        } else {
+                                          startEditUser(u);
+                                        }
+                                      }}
+                                      className="px-2 py-1 rounded-lg bg-rose-500/20 hover:bg-rose-500/30 border border-rose-400/40 text-rose-200 text-[10px] font-bold inline-flex items-center gap-1 transition-colors disabled:opacity-50"
+                                      title={
+                                        u.password
+                                          ? `Sinkronkan ulang password @${u.username} ke Cloud secara otomatis (1 klik)`
+                                          : auditItem.detail
+                                      }
                                     >
                                       <KeyRound className="w-3 h-3" />
                                       <span>Perbaiki Password</span>

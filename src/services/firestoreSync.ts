@@ -322,7 +322,7 @@ export function buildBoundedMemberUids(
   return Array.from(uidSet).slice(0, 50);
 }
 
-const STAFF_AUTH_MAX_VERSION = 15;
+const STAFF_AUTH_MAX_VERSION = 8;
 
 export function buildStaffAuthEmail(username: string, version = 1): string {
   const clean = String(username || '')
@@ -1834,6 +1834,7 @@ export type StaffLoginAuditStatus =
   | 'REPAIRED_OK'
   | 'PRIVATE_STRUCTURAL_OK'
   | 'DESYNCED_NEEDS_RESET'
+  | 'RATE_LIMITED'
   | 'INACTIVE'
   | 'ERROR';
 
@@ -1898,30 +1899,47 @@ export async function verifyAndRepairAllStaffLogins(
     // Ignore
   }
 
+  let rateLimitedHit = false;
+  const pauseMs = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms));
+
   const testAuthPasswordOnAliases = async (
     username: string,
-    rawPwd: string
+    rawPwd: string,
+    expectedUid?: string
   ): Promise<{ ok: boolean; uid?: string; email?: string; rateLimited?: boolean }> => {
+    if (rateLimitedHit) {
+      return { ok: false, rateLimited: true };
+    }
     const fbPwd = toFirebaseAuthPassword(rawPwd.trim());
-    for (let v = 1; v <= STAFF_AUTH_MAX_VERSION; v++) {
+    // Probe .v1 first; only probe up to .v4 unless expectedUid wasn't found yet, with gentle pacing
+    // so Firebase Auth Email Enumeration Protection never triggers auth/too-many-requests lockout.
+    const maxAuditVersion = expectedUid ? Math.min(STAFF_AUTH_MAX_VERSION, 4) : 2;
+    for (let v = 1; v <= maxAuditVersion; v++) {
       const email = buildStaffAuthEmail(username, v);
       try {
         const res = await signInWithEmailAndPassword(provAuth, email, fbPwd);
         const uid = res.user.uid;
         await signOut(provAuth).catch(() => {});
-        return { ok: true, uid, email };
+        if (!expectedUid || uid === expectedUid) {
+          return { ok: true, uid, email };
+        }
+        // Matched a different older alias UID; keep checking next alias in case active UID is newer
       } catch (err: unknown) {
         const code = (err as { code?: string })?.code || '';
         if (code === 'auth/too-many-requests') {
+          rateLimitedHit = true;
           return { ok: false, rateLimited: true };
         }
-        // Only continue checking .v2+ if primary didn't match
+      }
+      if (v < maxAuditVersion) {
+        await pauseMs(120);
       }
     }
     return { ok: false };
   };
 
   try {
+    let processedActiveCount = 0;
     for (const u of users) {
       if (u.status === 'INACTIVE') {
         items.push({
@@ -1933,6 +1951,12 @@ export async function verifyAndRepairAllStaffLogins(
         });
         continue;
       }
+
+      if (processedActiveCount > 0 && !rateLimitedHit) {
+        // Gentle spacing between active users avoids bursting Firebase Auth rate-limits
+        await pauseMs(220);
+      }
+      processedActiveCount++;
 
       const profileId = sanitizeFirestoreId(u.id, 'usr');
       const uname = String(u.username || '').trim().replace(/^@+/, '').toLowerCase();
@@ -2001,31 +2025,54 @@ export async function verifyAndRepairAllStaffLogins(
         const hashMatchesCloud =
           Boolean(cloudSalt && cloudHash) &&
           (await verifyStaffPasswordHash(knownPwd, cloudSalt, cloudHash));
-        const authTest = await testAuthPasswordOnAliases(uname, knownPwd);
+
+        if (rateLimitedHit) {
+          items.push({
+            userId: u.id,
+            username: u.username,
+            name: u.name,
+            status: 'RATE_LIMITED',
+            detail:
+              profileInCloud && cloudLinkedUid && memberActiveAndLinked && hashMatchesCloud
+                ? 'Tertunda batas percobaan sementara Firebase Auth (struktur Cloud akun ini sebenarnya sudah aktif). Tunggu 1 menit lalu klik Tes & Perbaiki Login lagi.'
+                : 'Tertunda batas percobaan sementara Firebase Auth. Tunggu 1 menit lalu klik Coba Sync atau Tes & Perbaiki Login lagi.',
+            recoveredPassword: recoveredPasswords[u.id]
+          });
+          continue;
+        }
+
+        const authTest = await testAuthPasswordOnAliases(uname, knownPwd, cloudLinkedUid);
 
         if (authTest.rateLimited) {
           items.push({
             userId: u.id,
             username: u.username,
             name: u.name,
-            status: 'ERROR',
-            detail: 'Terkena batas percobaan Firebase sementara. Tunggu 1 menit lalu tes ulang.'
+            status: 'RATE_LIMITED',
+            detail:
+              profileInCloud && cloudLinkedUid && memberActiveAndLinked && hashMatchesCloud
+                ? 'Tertunda batas percobaan sementara Firebase Auth (struktur Cloud akun ini sebenarnya sudah aktif). Tunggu 1 menit lalu klik Tes & Perbaiki Login lagi.'
+                : 'Tertunda batas percobaan sementara Firebase Auth. Tunggu 1 menit lalu klik Coba Sync atau Tes & Perbaiki Login lagi.',
+            recoveredPassword: recoveredPasswords[u.id]
           });
           continue;
         }
 
+        // Master Gate rules authorize via members/{uid} + workspaceId; wsMemberUids is synced separately if missing.
         const authMatchesMember = Boolean(
           authTest.ok &&
             authTest.uid &&
             cloudLinkedUid === authTest.uid &&
             memberActiveAndLinked &&
             profileInCloud &&
-            hashMatchesCloud &&
-            inWsMemberUids
+            hashMatchesCloud
         );
 
         if (authMatchesMember) {
-          if (authTest.uid) extraUids.push(authTest.uid);
+          if (authTest.uid) {
+            extraUids.push(authTest.uid);
+            if (!inWsMemberUids) needsPropagation = true;
+          }
           items.push({
             userId: u.id,
             username: u.username,
@@ -2052,20 +2099,31 @@ export async function verifyAndRepairAllStaffLogins(
               linkedAuthUid: repairRes.linkedAuthUid
             };
             needsPropagation = true;
-            // Re-verify after repair
-            const verifyAfter = await testAuthPasswordOnAliases(uname, knownPwd);
-            if (verifyAfter.ok && verifyAfter.uid === repairRes.linkedAuthUid) {
-              repairedCount++;
-              items.push({
-                userId: u.id,
-                username: u.username,
-                name: u.name,
-                status: 'REPAIRED_OK',
-                detail: 'Diperbaiki otomatis & lulus simulasi login Cloud 100%!',
-                recoveredPassword: recoveredPasswords[u.id]
-              });
-              continue;
-            }
+            // provisionStaffAuthAccount just verified/created this exact UID with knownPwd;
+            // no redundant second Auth probe needed (saves half the Firebase Auth quota!).
+            repairedCount++;
+            items.push({
+              userId: u.id,
+              username: u.username,
+              name: u.name,
+              status: 'REPAIRED_OK',
+              detail: 'Diperbaiki otomatis & siap login Cloud 100%!',
+              recoveredPassword: recoveredPasswords[u.id]
+            });
+            continue;
+          }
+          const errText = repairRes?.authProvisionError || '';
+          if (errText.includes('too-many-requests') || errText.includes('membatasi percobaan')) {
+            rateLimitedHit = true;
+            items.push({
+              userId: u.id,
+              username: u.username,
+              name: u.name,
+              status: 'RATE_LIMITED',
+              detail: 'Batas percobaan sementara Firebase Auth tercapai. Tunggu 1 menit lalu klik Coba Sync atau Tes & Perbaiki Login lagi.',
+              recoveredPassword: recoveredPasswords[u.id]
+            });
+            continue;
           }
           needsResetCount++;
           items.push({
@@ -2074,17 +2132,22 @@ export async function verifyAndRepairAllStaffLogins(
             name: u.name,
             status: 'DESYNCED_NEEDS_RESET',
             detail:
-              repairRes?.authProvisionError ||
-              'Gagal memperbarui akses login Cloud secara otomatis. Klik Atur Ulang Password.'
+              errText ||
+              'Gagal memperbarui akses login Cloud secara otomatis. Klik Perbaiki Password.'
           });
         } catch (repErr) {
-          needsResetCount++;
+          const msg = repErr instanceof Error ? repErr.message : 'Gagal memperbaiki akun.';
+          const isRateLimit = msg.includes('too-many-requests');
+          if (isRateLimit) rateLimitedHit = true;
+          if (!isRateLimit) needsResetCount++;
           items.push({
             userId: u.id,
             username: u.username,
             name: u.name,
-            status: 'ERROR',
-            detail: repErr instanceof Error ? repErr.message : 'Gagal memperbaiki akun.'
+            status: isRateLimit ? 'RATE_LIMITED' : 'ERROR',
+            detail: isRateLimit
+              ? 'Batas percobaan sementara Firebase Auth tercapai. Tunggu 1 menit lalu coba ulang.'
+              : msg
           });
         }
       } else {
@@ -2096,7 +2159,7 @@ export async function verifyAndRepairAllStaffLogins(
             username: u.username,
             name: u.name,
             status: 'DESYNCED_NEEDS_RESET',
-            detail: 'Profil Cloud belum memiliki akses login aktif. Klik "Atur Ulang" & ketik password akun ini sekali.'
+            detail: 'Profil Cloud belum memiliki akses login aktif. Klik "Perbaiki Password" & ketik password akun ini sekali.'
           });
           continue;
         }
@@ -2104,15 +2167,20 @@ export async function verifyAndRepairAllStaffLogins(
         // Single-shot desync detector: check if primary Auth email is still stuck on legacy 'pass123'
         // while Firestore passwordHash has a different custom password (catches @eva's exact desync!)
         let stuckOnLegacyPass: string | null = null;
-        try {
-          const probeEmail = buildStaffAuthEmail(uname, 1);
-          const probeRes = await signInWithEmailAndPassword(provAuth, probeEmail, 'pass123');
-          if (probeRes.user.uid === cloudLinkedUid) {
-            stuckOnLegacyPass = 'pass123';
+        if (!rateLimitedHit) {
+          try {
+            const probeEmail = buildStaffAuthEmail(uname, 1);
+            const probeRes = await signInWithEmailAndPassword(provAuth, probeEmail, 'pass123');
+            if (probeRes.user.uid === cloudLinkedUid) {
+              stuckOnLegacyPass = 'pass123';
+            }
+            await signOut(provAuth).catch(() => {});
+          } catch (probeErr: unknown) {
+            const probeCode = (probeErr as { code?: string })?.code || '';
+            if (probeCode === 'auth/too-many-requests') {
+              rateLimitedHit = true;
+            }
           }
-          await signOut(provAuth).catch(() => {});
-        } catch {
-          // Good — not stuck on pass123
         }
 
         if (stuckOnLegacyPass) {
